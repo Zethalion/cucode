@@ -44,11 +44,15 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `←` / `→` | move the input cursor |
 | `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
 | `Backspace` | delete the character before the cursor |
-| `Tab` / `↑` / `↓` | move between config fields |
+| `↑` / `↓` | outside the config menu: recall the previous / next prompt history line |
+| `Tab` / `↑` / `↓` | inside the config menu: move between fields |
 | `Enter`   | save the config menu |
 
 Typing only redraws the input line, so the terminal does not flicker on every
-character.
+character. Outside the config menu, `↑` / `↓` navigate the history of submitted
+prompts: `↑` recalls the previous line and `↓` recalls the next. `↓` from the
+newest history position returns to a blank new prompt. Recalled history lines can
+be edited and submitted as new input.
 
 ## Attaching files with `@`
 

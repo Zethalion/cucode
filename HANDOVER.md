@@ -14,6 +14,8 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 - Default shell: Git Bash at `C:\Program Files\Git\bin\bash.exe`
 - Input editing supports `←` / `→`, `Ctrl-←` / `Ctrl-→`, backspace at the
   cursor, and partial input-line redraws to avoid flicker.
+- Prompt history is recalled with `↑` / `↓` and can be edited then submitted as
+  a new line.
 
 Do not stop or restart the service on `127.0.0.1:8080`; it is the local model
 provider.

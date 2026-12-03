@@ -41,6 +41,8 @@ interface AppState {
   streaming: boolean;
   input: string;
   cursor: number;
+  history: string[];
+  historyIndex: number;
   menu: MenuState | null;
   confirm: ConfirmState | null;
   abort: AbortController | null;
@@ -58,6 +60,8 @@ const state: AppState = {
   streaming: false,
   input: "",
   cursor: 0,
+  history: [],
+  historyIndex: 0,
   menu: null,
   confirm: null,
   abort: null,
@@ -406,6 +410,33 @@ function nextWordEnd(text: string, cursor: number): number {
   return i;
 }
 
+function navigateHistory(direction: -1 | 1): void {
+  if (state.history.length === 0) return;
+
+  // Down from the newest history position returns to a blank new input.
+  if (state.historyIndex === state.history.length && direction === 1) {
+    state.input = "";
+    state.cursor = 0;
+    drawInputOnly();
+    return;
+  }
+
+  const next = state.historyIndex + direction;
+  if (next < 0 || next > state.history.length) return;
+
+  state.historyIndex = next;
+
+  if (next === state.history.length) {
+    state.input = "";
+    state.cursor = 0;
+  } else {
+    state.input = state.history[next];
+    state.cursor = state.input.length;
+  }
+
+  drawInputOnly();
+}
+
 function handleKey(key: Key): void {
   if (state.confirm) {
     const pending = state.confirm;
@@ -518,7 +549,17 @@ function handleKey(key: Key): void {
     return;
   }
 
-  // Tab / up / down are ignored outside the menu.
+  if (key.kind === "up") {
+    navigateHistory(-1);
+    return;
+  }
+
+  if (key.kind === "down") {
+    navigateHistory(1);
+    return;
+  }
+
+  // Tab is ignored outside the menu.
 }
 
 function submit(): void {
@@ -540,9 +581,13 @@ function submit(): void {
     return;
   }
 
+  const prompt = line.trim();
+  state.history.push(prompt);
+  state.historyIndex = state.history.length;
+
   state.input = "";
   state.cursor = 0;
-  submitPrompt(line.trim());
+  submitPrompt(prompt);
 }
 
 function parsePositiveInt(value: string): number | null {
@@ -590,7 +635,7 @@ function handleSlash(line: string): void {
           "  /tools             list tools",
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
-          "Keys: ESC config · Enter send · ←/→ move cursor · Ctrl+←/Ctrl+→ jump words · Ctrl-C interrupt/quit · Ctrl-D quit",
+          "Keys: ESC config · Enter send · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
       return;
