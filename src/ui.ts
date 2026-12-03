@@ -1,4 +1,5 @@
 import { stripDSML } from "./dsml";
+import { redactSecrets } from "./redact";
 import type { Config } from "./config";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -8,7 +9,13 @@ export interface Entry {
   text: string;
 }
 
-export type MenuFieldKey = "providerUrl" | "apiKey" | "model" | "maxContext";
+export type MenuFieldKey =
+  | "providerUrl"
+  | "apiKey"
+  | "model"
+  | "maxContext"
+  | "reasoningInContext"
+  | "shellMode";
 
 export interface MenuField {
   key: MenuFieldKey;
@@ -33,6 +40,7 @@ export interface ScreenState {
   speed: number | null;
   usedTokens: number;
   streaming: boolean;
+  confirm: string | null;
 }
 
 const RESET = "\x1b[0m";
@@ -76,8 +84,8 @@ function wrapText(text: string, width: number): string[] {
   return result;
 }
 
-function renderEntry(entry: Entry, width: number): string[] {
-  const cleaned = stripDSML(entry.text).text;
+function renderEntry(entry: Entry, width: number, config: Config): string[] {
+  const cleaned = redactSecrets(stripDSML(entry.text).text, config);
   if (!cleaned.trim()) return [];
   const label = ENTRY_LABEL[entry.kind] ?? "";
   const color = ENTRY_COLOR[entry.kind] ?? "";
@@ -89,10 +97,11 @@ function renderEntry(entry: Entry, width: number): string[] {
   });
 }
 
-function renderTranscript(entries: Entry[], width: number): string[] {
+function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
   const lines: string[] = [];
   for (const entry of entries) {
-    const rendered = renderEntry(entry, width);
+    if (entry.kind === "reasoning" && !config.showReasoning) continue;
+    const rendered = renderEntry(entry, width, config);
     if (rendered.length) {
       lines.push(...rendered);
       lines.push("");
@@ -167,21 +176,33 @@ export function renderScreen(state: ScreenState): {
     return { lines, cursorRow, cursorCol: menu.cursorCol };
   }
 
-  const transcript = renderTranscript(state.entries, cols);
+  const transcript = renderTranscript(state.entries, cols, state.config);
   const area = rows - 3;
   const start = Math.max(0, transcript.length - area);
   for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
   while (lines.length < rows - 2) lines.push("");
 
-  const prompt = "❯ ";
-  const maxInput = Math.max(1, cols - prompt.length);
-  const shown = state.input.length <= maxInput ? state.input : state.input.slice(-maxInput);
-  lines.push(truncatePlain(prompt + shown, cols));
+  let inputLine: string;
+  let cursorCol: number;
+
+  if (state.confirm) {
+    const raw = `? ${state.confirm} [y/N] `;
+    inputLine = truncatePlain(raw, cols);
+    cursorCol = Math.min(cols, inputLine.length + 1);
+  } else {
+    const prompt = "❯ ";
+    const maxInput = Math.max(1, cols - prompt.length);
+    const shown = state.input.length <= maxInput ? state.input : state.input.slice(-maxInput);
+    inputLine = truncatePlain(prompt + shown, cols);
+    cursorCol = Math.min(cols, prompt.length + shown.length + 1);
+  }
+
+  lines.push(inputLine);
   lines.push(renderStatus(state, cols));
 
   return {
     lines,
     cursorRow: rows - 1,
-    cursorCol: Math.min(cols, prompt.length + shown.length + 1),
+    cursorCol,
   };
 }

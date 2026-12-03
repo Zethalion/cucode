@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { streamChat } from "../src/api";
-import type { Config } from "../src/config";
+import { loadConfig, type Config } from "../src/config";
 
 const encoder = new TextEncoder();
 
@@ -31,6 +31,7 @@ test("streamChat strips DSML from content and reasoning", async () => {
   });
 
   const config: Config = {
+    ...loadConfig(),
     providerUrl: `http://127.0.0.1:${server.port}/v1`,
     apiKey: "",
     model: "mock-model",

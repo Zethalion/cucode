@@ -1,4 +1,4 @@
-import { stripDSML } from "./dsml";
+import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML } from "./dsml";
 import type { Config } from "./config";
 
 export interface Usage {
@@ -70,6 +70,76 @@ interface StreamOptions {
   onReasoning?: (chunk: string) => void;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAbort(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return error instanceof Error && error.name === "AbortError";
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxRetries: number,
+): Promise<Response> {
+  let lastError: Error | undefined;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const response = await fetch(url, init);
+      if (response.ok) return response;
+
+      const body = await response.text();
+      const error = new Error(`Provider returned HTTP ${response.status}: ${body.slice(0, 1200)}`);
+
+      // Client errors are not transient; only 429 and 5xx are retried.
+      if (response.status !== 429 && response.status < 500) throw error;
+      lastError = error;
+    } catch (error) {
+      if (isAbort(error, init.signal ?? undefined)) throw error;
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+
+    if (attempt < maxRetries) {
+      await sleep(400 * Math.pow(2, attempt));
+    }
+  }
+
+  throw lastError ?? new Error("Provider request failed");
+}
+
+function toolSignature(call: ToolCall): string {
+  return `${call.function.name}\u0000${call.function.arguments}`;
+}
+
+function dedupeToolCalls(calls: ToolCall[]): ToolCall[] {
+  const seen = new Set<string>();
+  const result: ToolCall[] = [];
+  for (const call of calls) {
+    const signature = toolSignature(call);
+    if (seen.has(signature)) continue;
+    seen.add(signature);
+    result.push(call);
+  }
+  return result;
+}
+
+function sanitizeToolCalls(calls: ToolCall[], startTags: number): { toolCalls: ToolCall[]; tags: number } {
+  let tags = startTags;
+  const toolCalls = calls.map((call) => {
+    const name = stripDSML(call.function.name);
+    const args = stripDSML(call.function.arguments);
+    tags += name.tags + args.tags;
+    return {
+      ...call,
+      function: { name: name.text, arguments: args.text },
+    };
+  });
+  return { toolCalls, tags };
+}
+
 function mergeToolCall(acc: Map<number, ToolCall>, call: any, fallbackIndex: number): void {
   const index = typeof call.index === "number" ? call.index : fallbackIndex;
   let existing = acc.get(index);
@@ -87,27 +157,35 @@ function mergeToolCall(acc: Map<number, ToolCall>, call: any, fallbackIndex: num
   if (typeof call.function?.arguments === "string") existing.function.arguments += call.function.arguments;
 }
 
-function applyPayload(payload: any, state: {
-  content: string;
-  reasoning: string;
+interface StreamState {
+  rawContent: string;
+  rawReasoning: string;
   usage?: Usage;
   toolCalls: Map<number, ToolCall>;
+  contentFilter: DSMLStreamFilter;
+  reasoningFilter: DSMLStreamFilter;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
-}): void {
+}
+
+function applyPayload(payload: any, state: StreamState): void {
   if (payload?.usage) state.usage = payload.usage;
 
   const choice = payload?.choices?.[0];
   if (!choice) return;
 
   const delta = choice.delta ?? choice.message ?? {};
+
   if (typeof delta.content === "string" && delta.content.length) {
-    state.content += delta.content;
-    state.onContent?.(delta.content);
+    state.rawContent += delta.content;
+    const clean = state.contentFilter.feed(delta.content);
+    if (clean.length) state.onContent?.(clean);
   }
+
   if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length) {
-    state.reasoning += delta.reasoning_content;
-    state.onReasoning?.(delta.reasoning_content);
+    state.rawReasoning += delta.reasoning_content;
+    const clean = state.reasoningFilter.feed(delta.reasoning_content);
+    if (clean.length) state.onReasoning?.(clean);
   }
 
   const calls = delta.tool_calls;
@@ -123,36 +201,42 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const message = choice?.message ?? {};
   const rawContent = typeof message.content === "string" ? message.content : "";
   const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
-  if (rawContent) options.onContent?.(rawContent);
-  if (rawReasoning) options.onReasoning?.(rawReasoning);
 
-  const content = stripDSML(rawContent);
-  const reasoning = stripDSML(rawReasoning);
+  const parsedContent = extractDSMLToolCalls(rawContent);
+  const parsedReasoning = stripDSML(rawReasoning);
 
-  const toolCalls: ToolCall[] = [];
-  let dsmlTags = content.tags + reasoning.tags;
+  if (parsedContent.text) options.onContent?.(parsedContent.text);
+  if (parsedReasoning.text) options.onReasoning?.(parsedReasoning.text);
+
+  const providerCalls: ToolCall[] = [];
   if (Array.isArray(message.tool_calls)) {
     for (const call of message.tool_calls) {
-      const name = stripDSML(String(call.function?.name ?? ""));
-      const args = stripDSML(String(call.function?.arguments ?? ""));
-      dsmlTags += name.tags + args.tags;
-      toolCalls.push({
-        id: typeof call.id === "string" ? call.id : `call_${toolCalls.length}`,
+      providerCalls.push({
+        id: typeof call.id === "string" ? call.id : `call_${providerCalls.length}`,
         type: "function",
         function: {
-          name: name.text,
-          arguments: args.text,
+          name: String(call.function?.name ?? ""),
+          arguments: String(call.function?.arguments ?? ""),
         },
       });
     }
   }
 
+  const dsmlCalls: ToolCall[] = parsedContent.toolCalls.map((call) => ({
+    id: call.id,
+    type: "function",
+    function: { name: call.name, arguments: call.arguments },
+  }));
+
+  const combined = dedupeToolCalls([...providerCalls, ...dsmlCalls]);
+  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags);
+
   return {
-    content: content.text,
-    reasoning: reasoning.text,
-    toolCalls,
+    content: parsedContent.text,
+    reasoning: parsedReasoning.text,
+    toolCalls: sanitized.toolCalls,
     usage: payload?.usage,
-    dsmlTags,
+    dsmlTags: sanitized.tags,
   };
 }
 
@@ -165,24 +249,23 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   };
   if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
 
-  const response = await fetch(chatEndpoint(config.providerUrl), {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: config.model,
-      messages,
-      tools,
-      tool_choice: "auto",
-      stream: true,
-      temperature: 0.2,
-    }),
-    signal,
-  });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Provider returned HTTP ${response.status}: ${body.slice(0, 1200)}`);
-  }
+  const response = await fetchWithRetry(
+    chatEndpoint(config.providerUrl),
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        tools,
+        tool_choice: "auto",
+        stream: true,
+        temperature: 0.2,
+      }),
+      signal,
+    },
+    config.maxRetries,
+  );
 
   const contentType = response.headers.get("content-type") ?? "";
 
@@ -195,11 +278,13 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   if (!reader) throw new Error("Provider returned no response body");
 
   const decoder = new TextDecoder();
-  const state = {
-    content: "",
-    reasoning: "",
-    usage: undefined as Usage | undefined,
+  const state: StreamState = {
+    rawContent: "",
+    rawReasoning: "",
+    usage: undefined,
     toolCalls: new Map<number, ToolCall>(),
+    contentFilter: new DSMLStreamFilter(),
+    reasoningFilter: new DSMLStreamFilter(),
     onContent: options.onContent,
     onReasoning: options.onReasoning,
   };
@@ -231,28 +316,27 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   }
   if (buffer.trim()) consumeLine(buffer);
 
-  const content = stripDSML(state.content);
-  const reasoning = stripDSML(state.reasoning);
-  let dsmlTags = content.tags + reasoning.tags;
+  const parsedContent = extractDSMLToolCalls(state.rawContent);
+  const reasoningResult = state.reasoningFilter.flush();
 
-  const toolCalls = Array.from(state.toolCalls.values())
+  const providerCalls = Array.from(state.toolCalls.values())
     .filter((call) => call.function.name)
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map((call) => {
-      const name = stripDSML(call.function.name);
-      const args = stripDSML(call.function.arguments);
-      dsmlTags += name.tags + args.tags;
-      return {
-        ...call,
-        function: { name: name.text, arguments: args.text },
-      };
-    });
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const dsmlCalls: ToolCall[] = parsedContent.toolCalls.map((call) => ({
+    id: call.id,
+    type: "function",
+    function: { name: call.name, arguments: call.arguments },
+  }));
+
+  const combined = dedupeToolCalls([...providerCalls, ...dsmlCalls]);
+  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags);
 
   return {
-    content: content.text,
-    reasoning: reasoning.text,
-    toolCalls,
+    content: parsedContent.text,
+    reasoning: reasoningResult.text,
+    toolCalls: sanitized.toolCalls,
     usage: state.usage,
-    dsmlTags,
+    dsmlTags: sanitized.tags,
   };
 }

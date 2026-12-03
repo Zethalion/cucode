@@ -51,6 +51,18 @@ Commands start with `/`:
 /key <key|clear>   set or clear the API key
 /shell <bash|pwsh> set the tool shell
 /maxctx <n>        set the maximum context size
+/reasoning include|exclude  include or exclude reasoning in context
+/think show|hide    show or hide reasoning in the transcript
+/shellmode auto|confirm  confirm every shell command (dangerous ones always confirm)
+/maxsteps <n>      max assistant steps per turn
+/maxtoolcalls <n>  max tool calls per turn
+/maxturn <seconds> max turn time
+/maxrepeat <n>     max repeated identical tool calls
+/reserve <n>       context reserve tokens
+/toolchars <n>     max tool output characters
+/outside strict|allow  allow or reject paths outside the workspace
+/retries <n>       provider retry count
+/guard             show guard settings
 /system <text>     set the system prompt
 /status            show current settings
 /tools             list available tools
@@ -76,7 +88,10 @@ The config menu lets you edit:
 - API key (optional)
 - Model
 - Max context
+- Reasoning in context (`include` / `exclude`)
+- Shell mode (`auto` / `confirm`)
 
+All other guard settings are available through `/guard` and the slash commands.
 Settings are saved to:
 
 ```text
@@ -93,6 +108,17 @@ CUCODE_MAX_CONTEXT
 CUCODE_SHELL
 CUCODE_GIT_BASH
 CUCODE_PWSH
+CUCODE_REASONING_IN_CONTEXT
+CUCODE_SHOW_REASONING
+CUCODE_SHELL_MODE
+CUCODE_ALLOW_OUTSIDE_WORKSPACE
+CUCODE_MAX_STEPS
+CUCODE_MAX_TOOL_CALLS
+CUCODE_MAX_TURN_SECONDS
+CUCODE_MAX_REPEATED_CALLS
+CUCODE_CONTEXT_RESERVE
+CUCODE_MAX_TOOL_OUTPUT_CHARS
+CUCODE_MAX_RETRIES
 ```
 
 ## Tools
@@ -101,31 +127,70 @@ CUCODE_PWSH
 | ---------- | ----------- |
 | `read_file` | Read a text file with numbered lines |
 | `write_file` | Write a full file, creating parent directories |
+| `edit_file` | Replace an exact snippet without rewriting the whole file |
 | `list_dir`  | List files and folders |
+| `glob`      | Find files matching a glob pattern |
+| `grep`      | Search file contents with a regular expression |
 | `shell`     | Run a command through Git Bash or pwsh |
 
-Tool calls are executed in the current workspace. The harness sends the model's
-tool results back as `tool` messages and loops until the model returns a normal
-answer (up to 16 iterations).
+Tool calls run in the current workspace. Paths outside the workspace are rejected
+unless `/outside allow` is set. The harness sends tool results back as `tool`
+messages and loops until the model returns a normal answer. Output is capped, and
+the turn stops on repeated calls, too many steps/tool calls, or a time budget.
 
 ## Project layout
 
 ```text
 src/
-  main.ts    terminal loop, config menu, slash commands, agent turn loop
-  api.ts     streaming chat client, token estimation, DSML cleanup
-  dsml.ts    detector/stripper for leaked <|DSML|> tag fragments
-  tools.ts   tool schemas and execution
-  shell.ts   Git Bash / pwsh resolution and command execution
+  main.ts    terminal loop, config menu, slash commands, agent turn loop, guards
+  api.ts     streaming chat client, retries, token estimation, DSML cleanup
+  dsml.ts    detector/stripper and tool-call extraction for <|DSML|> tags
+  tools.ts   tool schemas and execution, workspace confinement, output caps
+  shell.ts   Git Bash / pwsh resolution, dangerous-command detection
   config.ts  config loading, env overrides, persistence
-  ui.ts      screen rendering, status row, wrapping, ANSI colors
+  redact.ts  API-key and bearer-token redaction
+  ui.ts      screen rendering, status row, wrapping, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
   tools-smoke.ts   tool smoke test
-  ui-smoke.ts      mock-provider TUI integration test
-  dsml.test.ts     DSML detector/stripper unit tests
+  tui-smoke.ts     mock-provider TUI integration test
+  guard-smoke.ts   repeated-call guard smoke test
+  confirm-smoke.ts shell confirmation smoke test
+  reasoning-api.ts reasoning streaming check
+  reasoning-smoke.ts reasoning include/show checks
+  dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
+  api-retry.test.ts provider retry test
 ```
+
+## Reasoning policy
+
+Reasoning is shown while the model streams, but by default it is **not** included
+in the context sent back to the provider. Use:
+
+```text
+/reasoning include   # keep reasoning in future context
+/reasoning exclude   # omit reasoning from context (default)
+/think show          # display reasoning in the transcript (default)
+/think hide          # hide reasoning entries
+```
+
+## Guardrails
+
+| Setting | Default | Purpose |
+| --------- | ------- | ------- |
+| `/maxsteps` | 12 | Stop a turn after this many assistant steps |
+| `/maxtoolcalls` | 24 | Stop after this many tool calls |
+| `/maxturn` | 90s | Stop a long turn |
+| `/maxrepeat` | 3 | Stop repeated identical tool calls |
+| `/reserve` | 2048 | Headroom before context compaction |
+| `/toolchars` | 6000 | Cap tool output characters |
+| `/retries` | 2 | Retry HTTP 429/5xx provider responses |
+| `/outside` | strict | Reject paths outside the workspace |
+| `/shellmode` | auto | `confirm` asks before every shell command |
+
+Dangerous shell commands are always confirmed, even in `auto` mode. Commands
+containing `allow-8080` or `OPENCODE_ALLOW_8080_KILL=1` bypass that prompt.
 
 ## DSML leak guard
 

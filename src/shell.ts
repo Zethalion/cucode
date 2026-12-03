@@ -55,9 +55,32 @@ export function shellCommand(shell: ShellChoice, command: string): string[] {
   return [pwshPath(), "-NoProfile", "-Command", command];
 }
 
+const DANGEROUS_PATTERNS = [
+  /\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b/i,
+  /\b(?:del|rd|rmdir)\s+.*\/s\b/i,
+  /\bRemove-Item\b.*-Recurse\b/i,
+  /\b(?:format|mkfs)\b/i,
+  /\bgit\s+reset\s+--hard\b/i,
+  /\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*\b/i,
+  /\b(?:Stop-Process|taskkill|kill|pkill|Stop-Service)\b/i,
+  /\b(?:shutdown|Restart-Computer)\b/i,
+  /\b(?:curl|wget)\b.*\|\s*(?:bash|sh|pwsh|powershell)\b/i,
+];
+
+export function isDangerousCommand(command: string): boolean {
+  // Explicit override marker used by the user's OpenCode rules.
+  if (command.includes("allow-8080") || command.includes("OPENCODE_ALLOW_8080_KILL=1")) {
+    return false;
+  }
+  return DANGEROUS_PATTERNS.some((pattern) => pattern.test(command));
+}
+
 function truncate(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  return text.slice(0, limit) + "\n… output truncated …";
+  const marker = "\n… output truncated …\n";
+  const head = Math.max(0, Math.floor((limit - marker.length) / 2));
+  const tail = Math.max(0, limit - marker.length - head);
+  return text.slice(0, head) + marker + text.slice(text.length - tail);
 }
 
 export async function runShell(
@@ -65,6 +88,7 @@ export async function runShell(
   shell: ShellChoice,
   cwd: string,
   timeoutMs = 30_000,
+  maxOutputChars = 8_000,
 ): Promise<string> {
   const proc = Bun.spawn(shellCommand(shell, command), {
     cwd,
@@ -87,5 +111,5 @@ export async function runShell(
   if (stderrText) parts.push(`stderr:\n${stderrText}`);
   if (!parts.length) parts.push("(no output)");
 
-  return `exit ${exitCode}\n${truncate(parts.join("\n"), 8_000)}`;
+  return `exit ${exitCode}\n${truncate(parts.join("\n"), maxOutputChars)}`;
 }

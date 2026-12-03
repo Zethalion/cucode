@@ -1,5 +1,5 @@
 import { mkdirSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, ShellChoice } from "./config";
 import { runShell } from "./shell";
 
@@ -8,7 +8,7 @@ export const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "read_file",
-      description: "Read a UTF-8 text file and return numbered lines. Paths are relative to the current workspace.",
+      description: "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace.",
       parameters: {
         type: "object",
         properties: {
@@ -38,6 +38,23 @@ export const TOOL_DEFINITIONS = [
   {
     type: "function",
     function: {
+      name: "edit_file",
+      description: "Replace an exact snippet in a text file. Use this for targeted edits instead of rewriting whole files.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "File path, relative to the workspace or absolute." },
+          old_string: { type: "string", description: "Exact text to replace." },
+          new_string: { type: "string", description: "Replacement text." },
+          replace_all: { type: "boolean", description: "Replace every occurrence. Default false." },
+        },
+        required: ["path", "old_string", "new_string"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_dir",
       description: "List files and folders in a directory.",
       parameters: {
@@ -45,6 +62,40 @@ export const TOOL_DEFINITIONS = [
         properties: {
           path: { type: "string", description: "Directory path. Default '.'." },
         },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "glob",
+      description: "Find files matching a glob pattern.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string", description: "Glob pattern, e.g. '**/*.ts'." },
+          path: { type: "string", description: "Directory to search. Default '.'." },
+          max_results: { type: "integer", description: "Maximum results. Default 200." },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "grep",
+      description: "Search file contents with a regular expression.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string", description: "Regular expression to search for." },
+          path: { type: "string", description: "Directory to search. Default '.'." },
+          glob: { type: "string", description: "File glob to limit search. Default '**/*'." },
+          case_sensitive: { type: "boolean", description: "Use case-sensitive matching. Default true." },
+          max_results: { type: "integer", description: "Maximum matching lines. Default 100." },
+        },
+        required: ["pattern"],
       },
     },
   },
@@ -68,7 +119,10 @@ export const TOOL_DEFINITIONS = [
 
 function truncate(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  return text.slice(0, limit) + "\n… truncated …";
+  const marker = "\n… output truncated …\n";
+  const head = Math.max(0, Math.floor((limit - marker.length) / 2));
+  const tail = Math.max(0, limit - marker.length - head);
+  return text.slice(0, head) + marker + text.slice(text.length - tail);
 }
 
 function formatNumber(n: number): string {
@@ -84,8 +138,15 @@ function parseArguments(raw: string): Record<string, unknown> {
   }
 }
 
-function resolvePath(cwd: string, path: string): string {
-  return resolve(cwd, path);
+function resolvePath(cwd: string, path: string, config: Config): string {
+  const abs = resolve(cwd, path);
+  if (!config.allowOutsideWorkspace) {
+    const rel = relative(cwd, abs);
+    if (rel.startsWith("..") || isAbsolute(rel)) {
+      throw new Error(`Path is outside the workspace: ${abs} (set /outside allow to permit it)`);
+    }
+  }
+  return abs;
 }
 
 export async function runTool(
@@ -95,12 +156,13 @@ export async function runTool(
   cwd: string,
 ): Promise<string> {
   const args = parseArguments(rawArguments);
+  const outputLimit = Math.max(200, config.maxToolOutputChars);
 
   switch (name) {
     case "read_file": {
       const path = String(args.path ?? "");
       if (!path) throw new Error("read_file requires a path");
-      const abs = resolvePath(cwd, path);
+      const abs = resolvePath(cwd, path, config);
       const content = await Bun.file(abs).text();
       const lines = content.split(/\r?\n/);
       const offset = Math.max(1, Number(args.offset ?? 1));
@@ -112,29 +174,119 @@ export async function runTool(
         return `path: ${abs}\n(no lines at offset ${offset})`;
       }
       const numbered = slice.map((line, i) => `${start + i + 1}\t${line}`);
-      return `path: ${abs}\nlines ${start + 1}-${end} of ${lines.length}\n${numbered.join("\n")}`;
+      return truncate(
+        `path: ${abs}\nlines ${start + 1}-${end} of ${lines.length}\n${numbered.join("\n")}`,
+        outputLimit,
+      );
     }
 
     case "write_file": {
       const path = String(args.path ?? "");
       if (!path) throw new Error("write_file requires a path");
       const content = String(args.content ?? "");
-      const abs = resolvePath(cwd, path);
+      const abs = resolvePath(cwd, path, config);
       mkdirSync(dirname(abs), { recursive: true });
       const bytes = await Bun.write(abs, content);
       return `Wrote ${formatNumber(bytes)} bytes to ${abs}`;
     }
 
+    case "edit_file": {
+      const path = String(args.path ?? "");
+      const oldString = String(args.old_string ?? "");
+      const newString = String(args.new_string ?? "");
+      const replaceAll = Boolean(args.replace_all ?? false);
+      if (!path) throw new Error("edit_file requires a path");
+      if (!oldString) throw new Error("edit_file requires old_string");
+      const abs = resolvePath(cwd, path, config);
+      const original = await Bun.file(abs).text();
+
+      if (!original.includes(oldString)) {
+        throw new Error(`old_string was not found in ${abs}`);
+      }
+
+      let updated: string;
+      let count: number;
+      if (replaceAll) {
+        const parts = original.split(oldString);
+        count = parts.length - 1;
+        updated = parts.join(newString);
+      } else {
+        const index = original.indexOf(oldString);
+        count = 1;
+        updated = original.slice(0, index) + newString + original.slice(index + oldString.length);
+      }
+
+      const bytes = await Bun.write(abs, updated);
+      return `Edited ${abs} (${count} replacement(s), ${formatNumber(bytes)} bytes written)`;
+    }
+
     case "list_dir": {
       const path = String(args.path ?? ".");
-      const abs = resolvePath(cwd, path);
+      const abs = resolvePath(cwd, path, config);
       const entries = readdirSync(abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
       const shown = entries.slice(0, 200).map((entry) => {
         if (entry.isDirectory()) return `d ${entry.name}/`;
         const size = statSync(join(abs, entry.name)).size;
         return `f ${entry.name} (${formatNumber(size)} bytes)`;
       });
-      return `path: ${abs}\n${shown.join("\n")}${entries.length > 200 ? `\n… ${entries.length - 200} more entries …` : ""}`;
+      return truncate(
+        `path: ${abs}\n${shown.join("\n")}${entries.length > 200 ? `\n… ${entries.length - 200} more entries …` : ""}`,
+        outputLimit,
+      );
+    }
+
+    case "glob": {
+      const pattern = String(args.pattern ?? "**/*");
+      const path = String(args.path ?? ".");
+      const maxResults = Math.min(Math.max(1, Number(args.max_results ?? 200)), 1_000);
+      const abs = resolvePath(cwd, path, config);
+      const matches = [...new Bun.Glob(pattern).scanSync({ cwd: abs, onlyFiles: true })].slice(0, maxResults);
+      return truncate(
+        `path: ${abs}\npattern: ${pattern}\n${matches.join("\n") || "(no matches)"}`,
+        outputLimit,
+      );
+    }
+
+    case "grep": {
+      const pattern = String(args.pattern ?? "");
+      if (!pattern) throw new Error("grep requires a pattern");
+      const path = String(args.path ?? ".");
+      const fileGlob = String(args.glob ?? "**/*");
+      const caseSensitive = args.case_sensitive !== false;
+      const maxResults = Math.min(Math.max(1, Number(args.max_results ?? 100)), 500);
+      const abs = resolvePath(cwd, path, config);
+
+      let regex: RegExp;
+      try {
+        regex = new RegExp(pattern, caseSensitive ? "" : "i");
+      } catch {
+        throw new Error(`Invalid grep regular expression: ${pattern}`);
+      }
+
+      const files = [...new Bun.Glob(fileGlob).scanSync({ cwd: abs, onlyFiles: true })];
+      const matches: string[] = [];
+
+      for (const rel of files) {
+        let text: string;
+        try {
+          text = await Bun.file(join(abs, rel)).text();
+        } catch {
+          continue;
+        }
+        const lines = text.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i += 1) {
+          if (regex.test(lines[i])) {
+            matches.push(`${rel}:${i + 1}: ${lines[i]}`);
+            if (matches.length >= maxResults) break;
+          }
+        }
+        if (matches.length >= maxResults) break;
+      }
+
+      return truncate(
+        `path: ${abs}\npattern: ${pattern}\n${matches.join("\n") || "(no matches)"}`,
+        outputLimit,
+      );
     }
 
     case "shell": {
@@ -142,7 +294,7 @@ export async function runTool(
       if (!command) throw new Error("shell requires a command");
       const shell: ShellChoice = args.shell === "pwsh" ? "pwsh" : args.shell === "bash" ? "bash" : config.shell;
       const timeout = Number(args.timeout ?? 30_000);
-      return runShell(command, shell, cwd, timeout);
+      return runShell(command, shell, cwd, timeout, outputLimit);
     }
 
     default:

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export type ShellChoice = "pwsh" | "bash";
+export type ShellMode = "auto" | "confirm";
 
 export interface Config {
   providerUrl: string;
@@ -11,6 +12,17 @@ export interface Config {
   maxContext: number;
   shell: ShellChoice;
   systemPrompt: string;
+  reasoningInContext: boolean;
+  showReasoning: boolean;
+  shellMode: ShellMode;
+  allowOutsideWorkspace: boolean;
+  maxSteps: number;
+  maxToolCalls: number;
+  maxTurnSeconds: number;
+  maxRepeatedCalls: number;
+  contextReserve: number;
+  maxToolOutputChars: number;
+  maxRetries: number;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -19,9 +31,10 @@ const DEFAULT_MAX_CONTEXT = 262_144;
 
 const DEFAULT_SYSTEM_PROMPT = [
   "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
-  "You can read files, write files, list directories, and run commands with Git Bash or pwsh.",
-  "Use tools to inspect and change the workspace when needed.",
-  "Keep answers concise, concrete, and easy to follow.",
+  "You can read files, write files, list directories, search with glob/grep, edit files, and run commands with Git Bash or pwsh.",
+  "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
+  "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
+  "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
 ].join(" ");
 
 const CONFIG_DIR = join(homedir(), ".cucode");
@@ -34,7 +47,33 @@ const DEFAULTS: Config = {
   maxContext: DEFAULT_MAX_CONTEXT,
   shell: "bash",
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  reasoningInContext: false,
+  showReasoning: true,
+  shellMode: "auto",
+  allowOutsideWorkspace: false,
+  maxSteps: 12,
+  maxToolCalls: 24,
+  maxTurnSeconds: 90,
+  maxRepeatedCalls: 3,
+  contextReserve: 2_048,
+  maxToolOutputChars: 6_000,
+  maxRetries: 2,
 };
+
+function envBool(name: string, fallback: boolean): boolean {
+  const value = process.env[name];
+  if (value === undefined) return fallback;
+  if (/^(1|true|yes|include|on)$/i.test(value)) return true;
+  if (/^(0|false|no|exclude|off)$/i.test(value)) return false;
+  return fallback;
+}
+
+function envNumber(name: string, fallback: number): number {
+  const value = process.env[name];
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
 
 export function loadConfig(): Config {
   const config: Config = { ...DEFAULTS };
@@ -50,6 +89,25 @@ export function loadConfig(): Config {
       }
       if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
       if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) config.systemPrompt = saved.systemPrompt;
+      if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
+      if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
+      if (saved.shellMode === "auto" || saved.shellMode === "confirm") config.shellMode = saved.shellMode;
+      if (typeof saved.allowOutsideWorkspace === "boolean") config.allowOutsideWorkspace = saved.allowOutsideWorkspace;
+      if (typeof saved.maxSteps === "number" && saved.maxSteps > 0) config.maxSteps = Math.floor(saved.maxSteps);
+      if (typeof saved.maxToolCalls === "number" && saved.maxToolCalls > 0) config.maxToolCalls = Math.floor(saved.maxToolCalls);
+      if (typeof saved.maxTurnSeconds === "number" && saved.maxTurnSeconds > 0) config.maxTurnSeconds = Math.floor(saved.maxTurnSeconds);
+      if (typeof saved.maxRepeatedCalls === "number" && saved.maxRepeatedCalls > 0) {
+        config.maxRepeatedCalls = Math.floor(saved.maxRepeatedCalls);
+      }
+      if (typeof saved.contextReserve === "number" && saved.contextReserve >= 0) {
+        config.contextReserve = Math.floor(saved.contextReserve);
+      }
+      if (typeof saved.maxToolOutputChars === "number" && saved.maxToolOutputChars > 0) {
+        config.maxToolOutputChars = Math.floor(saved.maxToolOutputChars);
+      }
+      if (typeof saved.maxRetries === "number" && saved.maxRetries >= 0) {
+        config.maxRetries = Math.floor(saved.maxRetries);
+      }
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -66,6 +124,25 @@ export function loadConfig(): Config {
   if (process.env.CUCODE_SHELL === "bash" || process.env.CUCODE_SHELL === "pwsh") {
     config.shell = process.env.CUCODE_SHELL;
   }
+  if (process.env.CUCODE_REASONING_IN_CONTEXT !== undefined) {
+    config.reasoningInContext = envBool("CUCODE_REASONING_IN_CONTEXT", config.reasoningInContext);
+  }
+  if (process.env.CUCODE_SHOW_REASONING !== undefined) {
+    config.showReasoning = envBool("CUCODE_SHOW_REASONING", config.showReasoning);
+  }
+  if (process.env.CUCODE_SHELL_MODE === "auto" || process.env.CUCODE_SHELL_MODE === "confirm") {
+    config.shellMode = process.env.CUCODE_SHELL_MODE;
+  }
+  if (process.env.CUCODE_ALLOW_OUTSIDE_WORKSPACE !== undefined) {
+    config.allowOutsideWorkspace = envBool("CUCODE_ALLOW_OUTSIDE_WORKSPACE", config.allowOutsideWorkspace);
+  }
+  config.maxSteps = envNumber("CUCODE_MAX_STEPS", config.maxSteps);
+  config.maxToolCalls = envNumber("CUCODE_MAX_TOOL_CALLS", config.maxToolCalls);
+  config.maxTurnSeconds = envNumber("CUCODE_MAX_TURN_SECONDS", config.maxTurnSeconds);
+  config.maxRepeatedCalls = envNumber("CUCODE_MAX_REPEATED_CALLS", config.maxRepeatedCalls);
+  config.contextReserve = envNumber("CUCODE_CONTEXT_RESERVE", config.contextReserve);
+  config.maxToolOutputChars = envNumber("CUCODE_MAX_TOOL_OUTPUT_CHARS", config.maxToolOutputChars);
+  config.maxRetries = envNumber("CUCODE_MAX_RETRIES", config.maxRetries);
 
   return config;
 }

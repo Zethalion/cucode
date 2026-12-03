@@ -4,6 +4,8 @@ import { createInterface } from "node:readline";
 import { CONFIG_FILE, loadConfig, saveConfig, type Config } from "./config";
 import { TOOL_DEFINITIONS, runTool } from "./tools";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
+import { isDangerousCommand } from "./shell";
+import { redactSecrets } from "./redact";
 import {
   renderScreen,
   type Entry,
@@ -24,6 +26,11 @@ type Key =
   | { kind: "left" }
   | { kind: "right" };
 
+interface ConfirmState {
+  prompt: string;
+  resolve: (approved: boolean) => void;
+}
+
 interface AppState {
   entries: Entry[];
   messages: ChatMessage[];
@@ -32,6 +39,7 @@ interface AppState {
   streaming: boolean;
   input: string;
   menu: MenuState | null;
+  confirm: ConfirmState | null;
   abort: AbortController | null;
   firstTokenAt: number | null;
   outputTokens: number;
@@ -47,12 +55,33 @@ const state: AppState = {
   streaming: false,
   input: "",
   menu: null,
+  confirm: null,
   abort: null,
   firstTokenAt: null,
   outputTokens: 0,
 };
 
 state.tokensUsed = estimateContextTokens(state.messages);
+
+function compactMessages(messages: ChatMessage[], budget: number): ChatMessage[] {
+  if (messages.length <= 1) return messages;
+
+  const system = messages[0];
+  let start = 1;
+  let total = estimateContextTokens(messages);
+
+  while (total > budget && start < messages.length) {
+    let nextUser = start + 1;
+    while (nextUser < messages.length && messages[nextUser].role !== "user") nextUser += 1;
+    if (nextUser >= messages.length) break;
+
+    const block = messages.slice(start, nextUser);
+    total -= estimateContextTokens(block);
+    start = nextUser;
+  }
+
+  return [system, ...messages.slice(start)];
+}
 
 let rawMode = false;
 let useAltScreen = Boolean((process.stdout as any).isTTY);
@@ -83,6 +112,7 @@ function drawNow(): void {
     speed: state.speed,
     usedTokens: state.tokensUsed,
     streaming: state.streaming,
+    confirm: state.confirm?.prompt ?? null,
   });
 
   process.stdout.write("\x1b[H\x1b[2J");
@@ -111,6 +141,12 @@ function openMenu(): void {
       { key: "apiKey", label: "API key", value: config.apiKey },
       { key: "model", label: "Model", value: config.model },
       { key: "maxContext", label: "Max context", value: String(config.maxContext) },
+      {
+        key: "reasoningInContext",
+        label: "Reasoning ctx",
+        value: config.reasoningInContext ? "include" : "exclude",
+      },
+      { key: "shellMode", label: "Shell mode", value: config.shellMode },
     ],
     index: 0,
     notice: "",
@@ -146,8 +182,21 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const reasoningValue = get("reasoningInContext").trim().toLowerCase();
+  const shellModeValue = get("shellMode").trim().toLowerCase();
+
   if (!Number.isFinite(maxContext) || maxContext <= 0 || !Number.isInteger(maxContext)) {
     menu.notice = "Max context must be a positive integer.";
+    drawNow();
+    return;
+  }
+  if (reasoningValue !== "include" && reasoningValue !== "exclude") {
+    menu.notice = "Reasoning ctx must be 'include' or 'exclude'.";
+    drawNow();
+    return;
+  }
+  if (shellModeValue !== "auto" && shellModeValue !== "confirm") {
+    menu.notice = "Shell mode must be 'auto' or 'confirm'.";
     drawNow();
     return;
   }
@@ -156,6 +205,8 @@ function saveMenu(): void {
   config.model = model;
   config.apiKey = apiKey;
   config.maxContext = maxContext;
+  config.reasoningInContext = reasoningValue === "include";
+  config.shellMode = shellModeValue;
   saveConfig(config);
 
   state.menu = null;
@@ -302,6 +353,48 @@ function quit(code = 0): void {
 }
 
 function handleKey(key: Key): void {
+  if (state.confirm) {
+    const pending = state.confirm;
+
+    if (key.kind === "char") {
+      const ch = key.ch.toLowerCase();
+      if (ch === "y") {
+        state.confirm = null;
+        pending.resolve(true);
+        drawNow();
+        return;
+      }
+      if (ch === "n") {
+        state.confirm = null;
+        pending.resolve(false);
+        drawNow();
+        return;
+      }
+    }
+
+    if (key.kind === "enter" || key.kind === "esc") {
+      state.confirm = null;
+      pending.resolve(false);
+      drawNow();
+      return;
+    }
+
+    if (key.kind === "ctrl-c") {
+      state.confirm = null;
+      pending.resolve(false);
+      if (state.streaming) state.abort?.abort();
+      else quit(0);
+      return;
+    }
+
+    if (key.kind === "ctrl-d") {
+      state.confirm = null;
+      pending.resolve(false);
+      quit(0);
+    }
+    return;
+  }
+
   if (state.menu) {
     handleMenuKey(key);
     return;
@@ -368,6 +461,16 @@ function submit(): void {
   submitPrompt(line.trim());
 }
 
+function parsePositiveInt(value: string): number | null {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function parseNonNegativeInt(value: string): number | null {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
 function handleSlash(line: string): void {
   const body = line.slice(1);
   const command = body.split(/\s+/)[0] ?? "";
@@ -387,6 +490,18 @@ function handleSlash(line: string): void {
           "  /key <key|clear>   set or clear the API key",
           "  /shell <bash|pwsh> set the tool shell",
           "  /maxctx <n>        set the maximum context size",
+          "  /reasoning include|exclude  include or exclude reasoning in context",
+          "  /think show|hide    show or hide reasoning in the transcript",
+          "  /shellmode auto|confirm  shell confirmation mode",
+          "  /maxsteps <n>      max assistant steps per turn",
+          "  /maxtoolcalls <n>  max tool calls per turn",
+          "  /maxturn <seconds> max turn time",
+          "  /maxrepeat <n>     max repeated identical tool calls",
+          "  /reserve <n>       context reserve tokens",
+          "  /toolchars <n>     max tool output characters",
+          "  /outside strict|allow  allow or reject paths outside workspace",
+          "  /retries <n>       provider retry count",
+          "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
           "  /status            show current settings",
           "  /tools             list tools",
@@ -460,8 +575,8 @@ function handleSlash(line: string): void {
       if (!rest) {
         info(`Current max context: ${config.maxContext}`);
       } else {
-        const n = Number(rest);
-        if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+        const n = parsePositiveInt(rest);
+        if (n === null) {
           info("Max context must be a positive integer.");
         } else {
           config.maxContext = n;
@@ -469,6 +584,170 @@ function handleSlash(line: string): void {
           info(`Max context set to ${n}`);
         }
       }
+      return;
+
+    case "reasoning":
+      if (!rest) {
+        info(`Current reasoning context: ${config.reasoningInContext ? "include" : "exclude"}`);
+      } else if (rest === "include" || rest === "exclude") {
+        config.reasoningInContext = rest === "include";
+        saveConfig(config);
+        info(`Reasoning is now ${rest} in context.`);
+      } else {
+        info("Usage: /reasoning include | exclude");
+      }
+      return;
+
+    case "think":
+      if (!rest) {
+        info(`Current reasoning display: ${config.showReasoning ? "show" : "hide"}`);
+      } else if (rest === "show" || rest === "hide") {
+        config.showReasoning = rest === "show";
+        saveConfig(config);
+        info(`Reasoning is now ${rest} in the transcript.`);
+      } else {
+        info("Usage: /think show | hide");
+      }
+      return;
+
+    case "shellmode":
+      if (!rest) {
+        info(`Current shell mode: ${config.shellMode}`);
+      } else if (rest === "auto" || rest === "confirm") {
+        config.shellMode = rest;
+        saveConfig(config);
+        info(`Shell mode set to ${rest}.`);
+      } else {
+        info("Usage: /shellmode auto | confirm");
+      }
+      return;
+
+    case "maxsteps":
+      if (!rest) {
+        info(`Current max steps: ${config.maxSteps}`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null) info("Max steps must be a positive integer.");
+        else {
+          config.maxSteps = n;
+          saveConfig(config);
+          info(`Max steps set to ${n}.`);
+        }
+      }
+      return;
+
+    case "maxtoolcalls":
+      if (!rest) {
+        info(`Current max tool calls: ${config.maxToolCalls}`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null) info("Max tool calls must be a positive integer.");
+        else {
+          config.maxToolCalls = n;
+          saveConfig(config);
+          info(`Max tool calls set to ${n}.`);
+        }
+      }
+      return;
+
+    case "maxturn":
+      if (!rest) {
+        info(`Current max turn time: ${config.maxTurnSeconds}s`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null) info("Max turn time must be a positive integer of seconds.");
+        else {
+          config.maxTurnSeconds = n;
+          saveConfig(config);
+          info(`Max turn time set to ${n}s.`);
+        }
+      }
+      return;
+
+    case "maxrepeat":
+      if (!rest) {
+        info(`Current repeated-call limit: ${config.maxRepeatedCalls}`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null) info("Repeated-call limit must be a positive integer.");
+        else {
+          config.maxRepeatedCalls = n;
+          saveConfig(config);
+          info(`Repeated-call limit set to ${n}.`);
+        }
+      }
+      return;
+
+    case "reserve":
+      if (!rest) {
+        info(`Current context reserve: ${config.contextReserve}`);
+      } else {
+        const n = parseNonNegativeInt(rest);
+        if (n === null) info("Context reserve must be a non-negative integer.");
+        else {
+          config.contextReserve = n;
+          saveConfig(config);
+          info(`Context reserve set to ${n}.`);
+        }
+      }
+      return;
+
+    case "toolchars":
+      if (!rest) {
+        info(`Current max tool output chars: ${config.maxToolOutputChars}`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null) info("Max tool output chars must be a positive integer.");
+        else {
+          config.maxToolOutputChars = n;
+          saveConfig(config);
+          info(`Max tool output chars set to ${n}.`);
+        }
+      }
+      return;
+
+    case "outside":
+      if (!rest) {
+        info(`Current workspace mode: ${config.allowOutsideWorkspace ? "allow" : "strict"}`);
+      } else if (rest === "strict" || rest === "allow") {
+        config.allowOutsideWorkspace = rest === "allow";
+        saveConfig(config);
+        info(`Workspace mode set to ${rest}.`);
+      } else {
+        info("Usage: /outside strict | allow");
+      }
+      return;
+
+    case "retries":
+      if (!rest) {
+        info(`Current retry count: ${config.maxRetries}`);
+      } else {
+        const n = parseNonNegativeInt(rest);
+        if (n === null) info("Retry count must be a non-negative integer.");
+        else {
+          config.maxRetries = n;
+          saveConfig(config);
+          info(`Retry count set to ${n}.`);
+        }
+      }
+      return;
+
+    case "guard":
+      info(
+        [
+          `max steps:           ${config.maxSteps}`,
+          `max tool calls:      ${config.maxToolCalls}`,
+          `max turn time:       ${config.maxTurnSeconds}s`,
+          `max repeated calls:  ${config.maxRepeatedCalls}`,
+          `context reserve:     ${config.contextReserve}`,
+          `max tool chars:      ${config.maxToolOutputChars}`,
+          `provider retries:    ${config.maxRetries}`,
+          `reasoning context:   ${config.reasoningInContext ? "include" : "exclude"}`,
+          `reasoning display:   ${config.showReasoning ? "show" : "hide"}`,
+          `shell mode:          ${config.shellMode}`,
+          `workspace:           ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
+        ].join("\n"),
+      );
       return;
 
     case "system":
@@ -492,6 +771,17 @@ function handleSlash(line: string): void {
           `max ctx:    ${config.maxContext.toLocaleString("en-US")}`,
           `used ctx:   ${state.tokensUsed.toLocaleString("en-US")}`,
           `tok/s:      ${state.speed === null ? "—" : state.speed.toFixed(1)}`,
+          `reasoning ctx: ${config.reasoningInContext ? "include" : "exclude"}`,
+          `reasoning display: ${config.showReasoning ? "show" : "hide"}`,
+          `shell mode: ${config.shellMode}`,
+          `max steps: ${config.maxSteps}`,
+          `max tool calls: ${config.maxToolCalls}`,
+          `max turn: ${config.maxTurnSeconds}s`,
+          `max repeats: ${config.maxRepeatedCalls}`,
+          `reserve: ${config.contextReserve}`,
+          `tool chars: ${config.maxToolOutputChars}`,
+          `retries: ${config.maxRetries}`,
+          `workspace: ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
           `config:     ${CONFIG_FILE}`,
         ].join("\n"),
       );
@@ -513,6 +803,21 @@ function submitPrompt(text: string): void {
   void runTurn();
 }
 
+function parseToolArguments(raw: string): Record<string, unknown> {
+  try {
+    return JSON.parse(raw || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function askConfirmation(prompt: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    state.confirm = { prompt, resolve };
+    drawNow();
+  });
+}
+
 async function runTurn(): Promise<void> {
   if (state.streaming) return;
 
@@ -523,15 +828,33 @@ async function runTurn(): Promise<void> {
 
   const controller = new AbortController();
   state.abort = controller;
+  const turnStart = performance.now();
+  const repeatCounts = new Map<string, number>();
+  let steps = 0;
+  let toolCallCount = 0;
+  let stopReason = "";
+
   drawNow();
 
   try {
-    let iterations = 0;
+    while (steps < config.maxSteps) {
+      if ((performance.now() - turnStart) / 1000 > config.maxTurnSeconds) {
+        stopReason = `Stopped after ${config.maxTurnSeconds}s turn budget.`;
+        break;
+      }
 
-    while (iterations < 16) {
+      const budget = Math.max(1, config.maxContext - config.contextReserve);
+      if (estimateContextTokens(state.messages) > budget) {
+        const before = state.tokensUsed;
+        state.messages = compactMessages(state.messages, budget);
+        state.tokensUsed = estimateContextTokens(state.messages);
+        info(`Context budget exceeded (${before.toLocaleString("en-US")} used); dropped oldest turns.`);
+      }
+
       const reasoningEntry: Entry = { kind: "reasoning", text: "" };
+      if (config.showReasoning) state.entries.push(reasoningEntry);
       const assistantEntry: Entry = { kind: "assistant", text: "" };
-      state.entries.push(reasoningEntry, assistantEntry);
+      state.entries.push(assistantEntry);
 
       const result = await streamChat({
         config,
@@ -552,8 +875,8 @@ async function runTurn(): Promise<void> {
         },
       });
 
-      assistantEntry.text = result.content;
-      reasoningEntry.text = result.reasoning;
+      assistantEntry.text = redactSecrets(result.content, config);
+      reasoningEntry.text = redactSecrets(result.reasoning, config);
 
       if (result.dsmlTags > 0) {
         info(`DSML tag detected in model output; stripped ${result.dsmlTags} tag(s).`);
@@ -566,10 +889,14 @@ async function runTurn(): Promise<void> {
         state.speed = result.usage.completion_tokens / elapsed;
       }
 
-      if (result.content || result.toolCalls.length) {
+      const assistantContent = config.reasoningInContext && result.reasoning
+        ? `${result.content}\n\n[reasoning]\n${result.reasoning}`
+        : result.content;
+
+      if (result.content || result.toolCalls.length || (config.reasoningInContext && result.reasoning)) {
         state.messages.push({
           role: "assistant",
-          content: result.content,
+          content: assistantContent,
           tool_calls: result.toolCalls.length ? result.toolCalls : undefined,
         });
       }
@@ -579,18 +906,61 @@ async function runTurn(): Promise<void> {
 
       if (result.toolCalls.length === 0) break;
 
+      let broke = false;
+
       for (const call of result.toolCalls) {
+        if (toolCallCount >= config.maxToolCalls) {
+          stopReason = `Stopped after ${config.maxToolCalls} tool calls.`;
+          broke = true;
+          break;
+        }
+
         const args = call.function.arguments || "{}";
-        state.entries.push({ kind: "tool", text: `${call.function.name}(${args})` });
+        const signature = `${call.function.name}\u0000${args}`;
+        const currentRepeats = repeatCounts.get(signature) ?? 0;
+
+        if (currentRepeats >= config.maxRepeatedCalls) {
+          stopReason = `Stopped after repeated tool call: ${call.function.name}(${args}).`;
+          broke = true;
+          break;
+        }
+
+        repeatCounts.set(signature, currentRepeats + 1);
+        toolCallCount += 1;
+
+        state.entries.push({ kind: "tool", text: `${call.function.name}(${redactSecrets(args, config)})` });
         drawNow();
 
         let output: string;
+
         try {
+          if (call.function.name === "shell") {
+            const parsedArgs = parseToolArguments(args);
+            const command = String(parsedArgs.command ?? "");
+            if (config.shellMode === "confirm" || isDangerousCommand(command)) {
+              const approved = await askConfirmation(`Run shell command? ${command}`);
+              if (!approved) {
+                output = "Shell command cancelled by user.";
+                output = redactSecrets(output, config);
+                state.entries.push({ kind: "tool", text: output });
+                state.messages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  name: call.function.name,
+                  content: output,
+                });
+                drawNow();
+                continue;
+              }
+            }
+          }
+
           output = await runTool(call.function.name, args, config, process.cwd());
         } catch (error) {
           output = `Tool error: ${(error as Error).message}`;
         }
 
+        output = redactSecrets(output, config);
         state.entries.push({ kind: "tool", text: output });
         state.messages.push({
           role: "tool",
@@ -601,10 +971,12 @@ async function runTurn(): Promise<void> {
         drawNow();
       }
 
-      iterations += 1;
+      if (broke) break;
+      steps += 1;
     }
 
-    if (iterations >= 16) info("Stopped after 16 tool iterations.");
+    if (stopReason) info(stopReason);
+    else if (steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.toLowerCase().includes("abort")) {
@@ -615,6 +987,7 @@ async function runTurn(): Promise<void> {
   } finally {
     state.streaming = false;
     state.abort = null;
+    state.confirm = null;
     drawNow();
   }
 }
