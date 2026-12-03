@@ -16,6 +16,7 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
   cursor, and partial input-line redraws to avoid flicker.
 - Prompt history is recalled with `↑` / `↓` and can be edited then submitted as
   a new line.
+- `Tab` outside the config menu completes the current `/` command.
 
 Do not stop or restart the service on `127.0.0.1:8080`; it is the local model
 provider.
@@ -64,6 +65,7 @@ tests/
   auto-compact-smoke.ts automatic compaction smoke test
   compactcfg-smoke.ts `/compactcfg` smoke test
   config-screen-smoke.ts config-menu compaction-field test
+  tab-smoke.ts       slash-command Tab completion test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -165,6 +167,7 @@ bun run tests/compact-smoke.ts
 bun run tests/auto-compact-smoke.ts
 bun run tests/compactcfg-smoke.ts
 bun run tests/config-screen-smoke.ts
+bun run tests/tab-smoke.ts
 ```
 
 The live smoke test needs the local provider:

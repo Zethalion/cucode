@@ -13,6 +13,36 @@ import {
   type MenuState,
 } from "./ui";
 
+const SLASH_COMMANDS = [
+  "help",
+  "quit",
+  "exit",
+  "clear",
+  "config",
+  "menu",
+  "model",
+  "url",
+  "key",
+  "shell",
+  "maxctx",
+  "reasoning",
+  "think",
+  "shellmode",
+  "maxsteps",
+  "maxtoolcalls",
+  "maxrepeat",
+  "reserve",
+  "toolchars",
+  "outside",
+  "retries",
+  "compact",
+  "compactcfg",
+  "guard",
+  "system",
+  "status",
+  "tools",
+];
+
 type Key =
   | { kind: "char"; ch: string }
   | { kind: "esc" }
@@ -571,6 +601,31 @@ function nextWordEnd(text: string, cursor: number): number {
   return i;
 }
 
+function completeSlashCommand(): void {
+  if (!state.input.startsWith("/")) return;
+
+  const typed = state.input.slice(1);
+  if (typed.includes(" ")) return;
+
+  const matches = SLASH_COMMANDS.filter((name) => name.startsWith(typed));
+  if (!matches.length) {
+    info("No matching slash command.");
+    return;
+  }
+
+  let next: string;
+  if (typed === "") {
+    next = matches[0];
+  } else {
+    const exact = matches.indexOf(typed);
+    next = exact === -1 ? matches[0] : matches[(exact + 1) % matches.length];
+  }
+
+  state.input = `/${next}`;
+  state.cursor = state.input.length;
+  drawInputOnly();
+}
+
 function navigateHistory(direction: -1 | 1): void {
   if (state.history.length === 0) return;
 
@@ -720,7 +775,12 @@ function handleKey(key: Key): void {
     return;
   }
 
-  // Tab is ignored outside the menu.
+  if (key.kind === "tab") {
+    completeSlashCommand();
+    return;
+  }
+
+  // Left/right/up/down/ctrl-left/ctrl-right are handled above.
 }
 
 function submit(): void {
@@ -799,6 +859,7 @@ function handleSlash(line: string): void {
           "  /tools             list tools",
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
+          "Tab completes the current / command.",
           "Keys: ESC config · Enter send · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
