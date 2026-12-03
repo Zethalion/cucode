@@ -12,8 +12,9 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 - Default provider: `http://127.0.0.1:8080/v1`
 - Default model: `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs`
 - Default shell: Git Bash at `C:\Program Files\Git\bin\bash.exe`
-- Input editing supports `←` / `→`, `Ctrl-←` / `Ctrl-→`, backspace at the
-  cursor, and partial input-line redraws to avoid flicker.
+- Input editing supports `←` / `→`, `Ctrl-←` / `Ctrl-→`, Backspace to delete
+  left of the cursor, Delete to delete right of the cursor, and partial
+  input-line redraws to avoid flicker.
 - Prompt history is recalled with `↑` / `↓` and can be edited then submitted as
   a new line.
 - `Tab` outside the config menu completes the current `/` command.
@@ -66,6 +67,7 @@ tests/
   compactcfg-smoke.ts `/compactcfg` smoke test
   config-screen-smoke.ts config-menu compaction-field test
   tab-smoke.ts       slash-command Tab completion test
+  delete-smoke.ts    Delete-key smoke test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -168,6 +170,7 @@ bun run tests/auto-compact-smoke.ts
 bun run tests/compactcfg-smoke.ts
 bun run tests/config-screen-smoke.ts
 bun run tests/tab-smoke.ts
+bun run tests/delete-smoke.ts
 ```
 
 The live smoke test needs the local provider:

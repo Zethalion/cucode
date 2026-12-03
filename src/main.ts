@@ -49,6 +49,7 @@ type Key =
   | { kind: "enter" }
   | { kind: "tab" }
   | { kind: "backspace" }
+  | { kind: "delete" }
   | { kind: "ctrl-c" }
   | { kind: "ctrl-d" }
   | { kind: "up" }
@@ -250,6 +251,8 @@ let rawMode = false;
 let useAltScreen = Boolean((process.stdout as any).isTTY);
 let cleaned = false;
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
+let lastInputLine = "";
+let lastInputRow = 0;
 
 function cols(): number {
   return Math.max(20, Number(process.stdout.columns) || Number(process.env.COLUMNS) || 100);
@@ -282,6 +285,9 @@ function drawNow(): void {
   process.stdout.write("\x1b[H\x1b[2J");
   process.stdout.write(screen.lines.join("\n"));
   process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
+
+  lastInputRow = rows() - 1;
+  lastInputLine = screen.lines[lastInputRow - 1] ?? "";
 }
 
 /**
@@ -310,8 +316,15 @@ function drawInputOnly(): void {
 
   const row = screen.cursorRow;
   const line = screen.lines[row - 1] ?? "";
-  process.stdout.write(`\x1b[${row};1H\x1b[K`);
-  process.stdout.write(line);
+
+  if (line !== lastInputLine || row !== lastInputRow) {
+    process.stdout.write(`\x1b[${row};1H`);
+    process.stdout.write(line);
+    process.stdout.write("\x1b[K");
+    lastInputLine = line;
+    lastInputRow = row;
+  }
+
   process.stdout.write(`\x1b[${row};${screen.cursorCol}H`);
 }
 
@@ -522,6 +535,7 @@ function decodeKeys(text: string): Key[] {
           else if (final === "B") keys.push({ kind: "down" });
           else if (final === "C") keys.push({ kind: ctrl ? "ctrl-right" : "right" });
           else if (final === "D") keys.push({ kind: ctrl ? "ctrl-left" : "left" });
+          else if (final === "~" && params === "3") keys.push({ kind: "delete" });
           i = j + 1;
           continue;
         }
@@ -734,6 +748,14 @@ function handleKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "delete") {
+    if (state.cursor < state.input.length) {
+      state.input = state.input.slice(0, state.cursor) + state.input.slice(state.cursor + 1);
+    }
+    drawInputOnly();
+    return;
+  }
+
   if (key.kind === "char") {
     state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(state.cursor);
     state.cursor += key.ch.length;
@@ -860,6 +882,7 @@ function handleSlash(line: string): void {
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "Tab completes the current / command.",
+          "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
           "Keys: ESC config · Enter send · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
