@@ -23,7 +23,14 @@ bun install          # optional; there are no runtime dependencies
 bun run start       # or: bun run src/main.ts
 ```
 
-On Windows the `bash` tool always resolves to the installed **Git Bash**, not
+On Windows there is also a launcher:
+
+```text
+cucode.cmd
+```
+
+It runs from the directory in which you launch it, so that directory becomes the
+tool workspace. The `bash` tool always resolves to the installed **Git Bash**, not
 WSL's `C:\Windows\System32\bash.exe`.
 
 ## Keys
