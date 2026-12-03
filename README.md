@@ -77,7 +77,6 @@ Commands start with `/`:
 /shellmode auto|confirm  confirm every shell command (dangerous ones always confirm)
 /maxsteps <n>      max assistant steps per turn
 /maxtoolcalls <n>  max tool calls per turn
-/maxturn <seconds> max turn time
 /maxrepeat <n>     max repeated identical tool calls
 /reserve <n>       context reserve tokens
 /toolchars <n>     max tool output characters
@@ -135,7 +134,6 @@ CUCODE_SHELL_MODE
 CUCODE_ALLOW_OUTSIDE_WORKSPACE
 CUCODE_MAX_STEPS
 CUCODE_MAX_TOOL_CALLS
-CUCODE_MAX_TURN_SECONDS
 CUCODE_MAX_REPEATED_CALLS
 CUCODE_CONTEXT_RESERVE
 CUCODE_MAX_TOOL_OUTPUT_CHARS
@@ -202,7 +200,6 @@ in the context sent back to the provider. Use:
 | --------- | ------- | ------- |
 | `/maxsteps` | 12 | Stop a turn after this many assistant steps |
 | `/maxtoolcalls` | 24 | Stop after this many tool calls |
-| `/maxturn` | 90s | Stop a long turn |
 | `/maxrepeat` | 3 | Stop repeated identical tool calls |
 | `/reserve` | 2048 | Headroom before context compaction |
 | `/toolchars` | 6000 | Cap tool output characters |
