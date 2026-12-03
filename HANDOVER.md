@@ -6,7 +6,7 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 ## Current state
 
 - Repository: `C:\Apps\cucode`
-- Latest commit: `471c3ad` — `Fix input flicker and add forward-delete key`
+- Latest commit: `c509465` — `Add queue/scroll features and fix Ctrl-R recovery`
 - Working tree: clean
 - Runtime: Bun `1.4.4`
 - Default provider: `http://127.0.0.1:8080/v1`
