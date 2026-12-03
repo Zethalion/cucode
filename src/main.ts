@@ -495,7 +495,6 @@ function handleSlash(line: string): void {
           "  /shellmode auto|confirm  shell confirmation mode",
           "  /maxsteps <n>      max assistant steps per turn",
           "  /maxtoolcalls <n>  max tool calls per turn",
-          "  /maxturn <seconds> max turn time",
           "  /maxrepeat <n>     max repeated identical tool calls",
           "  /reserve <n>       context reserve tokens",
           "  /toolchars <n>     max tool output characters",
@@ -651,20 +650,6 @@ function handleSlash(line: string): void {
       }
       return;
 
-    case "maxturn":
-      if (!rest) {
-        info(`Current max turn time: ${config.maxTurnSeconds}s`);
-      } else {
-        const n = parsePositiveInt(rest);
-        if (n === null) info("Max turn time must be a positive integer of seconds.");
-        else {
-          config.maxTurnSeconds = n;
-          saveConfig(config);
-          info(`Max turn time set to ${n}s.`);
-        }
-      }
-      return;
-
     case "maxrepeat":
       if (!rest) {
         info(`Current repeated-call limit: ${config.maxRepeatedCalls}`);
@@ -738,7 +723,6 @@ function handleSlash(line: string): void {
         [
           `max steps:           ${config.maxSteps}`,
           `max tool calls:      ${config.maxToolCalls}`,
-          `max turn time:       ${config.maxTurnSeconds}s`,
           `max repeated calls:  ${config.maxRepeatedCalls}`,
           `context reserve:     ${config.contextReserve}`,
           `max tool chars:      ${config.maxToolOutputChars}`,
@@ -777,7 +761,6 @@ function handleSlash(line: string): void {
           `shell mode: ${config.shellMode}`,
           `max steps: ${config.maxSteps}`,
           `max tool calls: ${config.maxToolCalls}`,
-          `max turn: ${config.maxTurnSeconds}s`,
           `max repeats: ${config.maxRepeatedCalls}`,
           `reserve: ${config.contextReserve}`,
           `tool chars: ${config.maxToolOutputChars}`,
@@ -868,7 +851,6 @@ async function runTurn(): Promise<void> {
 
   const controller = new AbortController();
   state.abort = controller;
-  const turnStart = performance.now();
   const repeatCounts = new Map<string, number>();
   let steps = 0;
   let toolCallCount = 0;
@@ -878,11 +860,6 @@ async function runTurn(): Promise<void> {
 
   try {
     while (steps < config.maxSteps) {
-      if ((performance.now() - turnStart) / 1000 > config.maxTurnSeconds) {
-        stopReason = `Stopped after ${config.maxTurnSeconds}s turn budget.`;
-        break;
-      }
-
       const budget = Math.max(1, config.maxContext - config.contextReserve);
       if (estimateContextTokens(state.messages) > budget) {
         const before = state.tokensUsed;

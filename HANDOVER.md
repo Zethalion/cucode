@@ -115,7 +115,6 @@ Important defaults:
 | `allowOutsideWorkspace` | false |
 | `maxSteps` | 12 |
 | `maxToolCalls` | 24 |
-| `maxTurnSeconds` | 90 |
 | `maxRepeatedCalls` | 3 |
 | `contextReserve` | 2048 |
 | `maxToolOutputChars` | 6000 |

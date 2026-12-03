@@ -18,7 +18,6 @@ export interface Config {
   allowOutsideWorkspace: boolean;
   maxSteps: number;
   maxToolCalls: number;
-  maxTurnSeconds: number;
   maxRepeatedCalls: number;
   contextReserve: number;
   maxToolOutputChars: number;
@@ -53,7 +52,6 @@ const DEFAULTS: Config = {
   allowOutsideWorkspace: false,
   maxSteps: 12,
   maxToolCalls: 24,
-  maxTurnSeconds: 90,
   maxRepeatedCalls: 3,
   contextReserve: 2_048,
   maxToolOutputChars: 6_000,
@@ -95,7 +93,6 @@ export function loadConfig(): Config {
       if (typeof saved.allowOutsideWorkspace === "boolean") config.allowOutsideWorkspace = saved.allowOutsideWorkspace;
       if (typeof saved.maxSteps === "number" && saved.maxSteps > 0) config.maxSteps = Math.floor(saved.maxSteps);
       if (typeof saved.maxToolCalls === "number" && saved.maxToolCalls > 0) config.maxToolCalls = Math.floor(saved.maxToolCalls);
-      if (typeof saved.maxTurnSeconds === "number" && saved.maxTurnSeconds > 0) config.maxTurnSeconds = Math.floor(saved.maxTurnSeconds);
       if (typeof saved.maxRepeatedCalls === "number" && saved.maxRepeatedCalls > 0) {
         config.maxRepeatedCalls = Math.floor(saved.maxRepeatedCalls);
       }
@@ -138,7 +135,6 @@ export function loadConfig(): Config {
   }
   config.maxSteps = envNumber("CUCODE_MAX_STEPS", config.maxSteps);
   config.maxToolCalls = envNumber("CUCODE_MAX_TOOL_CALLS", config.maxToolCalls);
-  config.maxTurnSeconds = envNumber("CUCODE_MAX_TURN_SECONDS", config.maxTurnSeconds);
   config.maxRepeatedCalls = envNumber("CUCODE_MAX_REPEATED_CALLS", config.maxRepeatedCalls);
   config.contextReserve = envNumber("CUCODE_CONTEXT_RESERVE", config.contextReserve);
   config.maxToolOutputChars = envNumber("CUCODE_MAX_TOOL_OUTPUT_CHARS", config.maxToolOutputChars);
