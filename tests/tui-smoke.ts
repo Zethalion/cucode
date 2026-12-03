@@ -34,7 +34,7 @@ const server = Bun.serve({
     }
 
     return sse([
-      'data: {"choices":[{"index":0,"delta":{"content":"I listed the workspace."}}]}',
+      'data: {"choices":[{"index":0,"delta":{"content":"I listed the workspace. <|DSML|>"}}]}',
       "\n",
       'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":180,"completion_tokens":8,"total_tokens":188}}',
       "\n",
@@ -81,3 +81,5 @@ console.log("has token speed:", clean.includes("tok/s"));
 console.log("has used ctx:", clean.includes("ctx "));
 console.log("has config menu:", clean.includes("Provider URL"));
 console.log("has tool output:", clean.includes("list_dir"));
+console.log("has DSML guard message:", clean.includes("DSML tag detected"));
+console.log("raw DSML tag absent:", !clean.includes("<|DSML|>"));

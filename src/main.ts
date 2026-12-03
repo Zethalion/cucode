@@ -552,6 +552,13 @@ async function runTurn(): Promise<void> {
         },
       });
 
+      assistantEntry.text = result.content;
+      reasoningEntry.text = result.reasoning;
+
+      if (result.dsmlTags > 0) {
+        info(`DSML tag detected in model output; stripped ${result.dsmlTags} tag(s).`);
+      }
+
       const usageTotal = result.usage?.total_tokens;
 
       if (result.usage?.completion_tokens !== undefined && state.firstTokenAt !== null) {

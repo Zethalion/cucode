@@ -1,3 +1,4 @@
+import { stripDSML } from "./dsml";
 import type { Config } from "./config";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -76,11 +77,12 @@ function wrapText(text: string, width: number): string[] {
 }
 
 function renderEntry(entry: Entry, width: number): string[] {
-  if (!entry.text.trim()) return [];
+  const cleaned = stripDSML(entry.text).text;
+  if (!cleaned.trim()) return [];
   const label = ENTRY_LABEL[entry.kind] ?? "";
   const color = ENTRY_COLOR[entry.kind] ?? "";
   const contentWidth = Math.max(8, width - label.length);
-  const wrapped = wrapText(entry.text, contentWidth);
+  const wrapped = wrapText(cleaned, contentWidth);
   return wrapped.map((line, index) => {
     const prefix = index === 0 ? label : " ".repeat(label.length);
     return `${color}${prefix}${line}${RESET}`;

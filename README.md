@@ -113,16 +113,35 @@ answer (up to 16 iterations).
 ```text
 src/
   main.ts    terminal loop, config menu, slash commands, agent turn loop
-  api.ts     streaming chat client and token estimation
+  api.ts     streaming chat client, token estimation, DSML cleanup
+  dsml.ts    detector/stripper for leaked <|DSML|> tag fragments
   tools.ts   tool schemas and execution
   shell.ts   Git Bash / pwsh resolution and command execution
   config.ts  config loading, env overrides, persistence
   ui.ts      screen rendering, status row, wrapping, ANSI colors
 tests/
-  smoke.ts       live provider smoke test
-  tools-smoke.ts tool smoke test
-  ui-smoke.ts    mock-provider TUI integration test
+  smoke.ts         live provider smoke test
+  tools-smoke.ts   tool smoke test
+  ui-smoke.ts      mock-provider TUI integration test
+  dsml.test.ts     DSML detector/stripper unit tests
+  api-dsml.test.ts streaming API DSML cleanup test
 ```
+
+## DSML leak guard
+
+Model output can contain leaked DeepSeek delimiter fragments such as:
+
+```text
+<|DSML|>
+< | DSML | >
+<|DSML|function_calls>
+</|DSML|invoke>
+```
+
+`src/dsml.ts` detects and strips these variants, including fullwidth bars
+(`<｜DSML｜>`). The API sanitizes `content`, `reasoning_content`, and tool
+arguments before they are sent back to the model, and the UI also strips them
+during rendering. If any tags are detected, cucode logs the count.
 
 ## Notes
 

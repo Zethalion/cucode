@@ -1,3 +1,4 @@
+import { stripDSML } from "./dsml";
 import type { Config } from "./config";
 
 export interface Usage {
@@ -28,6 +29,7 @@ export interface StreamResult {
   reasoning: string;
   toolCalls: ToolCall[];
   usage?: Usage;
+  dsmlTags: number;
 }
 
 export function chatEndpoint(base: string): string {
@@ -119,31 +121,38 @@ function applyPayload(payload: any, state: {
 function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const choice = payload?.choices?.[0];
   const message = choice?.message ?? {};
-  const content = typeof message.content === "string" ? message.content : "";
-  const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
-  if (content) options.onContent?.(content);
-  if (reasoning) options.onReasoning?.(reasoning);
+  const rawContent = typeof message.content === "string" ? message.content : "";
+  const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
+  if (rawContent) options.onContent?.(rawContent);
+  if (rawReasoning) options.onReasoning?.(rawReasoning);
+
+  const content = stripDSML(rawContent);
+  const reasoning = stripDSML(rawReasoning);
 
   const toolCalls: ToolCall[] = [];
+  let dsmlTags = content.tags + reasoning.tags;
   if (Array.isArray(message.tool_calls)) {
-    // Rebuild cleanly.
     for (const call of message.tool_calls) {
+      const name = stripDSML(String(call.function?.name ?? ""));
+      const args = stripDSML(String(call.function?.arguments ?? ""));
+      dsmlTags += name.tags + args.tags;
       toolCalls.push({
         id: typeof call.id === "string" ? call.id : `call_${toolCalls.length}`,
         type: "function",
         function: {
-          name: String(call.function?.name ?? ""),
-          arguments: String(call.function?.arguments ?? ""),
+          name: name.text,
+          arguments: args.text,
         },
       });
     }
   }
 
   return {
-    content,
-    reasoning,
+    content: content.text,
+    reasoning: reasoning.text,
     toolCalls,
     usage: payload?.usage,
+    dsmlTags,
   };
 }
 
@@ -222,14 +231,28 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   }
   if (buffer.trim()) consumeLine(buffer);
 
+  const content = stripDSML(state.content);
+  const reasoning = stripDSML(state.reasoning);
+  let dsmlTags = content.tags + reasoning.tags;
+
   const toolCalls = Array.from(state.toolCalls.values())
     .filter((call) => call.function.name)
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((call) => {
+      const name = stripDSML(call.function.name);
+      const args = stripDSML(call.function.arguments);
+      dsmlTags += name.tags + args.tags;
+      return {
+        ...call,
+        function: { name: name.text, arguments: args.text },
+      };
+    });
 
   return {
-    content: state.content,
-    reasoning: state.reasoning,
+    content: content.text,
+    reasoning: reasoning.text,
     toolCalls,
     usage: state.usage,
+    dsmlTags,
   };
 }
