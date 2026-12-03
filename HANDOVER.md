@@ -12,6 +12,8 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 - Default provider: `http://127.0.0.1:8080/v1`
 - Default model: `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs`
 - Default shell: Git Bash at `C:\Program Files\Git\bin\bash.exe`
+- Input editing supports `←` / `→`, `Ctrl-←` / `Ctrl-→`, backspace at the
+  cursor, and partial input-line redraws to avoid flicker.
 
 Do not stop or restart the service on `127.0.0.1:8080`; it is the local model
 provider.

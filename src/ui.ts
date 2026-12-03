@@ -36,6 +36,7 @@ export interface ScreenState {
   config: Config;
   entries: Entry[];
   input: string;
+  cursor: number;
   menu: MenuState | null;
   speed: number | null;
   usedTokens: number;
@@ -191,10 +192,18 @@ export function renderScreen(state: ScreenState): {
     cursorCol = Math.min(cols, inputLine.length + 1);
   } else {
     const prompt = "❯ ";
-    const maxInput = Math.max(1, cols - prompt.length);
-    const shown = state.input.length <= maxInput ? state.input : state.input.slice(-maxInput);
+    const available = Math.max(1, cols - prompt.length);
+    const cursor = Math.min(Math.max(0, state.cursor), state.input.length);
+
+    let start = 0;
+    if (state.input.length > available) {
+      const half = Math.floor(available / 2);
+      start = Math.max(0, Math.min(state.input.length - available, cursor - half));
+    }
+
+    const shown = state.input.slice(start, start + available);
     inputLine = truncatePlain(prompt + shown, cols);
-    cursorCol = Math.min(cols, prompt.length + shown.length + 1);
+    cursorCol = Math.min(cols, prompt.length + (cursor - start) + 1);
   }
 
   lines.push(inputLine);

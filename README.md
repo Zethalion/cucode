@@ -41,8 +41,14 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `ESC`     | open / close the config menu |
 | `Ctrl-C`  | interrupt a streaming reply; quit when idle |
 | `Ctrl-D`  | quit |
+| `←` / `→` | move the input cursor |
+| `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
+| `Backspace` | delete the character before the cursor |
 | `Tab` / `↑` / `↓` | move between config fields |
 | `Enter`   | save the config menu |
+
+Typing only redraws the input line, so the terminal does not flicker on every
+character.
 
 ## Attaching files with `@`
 

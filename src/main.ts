@@ -24,7 +24,9 @@ type Key =
   | { kind: "up" }
   | { kind: "down" }
   | { kind: "left" }
-  | { kind: "right" };
+  | { kind: "right" }
+  | { kind: "ctrl-left" }
+  | { kind: "ctrl-right" };
 
 interface ConfirmState {
   prompt: string;
@@ -38,6 +40,7 @@ interface AppState {
   speed: number | null;
   streaming: boolean;
   input: string;
+  cursor: number;
   menu: MenuState | null;
   confirm: ConfirmState | null;
   abort: AbortController | null;
@@ -54,6 +57,7 @@ const state: AppState = {
   speed: null,
   streaming: false,
   input: "",
+  cursor: 0,
   menu: null,
   confirm: null,
   abort: null,
@@ -108,6 +112,7 @@ function drawNow(): void {
     config,
     entries: state.entries,
     input: state.input,
+    cursor: state.cursor,
     menu: state.menu,
     speed: state.speed,
     usedTokens: state.tokensUsed,
@@ -118,6 +123,37 @@ function drawNow(): void {
   process.stdout.write("\x1b[H\x1b[2J");
   process.stdout.write(screen.lines.join("\n"));
   process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
+}
+
+/**
+ * Redraw only the input line while typing or moving the cursor.
+ * The transcript, header, and status row stay untouched.
+ */
+function drawInputOnly(): void {
+  if (renderTimer) {
+    clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+
+  const screen = renderScreen({
+    cols: cols(),
+    rows: rows(),
+    config,
+    entries: state.entries,
+    input: state.input,
+    cursor: state.cursor,
+    menu: state.menu,
+    speed: state.speed,
+    usedTokens: state.tokensUsed,
+    streaming: state.streaming,
+    confirm: state.confirm?.prompt ?? null,
+  });
+
+  const row = screen.cursorRow;
+  const line = screen.lines[row - 1] ?? "";
+  process.stdout.write(`\x1b[${row};1H\x1b[K`);
+  process.stdout.write(line);
+  process.stdout.write(`\x1b[${row};${screen.cursorCol}H`);
 }
 
 function requestRender(): void {
@@ -283,10 +319,14 @@ function decodeKeys(text: string): Key[] {
         while (j < text.length && !/[A-Za-z~]/.test(text[j])) j += 1;
         if (j < text.length) {
           const final = text[j];
+          const params = text.slice(i + 2, j);
+          const modifier = params.split(";").pop() ?? "";
+          const ctrl = modifier === "5";
+
           if (final === "A") keys.push({ kind: "up" });
           else if (final === "B") keys.push({ kind: "down" });
-          else if (final === "C") keys.push({ kind: "right" });
-          else if (final === "D") keys.push({ kind: "left" });
+          else if (final === "C") keys.push({ kind: ctrl ? "ctrl-right" : "right" });
+          else if (final === "D") keys.push({ kind: ctrl ? "ctrl-left" : "left" });
           i = j + 1;
           continue;
         }
@@ -350,6 +390,20 @@ function cleanup(): void {
 function quit(code = 0): void {
   cleanup();
   process.exit(code);
+}
+
+function previousWordStart(text: string, cursor: number): number {
+  let i = cursor;
+  while (i > 0 && /\s/.test(text[i - 1])) i -= 1;
+  while (i > 0 && !/\s/.test(text[i - 1])) i -= 1;
+  return i;
+}
+
+function nextWordEnd(text: string, cursor: number): number {
+  let i = cursor;
+  while (i < text.length && /\s/.test(text[i])) i += 1;
+  while (i < text.length && !/\s/.test(text[i])) i += 1;
+  return i;
 }
 
 function handleKey(key: Key): void {
@@ -425,18 +479,46 @@ function handleKey(key: Key): void {
   }
 
   if (key.kind === "backspace") {
-    state.input = state.input.slice(0, -1);
-    drawNow();
+    if (state.cursor > 0) {
+      state.input = state.input.slice(0, state.cursor - 1) + state.input.slice(state.cursor);
+      state.cursor -= 1;
+    }
+    drawInputOnly();
     return;
   }
 
   if (key.kind === "char") {
-    state.input += key.ch;
-    drawNow();
+    state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(state.cursor);
+    state.cursor += key.ch.length;
+    drawInputOnly();
     return;
   }
 
-  // Arrow keys / tab are ignored outside the menu.
+  if (key.kind === "left") {
+    state.cursor = Math.max(0, state.cursor - 1);
+    drawInputOnly();
+    return;
+  }
+
+  if (key.kind === "right") {
+    state.cursor = Math.min(state.input.length, state.cursor + 1);
+    drawInputOnly();
+    return;
+  }
+
+  if (key.kind === "ctrl-left") {
+    state.cursor = previousWordStart(state.input, state.cursor);
+    drawInputOnly();
+    return;
+  }
+
+  if (key.kind === "ctrl-right") {
+    state.cursor = nextWordEnd(state.input, state.cursor);
+    drawInputOnly();
+    return;
+  }
+
+  // Tab / up / down are ignored outside the menu.
 }
 
 function submit(): void {
@@ -448,6 +530,7 @@ function submit(): void {
 
   if (line.startsWith("/")) {
     state.input = "";
+    state.cursor = 0;
     handleSlash(line);
     return;
   }
@@ -458,6 +541,7 @@ function submit(): void {
   }
 
   state.input = "";
+  state.cursor = 0;
   submitPrompt(line.trim());
 }
 
@@ -506,7 +590,7 @@ function handleSlash(line: string): void {
           "  /tools             list tools",
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
-          "Keys: ESC config menu · Enter send · Ctrl-C interrupt/quit · Ctrl-D quit",
+          "Keys: ESC config · Enter send · ←/→ move cursor · Ctrl+←/Ctrl+→ jump words · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
       return;
