@@ -1,0 +1,172 @@
+# cucode handover
+
+This file is for an agent continuing work inside `C:\Apps\cucode` using the
+`cucode` harness itself.
+
+## Current state
+
+- Repository: `C:\Apps\cucode`
+- Latest commit: `e127b59` — `Support @file attachments in prompts`
+- Working tree: clean
+- Runtime: Bun `1.4.4`
+- Default provider: `http://127.0.0.1:8080/v1`
+- Default model: `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs`
+- Default shell: Git Bash at `C:\Program Files\Git\bin\bash.exe`
+
+Do not stop or restart the service on `127.0.0.1:8080`; it is the local model
+provider.
+
+## Run
+
+From the repo:
+
+```powershell
+bun run start
+```
+
+Windows launcher:
+
+```powershell
+.\cucode.cmd
+```
+
+The launcher preserves the directory it is called from as the tool workspace.
+It resolves `bun` from `PATH`, falling back to `%USERPROFILE%\.bun\bin\bun.exe`.
+
+## Layout
+
+```text
+src/
+  main.ts    TUI loop, slash commands, ESC config menu, turn loop, guards
+  api.ts     SSE streaming client, retry handling, token estimates, DSML cleanup
+  dsml.ts    DSML detection/stripping and DSML tool-call extraction
+  tools.ts   tool schemas/execution, workspace confinement, output caps
+  shell.ts   Git Bash / pwsh resolution, dangerous-command detection
+  config.ts  config loading, env overrides, persistence
+  redact.ts  API-key and bearer-token redaction
+  ui.ts      screen rendering, status row, wrapping, hidden reasoning
+tests/
+  smoke.ts           live-provider smoke test
+  tools-smoke.ts     tool smoke test
+  tui-smoke.ts       mock-provider TUI integration test
+  guard-smoke.ts     repeated-call guard smoke test
+  confirm-smoke.ts   shell-confirmation smoke test
+  reasoning-api.ts   reasoning streaming check
+  reasoning-smoke.ts reasoning include/show checks
+  at-smoke.ts        `@file` attachment smoke test
+  dsml.test.ts       DSML unit tests
+  api-dsml.test.ts   streaming DSML cleanup test
+  api-retry.test.ts  retry test
+```
+
+## How a turn works
+
+1. The user submits a prompt.
+2. `@path` attachments are read synchronously and injected into the user message.
+3. `runTurn` compacts context if needed, then calls `streamChat`.
+4. Assistant content and tool calls are streamed.
+5. Tool results are appended as `tool` messages.
+6. The loop continues until the model returns no tool calls, or a guard stops it.
+
+The model is asked to use tools, but it may also answer directly.
+
+## Tools
+
+- `read_file`
+- `write_file`
+- `edit_file`
+- `list_dir`
+- `glob`
+- `grep`
+- `shell`
+
+Paths are confined to the workspace by default. Use `/outside allow` to permit
+paths outside it.
+
+## `@file` attachments
+
+Examples:
+
+```text
+Explain @src/main.ts
+Review @README.md and @package.json
+Read @"my notes.md"
+```
+
+The file is read like `read_file`, numbered, and bounded by
+`maxToolOutputChars`. The content is injected into the user message and the
+transcript shows `Attached @...`.
+
+Unreadable files produce an `info` message and a “Could not read” block in the
+prompt; they do not crash the turn.
+
+## Config and guards
+
+Saved to `~/.cucode/config.json`. Environment variables override it.
+
+Important defaults:
+
+| Setting | Default |
+| --------- | ------- |
+| `maxContext` | 262,144 |
+| `reasoningInContext` | false |
+| `showReasoning` | true |
+| `shellMode` | auto |
+| `allowOutsideWorkspace` | false |
+| `maxSteps` | 12 |
+| `maxToolCalls` | 24 |
+| `maxTurnSeconds` | 90 |
+| `maxRepeatedCalls` | 3 |
+| `contextReserve` | 2048 |
+| `maxToolOutputChars` | 6000 |
+| `maxRetries` | 2 |
+
+Reasoning is displayed but excluded from future context by default. Use
+`/reasoning include` to keep it in context and `/think hide` to hide it from the
+transcript.
+
+Dangerous shell commands are confirmed even in `auto` mode. Commands containing
+`allow-8080` or `OPENCODE_ALLOW_8080_KILL=1` bypass the prompt.
+
+## Verification
+
+```powershell
+bun test
+```
+
+Currently: **8 pass, 0 fail**.
+
+Smoke checks:
+
+```powershell
+bun run tests/tui-smoke.ts
+bun run tests/tools-smoke.ts
+bun run tests/guard-smoke.ts
+bun run tests/confirm-smoke.ts
+bun run tests/at-smoke.ts
+bun run tests/reasoning-api.ts
+```
+
+The live smoke test needs the local provider:
+
+```powershell
+bun run tests/smoke.ts
+```
+
+## Known caveats
+
+- `cucode.cmd` passes arguments through, but `src/main.ts` currently ignores
+  `process.argv`; interaction is TUI-only.
+- `bunx tsc --noEmit` currently fails because the `bun` type definitions are not
+  installed as a dev dependency. Runtime tests work with Bun.
+- Context compaction drops old message blocks; it does not summarize them.
+- DSML tool parsing supports the common invoke/parameter shape and plain JSON
+  inside invoke blocks, but not every possible provider tag variant.
+- `@` parsing is word-boundary based; paths with spaces should be quoted.
+
+## Suggested next work
+
+- Add a typecheck script and `@types/bun` dev dependency.
+- Add tests for quoted `@` paths, missing files, and outside-workspace rejection.
+- Consider summarizing compacted context instead of only dropping blocks.
+- Add command-line mode if non-interactive use is needed.
