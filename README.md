@@ -44,6 +44,7 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `←` / `→` | move the input cursor |
 | `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
 | `Backspace` | delete the character before the cursor |
+| `Delete` | delete the character after the cursor |
 | `↑` / `↓` | outside the config menu: recall the previous / next prompt history line |
 | `Tab` | inside the config menu: move between fields; outside the menu: complete the current `/` command |
 | `↑` / `↓` | inside the config menu: move between fields |
@@ -206,6 +207,7 @@ tests/
   compactcfg-smoke.ts `/compactcfg` smoke test
   config-screen-smoke.ts config-menu compaction-field test
   tab-smoke.ts      slash-command Tab completion test
+  delete-smoke.ts   Delete-key smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test
