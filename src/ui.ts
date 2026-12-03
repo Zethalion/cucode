@@ -125,7 +125,7 @@ function renderMenu(menu: MenuState, cols: number): { lines: string[]; cursorCol
     const field = menu.fields[i];
     const selected = i === menu.index;
     let value = field.value;
-    if (!selected && field.key === "apiKey" && value) value = "••••••";
+    if (!selected && field.key === "apiKey" && value) value = "********";
     if (selected) selectedValueLength = value.length;
 
     const label = field.label.padEnd(16);

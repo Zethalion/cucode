@@ -14,14 +14,17 @@ function findFirst(candidates: Array<string | undefined>, fallback: string): str
  */
 export function gitBashPath(): string {
   if (process.platform === "win32") {
-    return findFirst(
-      [
-        process.env.CUCODE_GIT_BASH,
-        "C:\\Program Files\\Git\\bin\\bash.exe",
-        "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
-        "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
-      ],
-      "bash",
+    const candidates = [
+      process.env.CUCODE_GIT_BASH,
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+      "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+      "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+    ];
+    for (const candidate of candidates) {
+      if (candidate && existsSync(candidate)) return candidate;
+    }
+    throw new Error(
+      "Git Bash not found. Install Git for Windows or set CUCODE_GIT_BASH to its bash.exe path.",
     );
   }
 

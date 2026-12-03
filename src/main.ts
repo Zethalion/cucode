@@ -172,6 +172,17 @@ function handleMenuKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "ctrl-c") {
+    if (state.streaming) state.abort?.abort();
+    else quit(0);
+    return;
+  }
+
+  if (key.kind === "ctrl-d") {
+    quit(0);
+    return;
+  }
+
   if (key.kind === "enter") {
     saveMenu();
     return;
