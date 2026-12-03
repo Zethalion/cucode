@@ -70,8 +70,41 @@ const state: AppState = {
 };
 
 state.tokensUsed = estimateContextTokens(state.messages);
+let compacting = false;
 
-function compactMessages(messages: ChatMessage[], budget: number): ChatMessage[] {
+function formatConversationForSummary(messages: ChatMessage[]): string {
+  return messages
+    .map((message) => {
+      if (message.role === "assistant") {
+        const calls = message.tool_calls
+          ? message.tool_calls
+              .map((call) => `${call.function.name}(${call.function.arguments})`)
+              .join(", ")
+          : "";
+        return `assistant: ${message.content}${calls ? `\n  tool calls: ${calls}` : ""}`;
+      }
+      if (message.role === "tool") {
+        return `tool ${message.name ?? ""}: ${message.content}`;
+      }
+      return `${message.role}: ${message.content}`;
+    })
+    .join("\n\n");
+}
+
+function selectKeepStart(messages: ChatMessage[], keepTokens: number): number {
+  if (messages.length <= 1) return 1;
+
+  // Pick the latest user turn whose tail is at least `keepTokens` long.
+  // That keeps the recent working context while summarizing older turns.
+  for (let i = messages.length - 1; i >= 1; i -= 1) {
+    if (messages[i].role !== "user") continue;
+    if (estimateContextTokens(messages.slice(i)) >= keepTokens) return i;
+  }
+
+  return 1;
+}
+
+function dropOldestMessages(messages: ChatMessage[], budget: number): ChatMessage[] {
   if (messages.length <= 1) return messages;
 
   const system = messages[0];
@@ -89,6 +122,98 @@ function compactMessages(messages: ChatMessage[], budget: number): ChatMessage[]
   }
 
   return [system, ...messages.slice(start)];
+}
+
+async function compactMessages(messages: ChatMessage[], config: Config): Promise<ChatMessage[]> {
+  if (messages.length <= 1) return messages;
+
+  const keepTokens = Math.max(1, config.compactKeepTokens);
+  const start = selectKeepStart(messages, keepTokens);
+
+  if (start <= 1) return messages;
+
+  const older = messages.slice(1, start);
+  if (older.length === 0) return messages;
+
+  let summary = "";
+
+  try {
+    const transcript = formatConversationForSummary(older);
+    const result = await streamChat({
+      config,
+      messages: [
+        {
+          role: "system",
+          content: "You are compacting a coding-assistant conversation.",
+        },
+        {
+          role: "user",
+          content:
+            `${config.compactInstructions}\n\n` +
+            `Conversation to compact:\n\n${transcript}\n\n` +
+            "Write a concise summary. Keep the current direction and important facts.",
+        },
+      ],
+      tools: [],
+    });
+
+    summary = (result.content || result.reasoning).trim();
+  } catch {
+    summary = "";
+  }
+
+  if (!summary) {
+    const triggerTokens = Math.max(
+      1,
+      Math.floor((config.maxContext * config.compactTriggerPercent) / 100) - config.contextReserve,
+    );
+    return dropOldestMessages(messages, triggerTokens);
+  }
+
+  const originalSystem = messages[0];
+
+  return [
+    originalSystem,
+    {
+      role: "system",
+      content: `Earlier conversation summary:\n${summary}`,
+    },
+    ...messages.slice(start),
+  ];
+}
+
+function compactionTriggerTokens(cfg: Config): number {
+  const percentTokens = Math.floor((cfg.maxContext * cfg.compactTriggerPercent) / 100);
+  return Math.max(1, Math.min(percentTokens, cfg.maxContext - cfg.contextReserve));
+}
+
+async function compactNow(): Promise<void> {
+  if (compacting) {
+    info("Compaction is already in progress.");
+    return;
+  }
+  if (state.streaming) {
+    info("Wait for the current reply to finish before compacting.");
+    return;
+  }
+
+  const before = estimateContextTokens(state.messages);
+  compacting = true;
+  info("Compacting conversation...");
+
+  try {
+    state.messages = await compactMessages(state.messages, config);
+    state.tokensUsed = estimateContextTokens(state.messages);
+    info(
+      `Compaction complete: ${before.toLocaleString("en-US")} -> ` +
+        `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
+    );
+  } catch (error) {
+    info(`Compaction failed: ${(error as Error).message}`);
+  } finally {
+    compacting = false;
+    drawNow();
+  }
 }
 
 let rawMode = false;
@@ -576,8 +701,8 @@ function submit(): void {
     return;
   }
 
-  if (state.streaming) {
-    info("Generation is in progress. Press Ctrl-C to interrupt.");
+  if (state.streaming || compacting) {
+    info("Generation or compaction is in progress. Press Ctrl-C to interrupt.");
     return;
   }
 
@@ -629,6 +754,10 @@ function handleSlash(line: string): void {
           "  /toolchars <n>     max tool output characters",
           "  /outside strict|allow  allow or reject paths outside workspace",
           "  /retries <n>       provider retry count",
+          "  /compact           compact the conversation now",
+          "  /compacttrigger <percent>  automatic compaction trigger percentage",
+          "  /compactkeep <tokens>      tokens to keep after compaction",
+          "  /compactinstr <text>       compaction summary instructions",
           "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
           "  /status            show current settings",
@@ -847,6 +976,50 @@ function handleSlash(line: string): void {
       }
       return;
 
+    case "compact":
+      void compactNow();
+      return;
+
+    case "compacttrigger":
+      if (!rest) {
+        info(`Current compaction trigger: ${config.compactTriggerPercent}%`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null || n > 100) {
+          info("Compaction trigger must be an integer from 1 to 100.");
+        } else {
+          config.compactTriggerPercent = n;
+          saveConfig(config);
+          info(`Compaction trigger set to ${n}%.`);
+        }
+      }
+      return;
+
+    case "compactkeep":
+      if (!rest) {
+        info(`Current keep tokens: ${config.compactKeepTokens}`);
+      } else {
+        const n = parsePositiveInt(rest);
+        if (n === null) {
+          info("Keep tokens must be a positive integer.");
+        } else {
+          config.compactKeepTokens = n;
+          saveConfig(config);
+          info(`Keep tokens set to ${n}.`);
+        }
+      }
+      return;
+
+    case "compactinstr":
+      if (!rest) {
+        info(`Current compaction instructions: ${config.compactInstructions}`);
+      } else {
+        config.compactInstructions = rest;
+        saveConfig(config);
+        info("Compaction instructions updated.");
+      }
+      return;
+
     case "guard":
       info(
         [
@@ -856,6 +1029,9 @@ function handleSlash(line: string): void {
           `context reserve:     ${config.contextReserve}`,
           `max tool chars:      ${config.maxToolOutputChars}`,
           `provider retries:    ${config.maxRetries}`,
+          `compact trigger:     ${config.compactTriggerPercent}%`,
+          `compact keep:        ${config.compactKeepTokens} tokens`,
+          `compact instructions: ${config.compactInstructions}`,
           `reasoning context:   ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display:   ${config.showReasoning ? "show" : "hide"}`,
           `shell mode:          ${config.shellMode}`,
@@ -894,6 +1070,8 @@ function handleSlash(line: string): void {
           `reserve: ${config.contextReserve}`,
           `tool chars: ${config.maxToolOutputChars}`,
           `retries: ${config.maxRetries}`,
+          `compact trigger: ${config.compactTriggerPercent}%`,
+          `compact keep: ${config.compactKeepTokens}`,
           `workspace: ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
           `config:     ${CONFIG_FILE}`,
         ].join("\n"),
@@ -989,12 +1167,15 @@ async function runTurn(): Promise<void> {
 
   try {
     while (steps < config.maxSteps) {
-      const budget = Math.max(1, config.maxContext - config.contextReserve);
-      if (estimateContextTokens(state.messages) > budget) {
-        const before = state.tokensUsed;
-        state.messages = compactMessages(state.messages, budget);
+      const triggerTokens = compactionTriggerTokens(config);
+      if (estimateContextTokens(state.messages) > triggerTokens) {
+        const before = estimateContextTokens(state.messages);
+        state.messages = await compactMessages(state.messages, config);
         state.tokensUsed = estimateContextTokens(state.messages);
-        info(`Context budget exceeded (${before.toLocaleString("en-US")} used); dropped oldest turns.`);
+        info(
+          `Context compaction: ${before.toLocaleString("en-US")} -> ` +
+            `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
+        );
       }
 
       const reasoningEntry: Entry = { kind: "reasoning", text: "" };

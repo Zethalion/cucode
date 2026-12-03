@@ -92,6 +92,10 @@ Commands start with `/`:
 /toolchars <n>     max tool output characters
 /outside strict|allow  allow or reject paths outside the workspace
 /retries <n>       provider retry count
+/compact           compact the conversation now
+/compacttrigger <percent>  automatic compaction trigger percentage
+/compactkeep <tokens>      tokens to keep after compaction
+/compactinstr <text>       compaction summary instructions
 /guard             show guard settings
 /system <text>     set the system prompt
 /status            show current settings
@@ -148,6 +152,9 @@ CUCODE_MAX_REPEATED_CALLS
 CUCODE_CONTEXT_RESERVE
 CUCODE_MAX_TOOL_OUTPUT_CHARS
 CUCODE_MAX_RETRIES
+CUCODE_COMPACT_TRIGGER_PERCENT
+CUCODE_COMPACT_KEEP_TOKENS
+CUCODE_COMPACT_INSTRUCTIONS
 ```
 
 ## Tools
@@ -187,6 +194,8 @@ tests/
   confirm-smoke.ts shell confirmation smoke test
   reasoning-api.ts reasoning streaming check
   reasoning-smoke.ts reasoning include/show checks
+  compact-smoke.ts   on-demand compaction smoke test
+  auto-compact-smoke.ts automatic compaction smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test
@@ -214,11 +223,30 @@ in the context sent back to the provider. Use:
 | `/reserve` | 2048 | Headroom before context compaction |
 | `/toolchars` | 6000 | Cap tool output characters |
 | `/retries` | 2 | Retry HTTP 429/5xx provider responses |
+| `/compacttrigger` | 80 | Automatic compaction trigger, as a percentage of max context |
+| `/compactkeep` | 8192 | Tokens of recent conversation to keep after compaction |
 | `/outside` | strict | Reject paths outside the workspace |
 | `/shellmode` | auto | `confirm` asks before every shell command |
 
 Dangerous shell commands are always confirmed, even in `auto` mode. Commands
 containing `allow-8080` or `OPENCODE_ALLOW_8080_KILL=1` bypass that prompt.
+
+## Compaction
+
+When the conversation reaches the trigger percentage of `maxContext`, cucode
+summarizes the older turns and keeps the most recent `compactKeepTokens` tokens.
+The summary is added as a system message so the model keeps the current direction,
+decisions, file paths, commands, and important facts.
+
+Use `/compact` to compact immediately. The settings are:
+
+```text
+/compacttrigger 80       # trigger at 80% of max context
+/compactkeep 8192       # keep roughly 8192 recent tokens
+/compactinstr "Keep the current task direction, decisions, file paths, commands, and important facts."
+```
+
+If summarization fails, compaction falls back to dropping the oldest turns.
 
 ## DSML leak guard
 

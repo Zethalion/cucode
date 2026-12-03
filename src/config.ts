@@ -22,6 +22,9 @@ export interface Config {
   contextReserve: number;
   maxToolOutputChars: number;
   maxRetries: number;
+  compactTriggerPercent: number;
+  compactKeepTokens: number;
+  compactInstructions: string;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -56,6 +59,10 @@ const DEFAULTS: Config = {
   contextReserve: 2_048,
   maxToolOutputChars: 6_000,
   maxRetries: 2,
+  compactTriggerPercent: 80,
+  compactKeepTokens: 8_192,
+  compactInstructions:
+    "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -105,6 +112,19 @@ export function loadConfig(): Config {
       if (typeof saved.maxRetries === "number" && saved.maxRetries >= 0) {
         config.maxRetries = Math.floor(saved.maxRetries);
       }
+      if (
+        typeof saved.compactTriggerPercent === "number" &&
+        saved.compactTriggerPercent > 0 &&
+        saved.compactTriggerPercent <= 100
+      ) {
+        config.compactTriggerPercent = Math.floor(saved.compactTriggerPercent);
+      }
+      if (typeof saved.compactKeepTokens === "number" && saved.compactKeepTokens > 0) {
+        config.compactKeepTokens = Math.floor(saved.compactKeepTokens);
+      }
+      if (typeof saved.compactInstructions === "string" && saved.compactInstructions.trim()) {
+        config.compactInstructions = saved.compactInstructions;
+      }
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -139,6 +159,14 @@ export function loadConfig(): Config {
   config.contextReserve = envNumber("CUCODE_CONTEXT_RESERVE", config.contextReserve);
   config.maxToolOutputChars = envNumber("CUCODE_MAX_TOOL_OUTPUT_CHARS", config.maxToolOutputChars);
   config.maxRetries = envNumber("CUCODE_MAX_RETRIES", config.maxRetries);
+  config.compactTriggerPercent = Math.min(
+    100,
+    envNumber("CUCODE_COMPACT_TRIGGER_PERCENT", config.compactTriggerPercent),
+  );
+  config.compactKeepTokens = envNumber("CUCODE_COMPACT_KEEP_TOKENS", config.compactKeepTokens);
+  if (process.env.CUCODE_COMPACT_INSTRUCTIONS) {
+    config.compactInstructions = process.env.CUCODE_COMPACT_INSTRUCTIONS;
+  }
 
   return config;
 }

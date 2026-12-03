@@ -58,6 +58,10 @@ tests/
   reasoning-api.ts   reasoning streaming check
   reasoning-smoke.ts reasoning include/show checks
   at-smoke.ts        `@file` attachment smoke test
+  input-smoke.ts     cursor-editing smoke test
+  history-smoke.ts   prompt-history smoke test
+  compact-smoke.ts   on-demand compaction smoke test
+  auto-compact-smoke.ts automatic compaction smoke test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -123,10 +127,17 @@ Important defaults:
 | `contextReserve` | 2048 |
 | `maxToolOutputChars` | 6000 |
 | `maxRetries` | 2 |
+| `compactTriggerPercent` | 80 |
+| `compactKeepTokens` | 8192 |
 
 Reasoning is displayed but excluded from future context by default. Use
 `/reasoning include` to keep it in context and `/think hide` to hide it from the
 transcript.
+
+Automatic compaction runs when the context reaches the trigger percentage of
+`maxContext`. It summarizes older turns and keeps the most recent
+`compactKeepTokens`. `/compact` forces it immediately. The summary instructions
+are configurable with `/compactinstr`.
 
 Dangerous shell commands are confirmed even in `auto` mode. Commands containing
 `allow-8080` or `OPENCODE_ALLOW_8080_KILL=1` bypass the prompt.
@@ -148,6 +159,8 @@ bun run tests/guard-smoke.ts
 bun run tests/confirm-smoke.ts
 bun run tests/at-smoke.ts
 bun run tests/reasoning-api.ts
+bun run tests/compact-smoke.ts
+bun run tests/auto-compact-smoke.ts
 ```
 
 The live smoke test needs the local provider:
@@ -162,7 +175,8 @@ bun run tests/smoke.ts
   `process.argv`; interaction is TUI-only.
 - `bunx tsc --noEmit` currently fails because the `bun` type definitions are not
   installed as a dev dependency. Runtime tests work with Bun.
-- Context compaction drops old message blocks; it does not summarize them.
+- Compaction uses a model-generated summary; if that call fails, it falls back to
+  dropping the oldest turns.
 - DSML tool parsing supports the common invoke/parameter shape and plain JSON
   inside invoke blocks, but not every possible provider tag variant.
 - `@` parsing is word-boundary based; paths with spaces should be quoted.
