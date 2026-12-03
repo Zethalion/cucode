@@ -45,7 +45,8 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
 | `Backspace` | delete the character before the cursor |
 | `↑` / `↓` | outside the config menu: recall the previous / next prompt history line |
-| `Tab` / `↑` / `↓` | inside the config menu: move between fields |
+| `Tab` | inside the config menu: move between fields; outside the menu: complete the current `/` command |
+| `↑` / `↓` | inside the config menu: move between fields |
 | `Enter`   | save the config menu |
 
 Typing only redraws the input line, so the terminal does not flicker on every
@@ -53,6 +54,10 @@ character. Outside the config menu, `↑` / `↓` navigate the history of submit
 prompts: `↑` recalls the previous line and `↓` recalls the next. `↓` from the
 newest history position returns to a blank new prompt. Recalled history lines can
 be edited and submitted as new input.
+
+Outside the config menu, pressing `Tab` completes the current `/` command. Type a
+prefix such as `/comp` and press `Tab` to expand it to the first matching command;
+repeated `Tab` advances through matching command names where applicable.
 
 ## Attaching files with `@`
 
@@ -200,6 +205,7 @@ tests/
   auto-compact-smoke.ts automatic compaction smoke test
   compactcfg-smoke.ts `/compactcfg` smoke test
   config-screen-smoke.ts config-menu compaction-field test
+  tab-smoke.ts      slash-command Tab completion test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test
