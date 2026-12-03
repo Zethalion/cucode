@@ -37,8 +37,10 @@ WSL's `C:\Windows\System32\bash.exe`.
 
 | Key       | Action |
 | --------- | ------ |
-| `Enter`   | send the current prompt |
+| `Enter`   | send the current prompt; while streaming, queue it |
 | `ESC`     | open / close the config menu |
+| `PageUp` / `PageDown` | scroll the transcript back / forward |
+| `Ctrl-R` | recover the last queued message into the input line |
 | `Ctrl-C`  | interrupt a streaming reply; quit when idle |
 | `Ctrl-D`  | quit |
 | `←` / `→` | move the input cursor |
@@ -59,6 +61,21 @@ be edited and submitted as new input.
 Outside the config menu, pressing `Tab` completes the current `/` command. Type a
 prefix such as `/comp` and press `Tab` to expand it to the first matching command;
 repeated `Tab` advances through matching command names where applicable.
+
+## Queue and scrolling
+
+While a reply is streaming, pressing `Enter` queues the prompt instead of sending
+it. Queued messages are sent after the current turn finishes. The status row shows
+the pending queue count.
+
+```text
+/queue            show queued messages
+/queue recover    move the last queued message into the input line
+/queue clear      clear the queue
+```
+
+`Ctrl-R` also recovers the last queued message. `PageUp` / `PageDown` scroll the
+transcript, and the status row shows the scroll offset when it is not at the bottom.
 
 ## Attaching files with `@`
 
@@ -101,6 +118,7 @@ Commands start with `/`:
 /compact           compact the conversation now
 /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
                     show or set compaction settings directly
+/queue [recover|clear]  show, recover, or clear queued messages
 /guard             show guard settings
 /system <text>     set the system prompt
 /status            show current settings
@@ -113,6 +131,12 @@ The last terminal row always shows:
 
 ```text
 <tok/s>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|streaming>
+```
+
+When applicable, it also appends:
+
+```text
+·  ↑<scroll-offset>  ·  queue <pending-count>
 ```
 
 The token speed is measured while the model streams a reply. Context usage comes
@@ -180,7 +204,7 @@ CUCODE_COMPACT_INSTRUCTIONS
 Tool calls run in the current workspace. Paths outside the workspace are rejected
 unless `/outside allow` is set. The harness sends tool results back as `tool`
 messages and loops until the model returns a normal answer. Output is capped, and
-the turn stops on repeated calls, too many steps/tool calls, or a time budget.
+the turn stops on repeated calls or too many steps/tool calls.
 
 ## Project layout
 
@@ -193,7 +217,7 @@ src/
   shell.ts   Git Bash / pwsh resolution, dangerous-command detection
   config.ts  config loading, env overrides, persistence
   redact.ts  API-key and bearer-token redaction
-  ui.ts      screen rendering, status row, wrapping, hidden reasoning
+  ui.ts      screen rendering, status row, scrolling, queue count, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
   tools-smoke.ts   tool smoke test
@@ -208,6 +232,8 @@ tests/
   config-screen-smoke.ts config-menu compaction-field test
   tab-smoke.ts      slash-command Tab completion test
   delete-smoke.ts   Delete-key smoke test
+  queue-smoke.ts     message-queue smoke test
+  queue-recover-smoke.ts queued-message recovery smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test

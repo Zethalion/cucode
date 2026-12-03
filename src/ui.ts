@@ -44,6 +44,8 @@ export interface ScreenState {
   speed: number | null;
   usedTokens: number;
   streaming: boolean;
+  scrollOffset: number;
+  queueCount: number;
   confirm: string | null;
 }
 
@@ -101,7 +103,7 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
   });
 }
 
-function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
+export function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
   const lines: string[] = [];
   for (const entry of entries) {
     if (entry.kind === "reasoning" && !config.showReasoning) continue;
@@ -128,7 +130,9 @@ function renderStatus(state: ScreenState, cols: number): string {
   const ctx = `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`;
   const shell = state.config.shell === "bash" ? "bash (git)" : "pwsh";
   const mode = state.streaming ? "streaming" : "idle";
-  const text = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${mode}`;
+  const scroll = state.scrollOffset > 0 ? `  ·  ↑${state.scrollOffset}` : "";
+  const queue = state.queueCount > 0 ? `  ·  queue ${state.queueCount}` : "";
+  const text = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${mode}${scroll}${queue}`;
   return `\x1b[90m${truncatePlain(text, cols)}${RESET}`;
 }
 
@@ -182,7 +186,9 @@ export function renderScreen(state: ScreenState): {
 
   const transcript = renderTranscript(state.entries, cols, state.config);
   const area = rows - 3;
-  const start = Math.max(0, transcript.length - area);
+  const maxOffset = Math.max(0, transcript.length - area);
+  const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
+  const start = Math.max(0, transcript.length - area - offset);
   for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
   while (lines.length < rows - 2) lines.push("");
 

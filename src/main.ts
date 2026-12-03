@@ -8,6 +8,7 @@ import { isDangerousCommand } from "./shell";
 import { redactSecrets } from "./redact";
 import {
   renderScreen,
+  renderTranscript,
   type Entry,
   type MenuField,
   type MenuState,
@@ -37,6 +38,7 @@ const SLASH_COMMANDS = [
   "retries",
   "compact",
   "compactcfg",
+  "queue",
   "guard",
   "system",
   "status",
@@ -57,7 +59,10 @@ type Key =
   | { kind: "left" }
   | { kind: "right" }
   | { kind: "ctrl-left" }
-  | { kind: "ctrl-right" };
+  | { kind: "ctrl-right" }
+  | { kind: "pageup" }
+  | { kind: "pagedown" }
+  | { kind: "ctrl-r" };
 
 interface ConfirmState {
   prompt: string;
@@ -70,6 +75,8 @@ interface AppState {
   tokensUsed: number;
   speed: number | null;
   streaming: boolean;
+  scrollOffset: number;
+  queue: string[];
   input: string;
   cursor: number;
   history: string[];
@@ -89,6 +96,8 @@ const state: AppState = {
   tokensUsed: 0,
   speed: null,
   streaming: false,
+  scrollOffset: 0,
+  queue: [],
   input: "",
   cursor: 0,
   history: [],
@@ -251,8 +260,10 @@ let rawMode = false;
 let useAltScreen = Boolean((process.stdout as any).isTTY);
 let cleaned = false;
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
-let lastInputLine = "";
-let lastInputRow = 0;
+let lastLines: string[] = [];
+let lastRows = 0;
+let lastCols = 0;
+let lastTranscriptLength = 0;
 
 function cols(): number {
   return Math.max(20, Number(process.stdout.columns) || Number(process.env.COLUMNS) || 100);
@@ -262,15 +273,30 @@ function rows(): number {
   return Math.max(8, Number(process.stdout.rows) || Number(process.env.LINES) || 30);
 }
 
+function maxScrollOffset(): number {
+  const transcript = renderTranscript(state.entries, cols(), config);
+  return Math.max(0, transcript.length - (rows() - 3));
+}
+
 function drawNow(): void {
   if (renderTimer) {
     clearTimeout(renderTimer);
     renderTimer = null;
   }
 
+  const c = cols();
+  const r = rows();
+
+  const transcript = renderTranscript(state.entries, c, config);
+  const transcriptLength = transcript.length;
+  if (state.scrollOffset > 0 && transcriptLength > lastTranscriptLength) {
+    state.scrollOffset += transcriptLength - lastTranscriptLength;
+  }
+  lastTranscriptLength = transcriptLength;
+
   const screen = renderScreen({
-    cols: cols(),
-    rows: rows(),
+    cols: c,
+    rows: r,
     config,
     entries: state.entries,
     input: state.input,
@@ -279,53 +305,39 @@ function drawNow(): void {
     speed: state.speed,
     usedTokens: state.tokensUsed,
     streaming: state.streaming,
+    scrollOffset: state.scrollOffset,
+    queueCount: state.queue.length,
     confirm: state.confirm?.prompt ?? null,
   });
 
-  process.stdout.write("\x1b[H\x1b[2J");
-  process.stdout.write(screen.lines.join("\n"));
-  process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
+  const lines = screen.lines;
 
-  lastInputRow = rows() - 1;
-  lastInputLine = screen.lines[lastInputRow - 1] ?? "";
+  if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
+    process.stdout.write("\x1b[H\x1b[2J");
+    process.stdout.write(lines.join("\n"));
+    lastLines = lines;
+    lastRows = r;
+    lastCols = c;
+  } else {
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i] !== lastLines[i]) {
+        process.stdout.write(`\x1b[${i + 1};1H`);
+        process.stdout.write(lines[i]);
+        process.stdout.write("\x1b[K");
+        lastLines[i] = lines[i];
+      }
+    }
+  }
+
+  process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
 }
 
 /**
- * Redraw only the input line while typing or moving the cursor.
- * The transcript, header, and status row stay untouched.
+ * Redraw changed screen lines. Typing usually only changes the input line,
+ * so the transcript, header, and status row stay untouched.
  */
 function drawInputOnly(): void {
-  if (renderTimer) {
-    clearTimeout(renderTimer);
-    renderTimer = null;
-  }
-
-  const screen = renderScreen({
-    cols: cols(),
-    rows: rows(),
-    config,
-    entries: state.entries,
-    input: state.input,
-    cursor: state.cursor,
-    menu: state.menu,
-    speed: state.speed,
-    usedTokens: state.tokensUsed,
-    streaming: state.streaming,
-    confirm: state.confirm?.prompt ?? null,
-  });
-
-  const row = screen.cursorRow;
-  const line = screen.lines[row - 1] ?? "";
-
-  if (line !== lastInputLine || row !== lastInputRow) {
-    process.stdout.write(`\x1b[${row};1H`);
-    process.stdout.write(line);
-    process.stdout.write("\x1b[K");
-    lastInputLine = line;
-    lastInputRow = row;
-  }
-
-  process.stdout.write(`\x1b[${row};${screen.cursorCol}H`);
+  drawNow();
 }
 
 function requestRender(): void {
@@ -478,6 +490,11 @@ function handleMenuKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "ctrl-r") {
+    recoverQueuedMessage();
+    return;
+  }
+
   if (key.kind === "enter") {
     saveMenu();
     return;
@@ -536,6 +553,8 @@ function decodeKeys(text: string): Key[] {
           else if (final === "C") keys.push({ kind: ctrl ? "ctrl-right" : "right" });
           else if (final === "D") keys.push({ kind: ctrl ? "ctrl-left" : "left" });
           else if (final === "~" && params === "3") keys.push({ kind: "delete" });
+          else if (final === "~" && params === "5") keys.push({ kind: "pageup" });
+          else if (final === "~" && params === "6") keys.push({ kind: "pagedown" });
           i = j + 1;
           continue;
         }
@@ -567,6 +586,11 @@ function decodeKeys(text: string): Key[] {
     }
     if (ch === "\x04") {
       keys.push({ kind: "ctrl-d" });
+      i += 1;
+      continue;
+    }
+    if (ch === "\x12") {
+      keys.push({ kind: "ctrl-r" });
       i += 1;
       continue;
     }
@@ -739,6 +763,11 @@ function handleKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "ctrl-r") {
+    recoverQueuedMessage();
+    return;
+  }
+
   if (key.kind === "backspace") {
     if (state.cursor > 0) {
       state.input = state.input.slice(0, state.cursor - 1) + state.input.slice(state.cursor);
@@ -802,6 +831,18 @@ function handleKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "pageup") {
+    state.scrollOffset = Math.min(maxScrollOffset(), state.scrollOffset + (rows() - 3));
+    drawNow();
+    return;
+  }
+
+  if (key.kind === "pagedown") {
+    state.scrollOffset = Math.max(0, state.scrollOffset - (rows() - 3));
+    drawNow();
+    return;
+  }
+
   // Left/right/up/down/ctrl-left/ctrl-right are handled above.
 }
 
@@ -820,7 +861,13 @@ function submit(): void {
   }
 
   if (state.streaming || compacting) {
-    info("Generation or compaction is in progress. Press Ctrl-C to interrupt.");
+    const prompt = line.trim();
+    state.queue.push(prompt);
+    state.history.push(prompt);
+    state.historyIndex = state.history.length;
+    state.input = "";
+    state.cursor = 0;
+    info(`Queued message (${state.queue.length} pending).`);
     return;
   }
 
@@ -830,7 +877,19 @@ function submit(): void {
 
   state.input = "";
   state.cursor = 0;
+  state.scrollOffset = 0;
   submitPrompt(prompt);
+}
+
+function recoverQueuedMessage(): void {
+  const message = state.queue.pop();
+  if (message === undefined) {
+    info("Queue is empty.");
+    return;
+  }
+  state.input = message;
+  state.cursor = state.input.length;
+  info(`Recovered queued message (${state.queue.length} pending).`);
 }
 
 function parsePositiveInt(value: string): number | null {
@@ -875,6 +934,7 @@ function handleSlash(line: string): void {
           "  /compact           compact the conversation now",
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
+          "  /queue [recover|clear]  show, recover, or clear queued messages",
           "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
           "  /status            show current settings",
@@ -883,7 +943,7 @@ function handleSlash(line: string): void {
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "Tab completes the current / command.",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · Enter send · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · Ctrl-C interrupt/quit · Ctrl-D quit",
+          "Keys: ESC config · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
       return;
@@ -898,6 +958,8 @@ function handleSlash(line: string): void {
       state.entries = [];
       state.tokensUsed = estimateContextTokens(state.messages);
       state.speed = null;
+      state.scrollOffset = 0;
+      state.queue = [];
       info("Conversation cleared.");
       return;
 
@@ -1163,6 +1225,23 @@ function handleSlash(line: string): void {
       return;
     }
 
+    case "queue":
+      if (!rest) {
+        if (state.queue.length === 0) {
+          info("Queue is empty.");
+        } else {
+          info(`Queued messages:\n${state.queue.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
+        }
+      } else if (rest === "recover") {
+        recoverQueuedMessage();
+      } else if (rest === "clear") {
+        state.queue = [];
+        info("Queue cleared.");
+      } else {
+        info("Usage: /queue [recover|clear]");
+      }
+      return;
+
     case "guard":
       info(
         [
@@ -1274,6 +1353,13 @@ function submitPrompt(text: string): void {
   state.messages.push({ role: "user", content });
   drawNow();
   void runTurn();
+}
+
+function processQueue(): void {
+  if (state.queue.length === 0) return;
+  const next = state.queue.shift()!;
+  state.scrollOffset = 0;
+  submitPrompt(next);
 }
 
 function parseToolArguments(raw: string): Record<string, unknown> {
@@ -1459,6 +1545,7 @@ async function runTurn(): Promise<void> {
     state.abort = null;
     state.confirm = null;
     drawNow();
+    processQueue();
   }
 }
 

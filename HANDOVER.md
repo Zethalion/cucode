@@ -13,10 +13,15 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 - Default model: `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs`
 - Default shell: Git Bash at `C:\Program Files\Git\bin\bash.exe`
 - Input editing supports `←` / `→`, `Ctrl-←` / `Ctrl-→`, Backspace to delete
-  left of the cursor, Delete to delete right of the cursor, and partial
-  input-line redraws to avoid flicker.
+  left of the cursor, Delete to delete right of the cursor, and incremental
+  screen updates to avoid flicker.
 - Prompt history is recalled with `↑` / `↓` and can be edited then submitted as
   a new line.
+- Transcript can be scrolled back with `PageUp` / `PageDown`; the status row
+  shows the scroll offset.
+- While a reply is streaming, Enter queues the current input instead of
+  submitting it. Queued messages are sent after the current turn. `Ctrl-R` or
+  `/queue recover` pulls the last queued message back into the edit box.
 - `Tab` outside the config menu completes the current `/` command.
 
 Do not stop or restart the service on `127.0.0.1:8080`; it is the local model
@@ -68,6 +73,8 @@ tests/
   config-screen-smoke.ts config-menu compaction-field test
   tab-smoke.ts       slash-command Tab completion test
   delete-smoke.ts    Delete-key smoke test
+  queue-smoke.ts     message-queue steering smoke test
+  queue-recover-smoke.ts queued-message recovery smoke test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -171,6 +178,8 @@ bun run tests/compactcfg-smoke.ts
 bun run tests/config-screen-smoke.ts
 bun run tests/tab-smoke.ts
 bun run tests/delete-smoke.ts
+bun run tests/queue-smoke.ts
+bun run tests/queue-recover-smoke.ts
 ```
 
 The live smoke test needs the local provider:
@@ -190,10 +199,11 @@ bun run tests/smoke.ts
 - DSML tool parsing supports the common invoke/parameter shape and plain JSON
   inside invoke blocks, but not every possible provider tag variant.
 - `@` parsing is word-boundary based; paths with spaces should be quoted.
+- The queue is in-memory only; it is cleared by `/clear` and is not persisted.
 
 ## Suggested next work
 
 - Add a typecheck script and `@types/bun` dev dependency.
 - Add tests for quoted `@` paths, missing files, and outside-workspace rejection.
-- Consider summarizing compacted context instead of only dropping blocks.
+- Consider chunked summarization for very large contexts.
 - Add command-line mode if non-interactive use is needed.
