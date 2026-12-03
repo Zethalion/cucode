@@ -1,0 +1,185 @@
+import type { Config } from "./config";
+
+export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
+
+export interface Entry {
+  kind: EntryKind;
+  text: string;
+}
+
+export type MenuFieldKey = "providerUrl" | "apiKey" | "model" | "maxContext";
+
+export interface MenuField {
+  key: MenuFieldKey;
+  label: string;
+  value: string;
+}
+
+export interface MenuState {
+  open: boolean;
+  fields: MenuField[];
+  index: number;
+  notice: string;
+}
+
+export interface ScreenState {
+  cols: number;
+  rows: number;
+  config: Config;
+  entries: Entry[];
+  input: string;
+  menu: MenuState | null;
+  speed: number | null;
+  usedTokens: number;
+  streaming: boolean;
+}
+
+const RESET = "\x1b[0m";
+
+const ENTRY_COLOR: Record<EntryKind, string> = {
+  user: "\x1b[96m",
+  assistant: "\x1b[97m",
+  reasoning: "\x1b[90m",
+  tool: "\x1b[33m",
+  error: "\x1b[31m",
+  info: "\x1b[36m",
+};
+
+const ENTRY_LABEL: Record<EntryKind, string> = {
+  user: "you › ",
+  assistant: "ds › ",
+  reasoning: "think › ",
+  tool: "tool › ",
+  error: "err › ",
+  info: "info › ",
+};
+
+export function truncatePlain(text: string, width: number): string {
+  if (width <= 0) return "";
+  if (text.length <= width) return text;
+  return text.slice(0, Math.max(0, width - 1)) + "…";
+}
+
+function wrapText(text: string, width: number): string[] {
+  const w = Math.max(1, width);
+  const result: string[] = [];
+  for (const raw of text.split("\n")) {
+    if (raw.length <= w) {
+      result.push(raw);
+    } else {
+      for (let i = 0; i < raw.length; i += w) {
+        result.push(raw.slice(i, i + w));
+      }
+    }
+  }
+  return result;
+}
+
+function renderEntry(entry: Entry, width: number): string[] {
+  if (!entry.text.trim()) return [];
+  const label = ENTRY_LABEL[entry.kind] ?? "";
+  const color = ENTRY_COLOR[entry.kind] ?? "";
+  const contentWidth = Math.max(8, width - label.length);
+  const wrapped = wrapText(entry.text, contentWidth);
+  return wrapped.map((line, index) => {
+    const prefix = index === 0 ? label : " ".repeat(label.length);
+    return `${color}${prefix}${line}${RESET}`;
+  });
+}
+
+function renderTranscript(entries: Entry[], width: number): string[] {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    const rendered = renderEntry(entry, width);
+    if (rendered.length) {
+      lines.push(...rendered);
+      lines.push("");
+    }
+  }
+  return lines;
+}
+
+function renderHeader(config: Config, cols: number): string {
+  const header = `cucode  ·  ${config.model}  ·  ESC config  ·  /help`;
+  return `\x1b[1;36m${truncatePlain(header, cols)}${RESET}`;
+}
+
+function formatNumber(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function renderStatus(state: ScreenState, cols: number): string {
+  const speed = state.speed === null ? "— tok/s" : `${state.speed.toFixed(1)} tok/s`;
+  const ctx = `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`;
+  const shell = state.config.shell === "bash" ? "bash (git)" : "pwsh";
+  const mode = state.streaming ? "streaming" : "idle";
+  const text = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${mode}`;
+  return `\x1b[90m${truncatePlain(text, cols)}${RESET}`;
+}
+
+function renderMenu(menu: MenuState, cols: number): { lines: string[]; cursorCol: number } {
+  const lines: string[] = [];
+  let selectedValueLength = 0;
+
+  for (let i = 0; i < menu.fields.length; i += 1) {
+    const field = menu.fields[i];
+    const selected = i === menu.index;
+    let value = field.value;
+    if (!selected && field.key === "apiKey" && value) value = "••••••";
+    if (selected) selectedValueLength = value.length;
+
+    const label = field.label.padEnd(16);
+    const prefix = selected ? "▸ " : "  ";
+    const caret = selected ? "▏" : "";
+    const line = `${prefix}${label} ${value}${caret}`;
+    lines.push(`${selected ? "\x1b[35;1m" : "\x1b[90m"}${truncatePlain(line, cols)}${RESET}`);
+  }
+
+  if (menu.notice) {
+    lines.push(`\x1b[31m${truncatePlain(menu.notice, cols)}${RESET}`);
+  }
+
+  // value starts at column 20 (1-indexed); cursor sits after the value, at the caret
+  return { lines, cursorCol: Math.min(cols, 20 + selectedValueLength) };
+}
+
+export function renderScreen(state: ScreenState): {
+  lines: string[];
+  cursorRow: number;
+  cursorCol: number;
+} {
+  const cols = Math.max(20, state.cols);
+  const rows = Math.max(8, state.rows);
+  const lines: string[] = [renderHeader(state.config, cols)];
+
+  if (state.menu?.open) {
+    const menu = renderMenu(state.menu, cols);
+    for (const line of menu.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+    lines.push(`\x1b[90m${truncatePlain("Tab / ↑↓ select · Enter save · Esc close", cols)}${RESET}`);
+    lines.push(renderStatus(state, cols));
+
+    const cursorRow = Math.min(rows - 1, 2 + state.menu.index);
+    return { lines, cursorRow, cursorCol: menu.cursorCol };
+  }
+
+  const transcript = renderTranscript(state.entries, cols);
+  const area = rows - 3;
+  const start = Math.max(0, transcript.length - area);
+  for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
+  while (lines.length < rows - 2) lines.push("");
+
+  const prompt = "❯ ";
+  const maxInput = Math.max(1, cols - prompt.length);
+  const shown = state.input.length <= maxInput ? state.input : state.input.slice(-maxInput);
+  lines.push(truncatePlain(prompt + shown, cols));
+  lines.push(renderStatus(state, cols));
+
+  return {
+    lines,
+    cursorRow: rows - 1,
+    cursorCol: Math.min(cols, prompt.length + shown.length + 1),
+  };
+}

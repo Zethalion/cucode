@@ -1,0 +1,15 @@
+{
+  "name": "cucode",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A Bun + native TypeScript CLI coding harness for DeepSeek 4.1 Flash",
+  "scripts": {
+    "start": "bun run src/main.ts",
+    "dev": "bun --watch src/main.ts",
+    "test": "bun test"
+  },
+  "bin": {
+    "cucode": "src/main.ts"
+  }
+}
