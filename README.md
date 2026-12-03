@@ -44,6 +44,20 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `Tab` / `↑` / `↓` | move between config fields |
 | `Enter`   | save the config menu |
 
+## Attaching files with `@`
+
+Prefix a path in the prompt to attach that file automatically:
+
+```text
+Explain @src/main.ts
+Review @README.md and @package.json
+Read @"my notes.md"
+```
+
+The file is read like the `read_file` tool, numbered and bounded by the tool
+output limit. Paths outside the workspace are rejected unless `/outside allow`
+is set.
+
 ## Slash commands
 
 Commands start with `/`:

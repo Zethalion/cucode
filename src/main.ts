@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline";
 
 import { CONFIG_FILE, loadConfig, saveConfig, type Config } from "./config";
-import { TOOL_DEFINITIONS, runTool } from "./tools";
+import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
 import { isDangerousCommand } from "./shell";
 import { redactSecrets } from "./redact";
@@ -506,6 +506,7 @@ function handleSlash(line: string): void {
           "  /status            show current settings",
           "  /tools             list tools",
           "",
+          "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "Keys: ESC config menu · Enter send · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
@@ -796,9 +797,48 @@ function handleSlash(line: string): void {
   }
 }
 
+interface FileReference {
+  raw: string;
+  path: string;
+}
+
+function parseFileReferences(text: string): FileReference[] {
+  const refs: FileReference[] = [];
+  const pattern = /(^|\s)@(?:"([^"]+)"|'([^']+)'|([^\s]+))/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(text)) !== null) {
+    const path = (match[2] ?? match[3] ?? match[4] ?? "").replace(/[;,]+$/, "");
+    if (!path) continue;
+    refs.push({ raw: match[0].trim(), path });
+  }
+
+  return refs;
+}
+
 function submitPrompt(text: string): void {
+  const refs = parseFileReferences(text);
+  const blocks: string[] = [];
+
   state.entries.push({ kind: "user", text });
-  state.messages.push({ role: "user", content: text });
+
+  for (const ref of refs) {
+    try {
+      const output = readFileForPrompt(ref.path, config, process.cwd());
+      blocks.push(`Attached file ${ref.path}:\n${redactSecrets(output, config)}`);
+      info(`Attached ${ref.raw}`);
+    } catch (error) {
+      const message = (error as Error).message;
+      blocks.push(`Attached file ${ref.path}:\nCould not read: ${message}`);
+      info(`Could not read ${ref.raw}: ${message}`);
+    }
+  }
+
+  const content = blocks.length
+    ? `${text}\n\nAttached files:\n\n${blocks.join("\n\n")}`
+    : text;
+
+  state.messages.push({ role: "user", content });
   drawNow();
   void runTurn();
 }

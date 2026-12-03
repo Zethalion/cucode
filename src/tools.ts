@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, ShellChoice } from "./config";
 import { runShell } from "./shell";
@@ -147,6 +147,22 @@ function resolvePath(cwd: string, path: string, config: Config): string {
     }
   }
   return abs;
+}
+
+/**
+ * Read a file referenced from the prompt with `@path`, numbered like read_file.
+ * Keeps the injected content bounded by the configured tool-output limit.
+ */
+export function readFileForPrompt(path: string, config: Config, cwd: string): string {
+  const abs = resolvePath(cwd, path, config);
+  const content = readFileSync(abs, "utf8");
+  const lines = content.split(/\r?\n/);
+  const shownCount = Math.min(lines.length, 1_000);
+  const numbered = lines.slice(0, shownCount).map((line, i) => `${i + 1}\t${line}`);
+  return truncate(
+    `path: ${abs}\nlines 1-${shownCount} of ${lines.length}\n${numbered.join("\n")}`,
+    Math.max(200, config.maxToolOutputChars),
+  );
 }
 
 export async function runTool(
