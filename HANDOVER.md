@@ -62,6 +62,8 @@ tests/
   history-smoke.ts   prompt-history smoke test
   compact-smoke.ts   on-demand compaction smoke test
   auto-compact-smoke.ts automatic compaction smoke test
+  compactcfg-smoke.ts `/compactcfg` smoke test
+  config-screen-smoke.ts config-menu compaction-field test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -136,8 +138,8 @@ transcript.
 
 Automatic compaction runs when the context reaches the trigger percentage of
 `maxContext`. It summarizes older turns and keeps the most recent
-`compactKeepTokens`. `/compact` forces it immediately. The summary instructions
-are configurable with `/compactinstr`.
+`compactKeepTokens`. `/compact` forces it immediately. These settings are in the
+ESC config menu and can also be accessed with `/compactcfg show|trigger|keep|instr`.
 
 Dangerous shell commands are confirmed even in `auto` mode. Commands containing
 `allow-8080` or `OPENCODE_ALLOW_8080_KILL=1` bypass the prompt.
@@ -161,6 +163,8 @@ bun run tests/at-smoke.ts
 bun run tests/reasoning-api.ts
 bun run tests/compact-smoke.ts
 bun run tests/auto-compact-smoke.ts
+bun run tests/compactcfg-smoke.ts
+bun run tests/config-screen-smoke.ts
 ```
 
 The live smoke test needs the local provider:

@@ -312,6 +312,21 @@ function openMenu(): void {
         value: config.reasoningInContext ? "include" : "exclude",
       },
       { key: "shellMode", label: "Shell mode", value: config.shellMode },
+      {
+        key: "compactTriggerPercent",
+        label: "Compact trigger",
+        value: String(config.compactTriggerPercent),
+      },
+      {
+        key: "compactKeepTokens",
+        label: "Compact keep",
+        value: String(config.compactKeepTokens),
+      },
+      {
+        key: "compactInstructions",
+        label: "Compact instr",
+        value: config.compactInstructions,
+      },
     ],
     index: 0,
     notice: "",
@@ -336,6 +351,9 @@ function saveMenu(): void {
   const model = get("model").trim();
   const apiKey = get("apiKey");
   const maxContext = Number(get("maxContext").trim());
+  const compactTrigger = Number(get("compactTriggerPercent").trim());
+  const compactKeep = Number(get("compactKeepTokens").trim());
+  const compactInstructions = get("compactInstructions").trim();
 
   if (!providerUrl) {
     menu.notice = "Provider URL is required.";
@@ -365,6 +383,21 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  if (!Number.isInteger(compactTrigger) || compactTrigger < 1 || compactTrigger > 100) {
+    menu.notice = "Compact trigger must be an integer from 1 to 100.";
+    drawNow();
+    return;
+  }
+  if (!Number.isInteger(compactKeep) || compactKeep < 1) {
+    menu.notice = "Compact keep must be a positive integer.";
+    drawNow();
+    return;
+  }
+  if (!compactInstructions) {
+    menu.notice = "Compact instructions are required.";
+    drawNow();
+    return;
+  }
 
   config.providerUrl = providerUrl;
   config.model = model;
@@ -372,6 +405,9 @@ function saveMenu(): void {
   config.maxContext = maxContext;
   config.reasoningInContext = reasoningValue === "include";
   config.shellMode = shellModeValue;
+  config.compactTriggerPercent = compactTrigger;
+  config.compactKeepTokens = compactKeep;
+  config.compactInstructions = compactInstructions;
   saveConfig(config);
 
   state.menu = null;
@@ -755,9 +791,8 @@ function handleSlash(line: string): void {
           "  /outside strict|allow  allow or reject paths outside workspace",
           "  /retries <n>       provider retry count",
           "  /compact           compact the conversation now",
-          "  /compacttrigger <percent>  automatic compaction trigger percentage",
-          "  /compactkeep <tokens>      tokens to keep after compaction",
-          "  /compactinstr <text>       compaction summary instructions",
+          "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
+          "                    show or set compaction settings directly",
           "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
           "  /status            show current settings",
@@ -980,45 +1015,69 @@ function handleSlash(line: string): void {
       void compactNow();
       return;
 
-    case "compacttrigger":
-      if (!rest) {
-        info(`Current compaction trigger: ${config.compactTriggerPercent}%`);
-      } else {
-        const n = parsePositiveInt(rest);
-        if (n === null || n > 100) {
-          info("Compaction trigger must be an integer from 1 to 100.");
-        } else {
-          config.compactTriggerPercent = n;
-          saveConfig(config);
-          info(`Compaction trigger set to ${n}%.`);
-        }
-      }
-      return;
+    case "compactcfg": {
+      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
+      const arg = rest.slice(sub.length).trim();
 
-    case "compactkeep":
-      if (!rest) {
-        info(`Current keep tokens: ${config.compactKeepTokens}`);
-      } else {
-        const n = parsePositiveInt(rest);
-        if (n === null) {
-          info("Keep tokens must be a positive integer.");
-        } else {
-          config.compactKeepTokens = n;
-          saveConfig(config);
-          info(`Keep tokens set to ${n}.`);
-        }
+      if (!sub || sub === "show") {
+        info(
+          [
+            `compaction trigger:  ${config.compactTriggerPercent}%`,
+            `keep tokens:        ${config.compactKeepTokens}`,
+            `instructions:      ${config.compactInstructions}`,
+          ].join("\n"),
+        );
+        return;
       }
-      return;
 
-    case "compactinstr":
-      if (!rest) {
-        info(`Current compaction instructions: ${config.compactInstructions}`);
-      } else {
-        config.compactInstructions = rest;
-        saveConfig(config);
-        info("Compaction instructions updated.");
+      if (sub === "trigger") {
+        if (!arg) {
+          info(`Current compaction trigger: ${config.compactTriggerPercent}%`);
+        } else {
+          const n = parsePositiveInt(arg);
+          if (n === null || n > 100) {
+            info("Compaction trigger must be an integer from 1 to 100.");
+          } else {
+            config.compactTriggerPercent = n;
+            saveConfig(config);
+            info(`Compaction trigger set to ${n}%.`);
+          }
+        }
+        return;
       }
+
+      if (sub === "keep") {
+        if (!arg) {
+          info(`Current keep tokens: ${config.compactKeepTokens}`);
+        } else {
+          const n = parsePositiveInt(arg);
+          if (n === null) {
+            info("Keep tokens must be a positive integer.");
+          } else {
+            config.compactKeepTokens = n;
+            saveConfig(config);
+            info(`Keep tokens set to ${n}.`);
+          }
+        }
+        return;
+      }
+
+      if (sub === "instr" || sub === "instructions") {
+        if (!arg) {
+          info(`Current compaction instructions: ${config.compactInstructions}`);
+        } else {
+          config.compactInstructions = arg;
+          saveConfig(config);
+          info("Compaction instructions updated.");
+        }
+        return;
+      }
+
+      info(
+        "Usage: /compactcfg [show | trigger <percent> | keep <tokens> | instr <text>]",
+      );
       return;
+    }
 
     case "guard":
       info(

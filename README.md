@@ -93,9 +93,8 @@ Commands start with `/`:
 /outside strict|allow  allow or reject paths outside the workspace
 /retries <n>       provider retry count
 /compact           compact the conversation now
-/compacttrigger <percent>  automatic compaction trigger percentage
-/compactkeep <tokens>      tokens to keep after compaction
-/compactinstr <text>       compaction summary instructions
+/compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
+                    show or set compaction settings directly
 /guard             show guard settings
 /system <text>     set the system prompt
 /status            show current settings
@@ -124,6 +123,9 @@ The config menu lets you edit:
 - Max context
 - Reasoning in context (`include` / `exclude`)
 - Shell mode (`auto` / `confirm`)
+- Compact trigger percentage
+- Compact keep tokens
+- Compact instructions
 
 All other guard settings are available through `/guard` and the slash commands.
 Settings are saved to:
@@ -196,6 +198,8 @@ tests/
   reasoning-smoke.ts reasoning include/show checks
   compact-smoke.ts   on-demand compaction smoke test
   auto-compact-smoke.ts automatic compaction smoke test
+  compactcfg-smoke.ts `/compactcfg` smoke test
+  config-screen-smoke.ts config-menu compaction-field test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test
@@ -223,8 +227,8 @@ in the context sent back to the provider. Use:
 | `/reserve` | 2048 | Headroom before context compaction |
 | `/toolchars` | 6000 | Cap tool output characters |
 | `/retries` | 2 | Retry HTTP 429/5xx provider responses |
-| `/compacttrigger` | 80 | Automatic compaction trigger, as a percentage of max context |
-| `/compactkeep` | 8192 | Tokens of recent conversation to keep after compaction |
+| Compact trigger | 80 | Automatic compaction trigger, as a percentage of max context |
+| Compact keep | 8192 | Tokens of recent conversation to keep after compaction |
 | `/outside` | strict | Reject paths outside the workspace |
 | `/shellmode` | auto | `confirm` asks before every shell command |
 
@@ -238,12 +242,14 @@ summarizes the older turns and keeps the most recent `compactKeepTokens` tokens.
 The summary is added as a system message so the model keeps the current direction,
 decisions, file paths, commands, and important facts.
 
-Use `/compact` to compact immediately. The settings are:
+Use `/compact` to compact immediately. The compaction settings are edited in the
+ESC config menu, and `/compactcfg` accesses them directly:
 
 ```text
-/compacttrigger 80       # trigger at 80% of max context
-/compactkeep 8192       # keep roughly 8192 recent tokens
-/compactinstr "Keep the current task direction, decisions, file paths, commands, and important facts."
+/compactcfg show
+/compactcfg trigger 80
+/compactcfg keep 8192
+/compactcfg instr "Keep the current task direction, decisions, file paths, commands, and important facts."
 ```
 
 If summarization fails, compaction falls back to dropping the oldest turns.

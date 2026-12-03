@@ -15,7 +15,10 @@ export type MenuFieldKey =
   | "model"
   | "maxContext"
   | "reasoningInContext"
-  | "shellMode";
+  | "shellMode"
+  | "compactTriggerPercent"
+  | "compactKeepTokens"
+  | "compactInstructions";
 
 export interface MenuField {
   key: MenuFieldKey;
