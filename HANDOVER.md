@@ -23,6 +23,9 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
   submitting it. Queued messages are sent after the current turn. `Ctrl-R` or
   `/queue recover` pulls the last queued message back into the edit box.
 - `Tab` outside the config menu completes the current `/` command.
+- Debug-channel logging is available through `/debug` and writes to
+  `~/.cucode/debug.log`; channels include `api`, `stream`, `tool`, `compaction`,
+  `queue`, `turn`, and `config`.
 
 Do not stop or restart the service on `127.0.0.1:8080`; it is the local model
 provider.
@@ -55,6 +58,7 @@ src/
   shell.ts   Git Bash / pwsh resolution, dangerous-command detection
   config.ts  config loading, env overrides, persistence
   redact.ts  API-key and bearer-token redaction
+  debug.ts   debug-channel logging
   ui.ts      screen rendering, status row, wrapping, hidden reasoning
 tests/
   smoke.ts           live-provider smoke test
@@ -75,6 +79,7 @@ tests/
   delete-smoke.ts    Delete-key smoke test
   queue-smoke.ts     message-queue steering smoke test
   queue-recover-smoke.ts queued-message recovery smoke test
+  debug-smoke.ts     debug-channel smoke test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -142,6 +147,8 @@ Important defaults:
 | `maxRetries` | 2 |
 | `compactTriggerPercent` | 80 |
 | `compactKeepTokens` | 8192 |
+| `debugEnabled` | false |
+| `debugChannels` | api, stream, tool, compaction, queue, turn |
 
 Reasoning is displayed but excluded from future context by default. Use
 `/reasoning include` to keep it in context and `/think hide` to hide it from the
@@ -180,6 +187,7 @@ bun run tests/tab-smoke.ts
 bun run tests/delete-smoke.ts
 bun run tests/queue-smoke.ts
 bun run tests/queue-recover-smoke.ts
+bun run tests/debug-smoke.ts
 ```
 
 The live smoke test needs the local provider:
