@@ -23,6 +23,11 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
   submitting it. Queued messages are sent after the current turn. `Ctrl-R` or
   `/queue recover` pulls the last queued message back into the edit box.
 - `Tab` outside the config menu completes the current `/` command.
+- Typing `@` opens a terminal file-match popup. `↑` / `↓` choose a match,
+  `Enter` inserts and sends, `Tab` inserts without sending, `ESC` closes it, and
+  Backspace/Delete update the query and match list.
+- An always-on action log is written to `~/.cucode/actions.log`; `/actions`
+  shows, locates, or clears it.
 - Debug-channel logging is available through `/debug` and writes to
   `~/.cucode/debug.log`; channels include `api`, `stream`, `tool`, `compaction`,
   `queue`, `turn`, and `config`.
@@ -58,8 +63,9 @@ src/
   shell.ts   Git Bash / pwsh resolution, dangerous-command detection
   config.ts  config loading, env overrides, persistence
   redact.ts  API-key and bearer-token redaction
-  debug.ts   debug-channel logging
-  ui.ts      screen rendering, status row, wrapping, hidden reasoning
+  debug.ts   debug-channel and action logging
+  filematches.ts workspace file index and `@` matching
+  ui.ts      screen rendering, status row, wrapping, @ popup, hidden reasoning
 tests/
   smoke.ts           live-provider smoke test
   tools-smoke.ts     tool smoke test
@@ -80,6 +86,8 @@ tests/
   queue-smoke.ts     message-queue steering smoke test
   queue-recover-smoke.ts queued-message recovery smoke test
   debug-smoke.ts     debug-channel smoke test
+  actions-smoke.ts   action-log smoke test
+  file-popup-smoke.ts `@` file-match popup smoke test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
   api-retry.test.ts  retry test
@@ -118,6 +126,12 @@ Explain @src/main.ts
 Review @README.md and @package.json
 Read @"my notes.md"
 ```
+
+Typing `@` opens a text-based match popup inside the terminal. It lists workspace
+files whose path or basename matches the partial query. `Backspace` and `Delete`
+change the query and available matches; `↑` / `↓` choose a match. `Enter` inserts
+the selected path and sends the prompt; `Tab` inserts it without sending; `ESC`
+closes the popup. The file list is cached on first use.
 
 The file is read like `read_file`, numbered, and bounded by
 `maxToolOutputChars`. The content is injected into the user message and the
@@ -188,6 +202,8 @@ bun run tests/delete-smoke.ts
 bun run tests/queue-smoke.ts
 bun run tests/queue-recover-smoke.ts
 bun run tests/debug-smoke.ts
+bun run tests/actions-smoke.ts
+bun run tests/file-popup-smoke.ts
 ```
 
 The live smoke test needs the local provider:

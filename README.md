@@ -37,19 +37,18 @@ WSL's `C:\Windows\System32\bash.exe`.
 
 | Key       | Action |
 | --------- | ------ |
-| `Enter`   | send the current prompt; while streaming, queue it |
-| `ESC`     | open / close the config menu |
+| `Enter`   | send the current prompt; in the `@` popup, insert the selected file and send |
+| `ESC`     | close the `@` popup; otherwise open / close the config menu |
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
 | `Ctrl-R` | recover the last queued message into the input line |
 | `Ctrl-C`  | interrupt a streaming reply; quit when idle |
 | `Ctrl-D`  | quit |
 | `←` / `→` | move the input cursor |
 | `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
-| `Backspace` | delete the character before the cursor |
-| `Delete` | delete the character after the cursor |
-| `↑` / `↓` | outside the config menu: recall the previous / next prompt history line |
-| `Tab` | inside the config menu: move between fields; outside the menu: complete the current `/` command |
-| `↑` / `↓` | inside the config menu: move between fields |
+| `Backspace` | delete the character before the cursor and update `@` matches |
+| `Delete` | delete the character after the cursor and update `@` matches |
+| `↑` / `↓` | in the `@` popup: choose a file; otherwise recall prompt history |
+| `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter`   | save the config menu |
 
 Outside the config menu, `↑` / `↓` navigate the history of submitted
@@ -75,6 +74,23 @@ the pending queue count.
 
 `Ctrl-R` also recovers the last queued message. `PageUp` / `PageDown` scroll the
 transcript, and the status row shows the scroll offset when it is not at the bottom.
+
+## Action log
+
+Actions are always recorded to:
+
+```text
+~/.cucode/actions.log
+```
+
+It records prompts, file attachments, selected `@` files, tool calls and results,
+compaction, queue activity, and turn errors. Use:
+
+```text
+/actions          show the latest entries
+/actions path     show the log path
+/actions clear    clear the action log
+```
 
 ## Debug channels
 
@@ -123,6 +139,12 @@ Review @README.md and @package.json
 Read @"my notes.md"
 ```
 
+Typing `@` opens a text-based popup in the terminal listing files that match the
+partial path. Keep typing to narrow the list. `Backspace` and `Delete` update the
+query and the available matches; `↑` / `↓` move through the matches. `Enter`
+inserts the selected path and sends the prompt; `Tab` inserts it without sending.
+`ESC` closes the popup.
+
 The file is read like the `read_file` tool, numbered and bounded by the tool
 output limit. Paths outside the workspace are rejected unless `/outside allow`
 is set.
@@ -155,6 +177,7 @@ Commands start with `/`:
 /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
                     show or set compaction settings directly
 /queue [recover|clear]  show, recover, or clear queued messages
+/actions [show|path|clear]  show, locate, or clear the action log
 /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging
 /guard             show guard settings
 /system <text>     set the system prompt
@@ -256,8 +279,9 @@ src/
   shell.ts   Git Bash / pwsh resolution, dangerous-command detection
   config.ts  config loading, env overrides, persistence
   redact.ts  API-key and bearer-token redaction
-  debug.ts   debug-channel logging
-  ui.ts      screen rendering, status row, scrolling, queue count, hidden reasoning
+  debug.ts   debug-channel and action logging
+  filematches.ts workspace file index and `@` matching
+  ui.ts      screen rendering, status row, scrolling, queue count, @ popup, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
   tools-smoke.ts   tool smoke test
@@ -275,6 +299,8 @@ tests/
   queue-smoke.ts     message-queue smoke test
   queue-recover-smoke.ts queued-message recovery smoke test
   debug-smoke.ts     debug-channel smoke test
+  actions-smoke.ts   action-log smoke test
+  file-popup-smoke.ts @ file-match popup smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test
