@@ -75,6 +75,37 @@ the pending queue count.
 `Ctrl-R` also recovers the last queued message. `PageUp` / `PageDown` scroll the
 transcript, and the status row shows the scroll offset when it is not at the bottom.
 
+## Sessions and session logs
+
+Each launch starts a new session. Session snapshots are saved to:
+
+```text
+~/.cucode/sessions/<id>.json
+```
+
+Each session also gets an action log:
+
+```text
+~/.cucode/sessions/<id>.log
+```
+
+A snapshot includes messages, transcript entries, prompt history, queue, token
+usage, model, and provider metadata. Session logs record prompts, attachments,
+tool activity, compaction, queue events, and saves.
+
+Use:
+
+```text
+/sessions                 list saved sessions
+/resume [id|name|last]    resume a session; default is the latest
+/new [name]               start a new session
+/save                     save the current session
+/session                   show the current session
+/session name <name>      rename the current session
+/session log [n]          show the latest n log lines
+/session path             show snapshot and log paths
+```
+
 ## Action log
 
 Actions are always recorded to:
@@ -177,6 +208,11 @@ Commands start with `/`:
 /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
                     show or set compaction settings directly
 /queue [recover|clear]  show, recover, or clear queued messages
+/sessions           list saved sessions
+/resume [id|name|last]  resume a saved session
+/new [name]         start a new session
+/save               save the current session
+/session [show|name <name>|log [n]|path]  inspect the current session
 /actions [show|path|clear]  show, locate, or clear the action log
 /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging
 /guard             show guard settings
@@ -281,6 +317,7 @@ src/
   redact.ts  API-key and bearer-token redaction
   debug.ts   debug-channel and action logging
   filematches.ts workspace file index and `@` matching
+  session.ts  session snapshots, resume lookup, and per-session logs
   ui.ts      screen rendering, status row, scrolling, queue count, @ popup, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
@@ -300,6 +337,7 @@ tests/
   queue-recover-smoke.ts queued-message recovery smoke test
   debug-smoke.ts     debug-channel smoke test
   actions-smoke.ts   action-log smoke test
+  session-smoke.ts   session save/resume smoke test
   file-popup-smoke.ts @ file-match popup smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test

@@ -26,6 +26,8 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 - Typing `@` opens a terminal file-match popup. `↑` / `↓` choose a match,
   `Enter` inserts and sends, `Tab` inserts without sending, `ESC` closes it, and
   Backspace/Delete update the query and match list.
+- Sessions are snapshotted to `~/.cucode/sessions/<id>.json` and logged to
+  `<id>.log`; `/sessions`, `/resume`, `/new`, `/save`, and `/session` manage them.
 - An always-on action log is written to `~/.cucode/actions.log`; `/actions`
   shows, locates, or clears it.
 - Debug-channel logging is available through `/debug` and writes to
@@ -65,6 +67,7 @@ src/
   redact.ts  API-key and bearer-token redaction
   debug.ts   debug-channel and action logging
   filematches.ts workspace file index and `@` matching
+  session.ts  session snapshots, resume lookup, and per-session logs
   ui.ts      screen rendering, status row, wrapping, @ popup, hidden reasoning
 tests/
   smoke.ts           live-provider smoke test
@@ -87,6 +90,7 @@ tests/
   queue-recover-smoke.ts queued-message recovery smoke test
   debug-smoke.ts     debug-channel smoke test
   actions-smoke.ts   action-log smoke test
+  session-smoke.ts   session save/resume smoke test
   file-popup-smoke.ts `@` file-match popup smoke test
   dsml.test.ts       DSML unit tests
   api-dsml.test.ts   streaming DSML cleanup test
@@ -139,6 +143,29 @@ transcript shows `Attached @...`.
 
 Unreadable files produce an `info` message and a “Could not read” block in the
 prompt; they do not crash the turn.
+
+## Sessions
+
+Each launch creates a new session with a UUID and a default timestamp name.
+Snapshots are written to `~/.cucode/sessions/<id>.json` and contain messages,
+entries, history, queue, token usage, model, and provider. Each session also has
+an action log at `~/.cucode/sessions/<id>.log`.
+
+Commands:
+
+```text
+/sessions                 list saved sessions
+/resume [id|name|last]    resume a session; default is the latest
+/new [name]               start a new session
+/save                     save the current session
+/session                   show the current session
+/session name <name>      rename the current session
+/session log [n]          show the latest log lines
+/session path             show snapshot and log paths
+```
+
+Resume refuses while a turn is streaming or compacting. It restores the saved
+messages and transcript, then saves the session again.
 
 ## Config and guards
 
@@ -203,6 +230,7 @@ bun run tests/queue-smoke.ts
 bun run tests/queue-recover-smoke.ts
 bun run tests/debug-smoke.ts
 bun run tests/actions-smoke.ts
+bun run tests/session-smoke.ts
 bun run tests/file-popup-smoke.ts
 ```
 

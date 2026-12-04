@@ -8,6 +8,18 @@ import { isDangerousCommand } from "./shell";
 import { redactSecrets } from "./redact";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import {
+  appendSessionLog,
+  createSession,
+  findSessions,
+  readAllSessions,
+  saveSession,
+  sessionFilePath,
+  sessionLogLines,
+  sessionLogPath,
+  type SessionMeta,
+  type SessionRecord,
+} from "./session";
+import {
   ACTION_LOG_FILE,
   DEBUG_CHANNELS,
   DEBUG_FILE,
@@ -54,6 +66,11 @@ const SLASH_COMMANDS = [
   "compact",
   "compactcfg",
   "queue",
+  "sessions",
+  "session",
+  "resume",
+  "new",
+  "save",
   "debug",
   "actions",
   "guard",
@@ -98,6 +115,7 @@ interface AppState {
   cursor: number;
   history: string[];
   historyIndex: number;
+  session: SessionMeta;
   menu: MenuState | null;
   confirm: ConfirmState | null;
   filePopup: FilePopupState | null;
@@ -120,6 +138,7 @@ const state: AppState = {
   cursor: 0,
   history: [],
   historyIndex: 0,
+  session: createSession(),
   menu: null,
   confirm: null,
   filePopup: null,
@@ -133,6 +152,129 @@ let compacting = false;
 let fileIndex: string[] | null = null;
 
 const FILE_POPUP_LIMIT = 10;
+
+function logAction(event: string, data?: unknown): void {
+  actionCall(event, data);
+  appendSessionLog(state.session.id, event, data);
+}
+
+function saveCurrentSession(): void {
+  const updatedAt = new Date().toISOString();
+  const record: SessionRecord = {
+    id: state.session.id,
+    name: state.session.name,
+    createdAt: state.session.createdAt,
+    updatedAt,
+    model: config.model,
+    providerUrl: config.providerUrl,
+    tokensUsed: state.tokensUsed,
+    messages: state.messages,
+    entries: state.entries,
+    history: state.history,
+    queue: state.queue,
+  };
+
+  state.session.updatedAt = updatedAt;
+  saveSession(record);
+}
+
+function restoreSession(record: SessionRecord): void {
+  state.session = {
+    id: record.id,
+    name: record.name,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+
+  state.messages = record.messages.length
+    ? record.messages
+    : [{ role: "system", content: config.systemPrompt }];
+  state.entries = record.entries;
+  state.history = record.history;
+  state.queue = record.queue;
+  state.tokensUsed = record.tokensUsed || estimateContextTokens(state.messages);
+  state.speed = null;
+  state.streaming = false;
+  state.scrollOffset = 0;
+  state.historyIndex = state.history.length;
+  state.filePopup = null;
+  state.confirm = null;
+  state.abort = null;
+  compacting = false;
+}
+
+function startNewSession(name?: string): void {
+  if (state.streaming || compacting) {
+    info("Wait for the current turn to finish before starting a new session.");
+    return;
+  }
+
+  state.session = createSession(name);
+  state.messages = [{ role: "system", content: config.systemPrompt }];
+  state.entries = [];
+  state.history = [];
+  state.historyIndex = 0;
+  state.queue = [];
+  state.tokensUsed = estimateContextTokens(state.messages);
+  state.speed = null;
+  state.scrollOffset = 0;
+  state.filePopup = null;
+  state.confirm = null;
+  state.abort = null;
+  compacting = false;
+
+  saveCurrentSession();
+  logAction("session_start", { id: state.session.id, name: state.session.name });
+  info(`New session ${state.session.name} (${state.session.id}).`);
+  drawNow();
+}
+
+function resumeSession(arg: string): void {
+  if (state.streaming || compacting) {
+    info("Wait for the current turn to finish before resuming a session.");
+    return;
+  }
+
+  const sessions = readAllSessions();
+  if (sessions.length === 0) {
+    info("No saved sessions found.");
+    return;
+  }
+
+  let chosen: SessionRecord | undefined;
+
+  if (!arg || arg.toLowerCase() === "last") {
+    chosen = sessions[0];
+  } else {
+    const matches = findSessions(arg, sessions);
+    if (matches.length === 0) {
+      info(`No session matching "${arg}". Use /sessions.`);
+      return;
+    }
+    if (matches.length > 1) {
+      info(
+        "Multiple sessions match:\n" +
+          matches
+            .slice(0, 10)
+            .map((session) => `  ${session.id}  ${session.name}`)
+            .join("\n"),
+      );
+      return;
+    }
+    chosen = matches[0];
+  }
+
+  if (!chosen) {
+    info("No session selected.");
+    return;
+  }
+
+  restoreSession(chosen);
+  saveCurrentSession();
+  logAction("session_resume", { id: chosen.id, name: chosen.name });
+  info(`Resumed session ${chosen.name} (${chosen.id}).`);
+  drawNow();
+}
 
 function ensureFileIndex(): string[] {
   if (fileIndex === null) {
@@ -214,7 +356,7 @@ function acceptFilePopup(submitAfter = false): void {
   }
 
   const selected = popup.matches[popup.index] ?? popup.matches[0];
-  actionCall("file_selected", { path: selected, query: popup.query });
+  logAction("file_selected", { path: selected, query: popup.query });
   const inserted = selected.includes(" ") ? `"${selected}"` : selected;
   const prefix = state.input.slice(0, popup.start + 1);
   const suffix = state.input.slice(state.cursor);
@@ -373,14 +515,14 @@ async function compactNow(): Promise<void> {
 
   const before = estimateContextTokens(state.messages);
   compacting = true;
-  actionCall("compact_manual_start", { before });
+  logAction("compact_manual_start", { before });
   debugCall(config, "compaction", "manual_start", { before });
   info("Compacting conversation...");
 
   try {
     state.messages = await compactMessages(state.messages, config);
     state.tokensUsed = estimateContextTokens(state.messages);
-    actionCall("compact_manual_end", {
+    logAction("compact_manual_end", {
       before,
       after: state.tokensUsed,
     });
@@ -393,7 +535,7 @@ async function compactNow(): Promise<void> {
         `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
     );
   } catch (error) {
-    actionCall("compact_manual_error", {
+    logAction("compact_manual_error", {
       message: (error as Error).message,
     });
     debugCall(config, "compaction", "manual_error", {
@@ -402,6 +544,7 @@ async function compactNow(): Promise<void> {
     info(`Compaction failed: ${(error as Error).message}`);
   } finally {
     compacting = false;
+    saveCurrentSession();
     drawNow();
   }
 }
@@ -1049,7 +1192,7 @@ function submit(): void {
     state.historyIndex = state.history.length;
     state.input = "";
     state.cursor = 0;
-    actionCall("queue_queued", {
+    logAction("queue_queued", {
       prompt: redactSecrets(prompt, config),
       pending: state.queue.length,
     });
@@ -1079,7 +1222,7 @@ function recoverQueuedMessage(): void {
   }
   state.input = message;
   state.cursor = state.input.length;
-  actionCall("queue_recovered", {
+  logAction("queue_recovered", {
     message: redactSecrets(message, config),
     pending: state.queue.length,
   });
@@ -1133,6 +1276,11 @@ function handleSlash(line: string): void {
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
+          "  /sessions           list saved sessions",
+          "  /resume [id|name|last]  resume a saved session (default last)",
+          "  /new [name]         start a new session",
+          "  /save               save the current session",
+          "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
           "  /actions [show|path|clear]  show, locate, or clear the action log",
           "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
           "  /guard             show guard settings",
@@ -1161,6 +1309,11 @@ function handleSlash(line: string): void {
       state.speed = null;
       state.scrollOffset = 0;
       state.queue = [];
+      saveCurrentSession();
+      logAction("session_clear", {
+        id: state.session.id,
+        name: state.session.name,
+      });
       info("Conversation cleared.");
       return;
 
@@ -1443,6 +1596,95 @@ function handleSlash(line: string): void {
       }
       return;
 
+    case "sessions": {
+      const sessions = readAllSessions();
+      if (sessions.length === 0) {
+        info("No saved sessions.");
+      } else {
+        info(
+          sessions
+            .slice(0, 20)
+            .map(
+              (session) =>
+                `  ${session.id}  ${session.name}  ${session.updatedAt}`,
+            )
+            .join("\n"),
+        );
+      }
+      return;
+    }
+
+    case "resume":
+      resumeSession(rest);
+      return;
+
+    case "new":
+      startNewSession(rest || undefined);
+      return;
+
+    case "save":
+      saveCurrentSession();
+      info(`Saved session ${state.session.name} (${state.session.id}).`);
+      return;
+
+    case "session": {
+      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
+      const arg = rest.slice(sub.length).trim();
+
+      if (!sub || sub === "show") {
+        info(
+          [
+            `session: ${state.session.name}`,
+            `id:      ${state.session.id}`,
+            `created: ${state.session.createdAt}`,
+            `updated: ${state.session.updatedAt}`,
+            `file:    ${sessionFilePath(state.session.id)}`,
+            `log:     ${sessionLogPath(state.session.id)}`,
+            `messages: ${state.messages.length}`,
+            `entries:  ${state.entries.length}`,
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "name") {
+        if (!arg) {
+          info("Usage: /session name <name>");
+        } else {
+          state.session.name = arg;
+          saveCurrentSession();
+          logAction("session_rename", {
+            id: state.session.id,
+            name: state.session.name,
+          });
+          info(`Session renamed to ${state.session.name}.`);
+        }
+        return;
+      }
+
+      if (sub === "log") {
+        const n = parsePositiveInt(arg) ?? 40;
+        const lines = sessionLogLines(state.session.id, n);
+        info(
+          lines.length
+            ? `Session log (${sessionLogPath(state.session.id)}):\n${lines.join("\n")}`
+            : "Session log is empty.",
+        );
+        return;
+      }
+
+      if (sub === "path") {
+        info(
+          `Session file: ${sessionFilePath(state.session.id)}\n` +
+            `Session log:  ${sessionLogPath(state.session.id)}`,
+        );
+        return;
+      }
+
+      info("Usage: /session [show | name <name> | log [n] | path]");
+      return;
+    }
+
     case "actions": {
       const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
 
@@ -1664,19 +1906,19 @@ function submitPrompt(text: string): void {
   const refs = parseFileReferences(text);
   const blocks: string[] = [];
 
-  actionCall("prompt", { text: redactSecrets(text, config) });
+  logAction("prompt", { text: redactSecrets(text, config) });
   state.entries.push({ kind: "user", text });
 
   for (const ref of refs) {
     try {
       const output = readFileForPrompt(ref.path, config, process.cwd());
       blocks.push(`Attached file ${ref.path}:\n${redactSecrets(output, config)}`);
-      actionCall("attach", { path: ref.path, ok: true });
+      logAction("attach", { path: ref.path, ok: true });
       info(`Attached ${ref.raw}`);
     } catch (error) {
       const message = (error as Error).message;
       blocks.push(`Attached file ${ref.path}:\nCould not read: ${message}`);
-      actionCall("attach", { path: ref.path, ok: false, error: message });
+      logAction("attach", { path: ref.path, ok: false, error: message });
       info(`Could not read ${ref.raw}: ${message}`);
     }
   }
@@ -1687,6 +1929,7 @@ function submitPrompt(text: string): void {
 
   state.messages.push({ role: "user", content });
   drawNow();
+  saveCurrentSession();
   void runTurn();
 }
 
@@ -1694,7 +1937,7 @@ function processQueue(): void {
   if (state.queue.length === 0) return;
   const next = state.queue.shift()!;
   state.scrollOffset = 0;
-  actionCall("queue_processed", {
+  logAction("queue_processed", {
     message: redactSecrets(next, config),
     pending: state.queue.length,
   });
@@ -1728,7 +1971,7 @@ async function runTurn(): Promise<void> {
   state.outputTokens = 0;
   state.speed = 0;
 
-  actionCall("turn_start", {
+  logAction("turn_start", {
     messages: state.messages.length,
     tokens: estimateContextTokens(state.messages),
   });
@@ -1753,7 +1996,7 @@ async function runTurn(): Promise<void> {
         const before = estimateContextTokens(state.messages);
         state.messages = await compactMessages(state.messages, config);
         state.tokensUsed = estimateContextTokens(state.messages);
-        actionCall("compact_triggered", {
+        logAction("compact_triggered", {
           before,
           after: state.tokensUsed,
           triggerTokens,
@@ -1862,7 +2105,7 @@ async function runTurn(): Promise<void> {
         toolCallCount += 1;
 
         state.entries.push({ kind: "tool", text: `${call.function.name}(${redactSecrets(args, config)})` });
-        actionCall("tool_call", {
+        logAction("tool_call", {
           name: call.function.name,
           arguments: redactSecrets(args, config),
         });
@@ -1883,7 +2126,7 @@ async function runTurn(): Promise<void> {
               if (!approved) {
                 output = "Shell command cancelled by user.";
                 output = redactSecrets(output, config);
-                actionCall("tool_cancelled", { name: call.function.name });
+                logAction("tool_cancelled", { name: call.function.name });
                 debugCall(config, "tool", "cancelled", { name: call.function.name });
                 state.entries.push({ kind: "tool", text: output });
                 state.messages.push({
@@ -1904,7 +2147,7 @@ async function runTurn(): Promise<void> {
         }
 
         output = redactSecrets(output, config);
-        actionCall("tool_result", {
+        logAction("tool_result", {
           name: call.function.name,
           outputLength: output.length,
           output: output.slice(0, 300),
@@ -1932,7 +2175,7 @@ async function runTurn(): Promise<void> {
     else if (steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    actionCall("turn_error", { message });
+    logAction("turn_error", { message });
     debugCall(config, "turn", "error", { message });
     if (message.toLowerCase().includes("abort")) {
       info("Generation interrupted.");
@@ -1944,6 +2187,13 @@ async function runTurn(): Promise<void> {
     state.abort = null;
     state.confirm = null;
     drawNow();
+    saveCurrentSession();
+    logAction("session_saved", {
+      id: state.session.id,
+      name: state.session.name,
+      tokens: state.tokensUsed,
+      messages: state.messages.length,
+    });
     processQueue();
   }
 }
@@ -1984,6 +2234,11 @@ function attachInput(): void {
 }
 
 function start(): void {
+  logAction("session_start", {
+    id: state.session.id,
+    name: state.session.name,
+  });
+
   if (useAltScreen) process.stdout.write("\x1b[?1049h\x1b[?25h");
   attachInput();
   drawNow();
