@@ -224,6 +224,84 @@ export function filePopupHeight(
   return renderFilePopup(popup, cols, rows).length;
 }
 
+const INPUT_BG = "\x1b[100m";
+const INPUT_BORDER = "\x1b[36m";
+const INPUT_MAX_CONTENT_ROWS = 5;
+
+export function renderInputBox(
+  input: string,
+  cursor: number,
+  cols: number,
+  rows: number,
+  prompt = "❯ ",
+): { lines: string[]; cursorRow: number; cursorCol: number } {
+  const width = Math.max(20, cols);
+  const innerWidth = width - 2;
+  const prefixWidth = prompt.length;
+  const textWidth = Math.max(1, innerWidth - prefixWidth);
+  const normalizedCursor = Math.min(Math.max(0, cursor), input.length);
+
+  const chunks: string[] = [];
+  for (let i = 0; i < input.length; i += textWidth) {
+    chunks.push(input.slice(i, i + textWidth));
+  }
+  if (chunks.length === 0) chunks.push("");
+
+  let cursorLine = Math.floor(normalizedCursor / textWidth);
+  let cursorOffset = normalizedCursor % textWidth;
+
+  // Put the caret on a new empty line when it sits exactly at a wrap boundary.
+  if (
+    normalizedCursor > 0 &&
+    normalizedCursor === input.length &&
+    normalizedCursor % textWidth === 0
+  ) {
+    cursorLine = normalizedCursor / textWidth;
+    cursorOffset = 0;
+    if (chunks.length <= cursorLine) chunks.push("");
+  }
+
+  if (cursorLine >= chunks.length) {
+    cursorLine = chunks.length - 1;
+    cursorOffset = Math.min(chunks[cursorLine].length, textWidth);
+  }
+
+  const maxContentRows = Math.max(
+    1,
+    Math.min(INPUT_MAX_CONTENT_ROWS, rows - 5),
+  );
+  const totalLines = chunks.length;
+  const visibleRows = Math.min(maxContentRows, totalLines);
+  const startLine = Math.max(
+    0,
+    Math.min(cursorLine - visibleRows + 1, totalLines - visibleRows),
+  );
+  const relativeCursorRow = cursorLine - startLine;
+  const relativeCursorCol = 2 + prefixWidth + cursorOffset;
+
+  const lines: string[] = [
+    `${INPUT_BORDER}┌${"─".repeat(width - 2)}┐${RESET}`,
+  ];
+
+  for (let lineIndex = startLine; lineIndex < startLine + visibleRows; lineIndex += 1) {
+    const chunk = chunks[lineIndex] ?? "";
+    const prefix = lineIndex === 0 ? prompt : " ".repeat(prefixWidth);
+    const text = prefix + chunk;
+    const padding = Math.max(0, innerWidth - text.length);
+    lines.push(
+      `${INPUT_BORDER}│${INPUT_BG}${text}${" ".repeat(padding)}${RESET}${INPUT_BORDER}│${RESET}`,
+    );
+  }
+
+  lines.push(`${INPUT_BORDER}└${"─".repeat(width - 2)}┘${RESET}`);
+
+  return {
+    lines,
+    cursorRow: 1 + relativeCursorRow,
+    cursorCol: relativeCursorCol,
+  };
+}
+
 export function renderScreen(state: ScreenState): {
   lines: string[];
   cursorRow: number;
@@ -249,46 +327,36 @@ export function renderScreen(state: ScreenState): {
   const popupLines = state.filePopup
     ? renderFilePopup(state.filePopup, cols, rows)
     : [];
+  const inputBox = state.confirm
+    ? renderInputBox(
+        `? ${state.confirm} [y/N] `,
+        `? ${state.confirm} [y/N] `.length,
+        cols,
+        rows,
+        "",
+      )
+    : renderInputBox(state.input, state.cursor, cols, rows);
+
   const transcript = renderTranscript(state.entries, cols, state.config);
-  const area = Math.max(0, rows - 3 - popupLines.length);
+  const area = Math.max(0, rows - 2 - popupLines.length - inputBox.lines.length);
   const maxOffset = Math.max(0, transcript.length - area);
   const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
   const start = Math.max(0, transcript.length - area - offset);
   for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
+
+  const beforeInput = rows - 1 - inputBox.lines.length;
   for (const line of popupLines) {
-    if (lines.length < rows - 2) lines.push(line);
+    if (lines.length < beforeInput) lines.push(line);
   }
-  while (lines.length < rows - 2) lines.push("");
+  while (lines.length < beforeInput) lines.push("");
 
-  let inputLine: string;
-  let cursorCol: number;
-
-  if (state.confirm) {
-    const raw = `? ${state.confirm} [y/N] `;
-    inputLine = truncatePlain(raw, cols);
-    cursorCol = Math.min(cols, inputLine.length + 1);
-  } else {
-    const prompt = "❯ ";
-    const available = Math.max(1, cols - prompt.length);
-    const cursor = Math.min(Math.max(0, state.cursor), state.input.length);
-
-    let start = 0;
-    if (state.input.length > available) {
-      const half = Math.floor(available / 2);
-      start = Math.max(0, Math.min(state.input.length - available, cursor - half));
-    }
-
-    const shown = state.input.slice(start, start + available);
-    inputLine = truncatePlain(prompt + shown, cols);
-    cursorCol = Math.min(cols, prompt.length + (cursor - start) + 1);
-  }
-
-  lines.push(inputLine);
+  const inputStart = lines.length;
+  for (const line of inputBox.lines) lines.push(line);
   lines.push(renderStatus(state, cols));
 
   return {
     lines,
-    cursorRow: rows - 1,
-    cursorCol,
+    cursorRow: inputStart + inputBox.cursorRow + 1,
+    cursorCol: inputBox.cursorCol,
   };
 }

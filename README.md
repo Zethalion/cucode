@@ -51,6 +51,9 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter`   | save the config menu |
 
+The input area is a bordered multi-line box with a dark gray background. Long
+prompts wrap across the box, and the cursor remains visible.
+
 Outside the config menu, `↑` / `↓` navigate the history of submitted
 prompts: `↑` recalls the previous line and `↓` recalls the next. `↓` from the
 newest history position returns to a blank new prompt. Recalled history lines can
@@ -318,7 +321,7 @@ src/
   debug.ts   debug-channel and action logging
   filematches.ts workspace file index and `@` matching
   session.ts  session snapshots, resume lookup, and per-session logs
-  ui.ts      screen rendering, status row, scrolling, queue count, @ popup, hidden reasoning
+  ui.ts      screen rendering, status row, scrolling, queue count, input box, @ popup, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
   tools-smoke.ts   tool smoke test
@@ -339,6 +342,7 @@ tests/
   actions-smoke.ts   action-log smoke test
   session-smoke.ts   session save/resume smoke test
   file-popup-smoke.ts @ file-match popup smoke test
+  input-box-smoke.ts multi-line input box smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test

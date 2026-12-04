@@ -33,6 +33,7 @@ import {
 } from "./debug";
 import {
   filePopupHeight,
+  renderInputBox,
   renderScreen,
   renderTranscript,
   type Entry,
@@ -569,7 +570,17 @@ function rows(): number {
 function maxScrollOffset(): number {
   const transcript = renderTranscript(state.entries, cols(), config);
   const popupHeight = filePopupHeight(state.filePopup, cols(), rows());
-  return Math.max(0, transcript.length - (rows() - 3 - popupHeight));
+  const inputBox = state.confirm
+    ? renderInputBox(
+        `? ${state.confirm.prompt} [y/N] `,
+        `? ${state.confirm.prompt} [y/N] `.length,
+        cols(),
+        rows(),
+        "",
+      )
+    : renderInputBox(state.input, state.cursor, cols(), rows());
+  const area = Math.max(0, rows() - 2 - popupHeight - inputBox.lines.length);
+  return Math.max(0, transcript.length - area);
 }
 
 function drawNow(): void {
