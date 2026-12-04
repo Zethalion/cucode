@@ -52,8 +52,7 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `↑` / `↓` | inside the config menu: move between fields |
 | `Enter`   | save the config menu |
 
-Typing only redraws the input line, so the terminal does not flicker on every
-character. Outside the config menu, `↑` / `↓` navigate the history of submitted
+Outside the config menu, `↑` / `↓` navigate the history of submitted
 prompts: `↑` recalls the previous line and `↓` recalls the next. `↓` from the
 newest history position returns to a blank new prompt. Recalled history lines can
 be edited and submitted as new input.
