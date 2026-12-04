@@ -36,6 +36,7 @@ import {
   renderInputBox,
   renderScreen,
   renderTranscript,
+  type ClickRegion,
   type Entry,
   type FilePopupState,
   type MenuField,
@@ -97,7 +98,8 @@ type Key =
   | { kind: "ctrl-right" }
   | { kind: "pageup" }
   | { kind: "pagedown" }
-  | { kind: "ctrl-r" };
+  | { kind: "ctrl-r" }
+  | { kind: "mouse"; button: number; x: number; y: number; press: boolean };
 
 interface ConfirmState {
   prompt: string;
@@ -558,6 +560,7 @@ let lastLines: string[] = [];
 let lastRows = 0;
 let lastCols = 0;
 let lastTranscriptLength = 0;
+let clickRegions: ClickRegion[] = [];
 
 function cols(): number {
   return Math.max(20, Number(process.stdout.columns) || Number(process.env.COLUMNS) || 100);
@@ -616,6 +619,7 @@ function drawNow(): void {
     filePopup: state.filePopup,
   });
 
+  clickRegions = screen.clickRegions;
   const lines = screen.lines;
 
   if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
@@ -861,6 +865,16 @@ function decodeKeys(text: string): Key[] {
           else if (final === "~" && params === "3") keys.push({ kind: "delete" });
           else if (final === "~" && params === "5") keys.push({ kind: "pageup" });
           else if (final === "~" && params === "6") keys.push({ kind: "pagedown" });
+          else if (final === "M" || final === "m") {
+            const parts = params.replace(/^</, "").split(";").map((value) => Number(value));
+            keys.push({
+              kind: "mouse",
+              button: Number.isFinite(parts[0]) ? parts[0] : -1,
+              x: Number.isFinite(parts[1]) ? parts[1] : 0,
+              y: Number.isFinite(parts[2]) ? parts[2] : 0,
+              press: final === "M",
+            });
+          }
           i = j + 1;
           continue;
         }
@@ -922,6 +936,7 @@ function cleanup(): void {
     }
   }
 
+  process.stdout.write("\x1b[?1006l\x1b[?1000l");
   process.stdout.write("\x1b[?25h");
   if (useAltScreen) process.stdout.write("\x1b[?1049l");
 }
@@ -997,7 +1012,32 @@ function navigateHistory(direction: -1 | 1): void {
   drawInputOnly();
 }
 
+function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number; press: boolean }): void {
+  // Left mouse button press toggles file-read boxes.
+  if (!key.press || key.button !== 0) return;
+
+  const region = clickRegions.find(
+    (candidate) => key.y >= candidate.start && key.y <= candidate.end,
+  );
+  if (!region) return;
+
+  const entry = state.entries[region.entryIndex];
+  if (!entry?.fileRead) return;
+
+  entry.collapsed = !(entry.collapsed ?? true);
+  logAction("file_read_toggle", {
+    entryIndex: region.entryIndex,
+    collapsed: entry.collapsed,
+  });
+  drawNow();
+}
+
 function handleKey(key: Key): void {
+  if (key.kind === "mouse") {
+    handleMouse(key);
+    return;
+  }
+
   if (state.confirm) {
     const pending = state.confirm;
 
@@ -1924,6 +1964,12 @@ function submitPrompt(text: string): void {
     try {
       const output = readFileForPrompt(ref.path, config, process.cwd());
       blocks.push(`Attached file ${ref.path}:\n${redactSecrets(output, config)}`);
+      state.entries.push({
+        kind: "tool",
+        text: redactSecrets(output, config),
+        fileRead: true,
+        collapsed: true,
+      });
       logAction("attach", { path: ref.path, ok: true });
       info(`Attached ${ref.raw}`);
     } catch (error) {
@@ -2168,7 +2214,13 @@ async function runTurn(): Promise<void> {
           outputLength: output.length,
           output: output.slice(0, 300),
         });
-        state.entries.push({ kind: "tool", text: output });
+        const fileRead = call.function.name === "read_file";
+        state.entries.push({
+          kind: "tool",
+          text: output,
+          fileRead,
+          collapsed: fileRead ? true : undefined,
+        });
         state.messages.push({
           role: "tool",
           tool_call_id: call.id,
@@ -2251,6 +2303,7 @@ function start(): void {
   });
 
   if (useAltScreen) process.stdout.write("\x1b[?1049h\x1b[?25h");
+  process.stdout.write("\x1b[?1000h\x1b[?1006h");
   attachInput();
   drawNow();
 

@@ -7,6 +7,14 @@ export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | 
 export interface Entry {
   kind: EntryKind;
   text: string;
+  fileRead?: boolean;
+  collapsed?: boolean;
+}
+
+export interface ClickRegion {
+  start: number;
+  end: number;
+  entryIndex: number;
 }
 
 export type MenuFieldKey =
@@ -98,7 +106,63 @@ function wrapText(text: string, width: number): string[] {
   return result;
 }
 
+const FILE_BOX_BORDER = "\x1b[90m";
+const FILE_BOX_COLOR = "\x1b[33m";
+const FILE_BOX_MAX_LINES = 8;
+
+function fileBoxTopBorder(label: string, width: number): string {
+  const text = ` ${truncatePlain(label, width - 6)} `;
+  const fill = Math.max(0, width - 3 - text.length);
+  return `${FILE_BOX_BORDER}┌─${text}${"─".repeat(fill)}┐${RESET}`;
+}
+
+function fileBoxBottomBorder(label: string, width: number): string {
+  const text = ` ${truncatePlain(label, width - 6)} `;
+  const fill = Math.max(0, width - 3 - text.length);
+  return `${FILE_BOX_BORDER}└─${text}${"─".repeat(fill)}┘${RESET}`;
+}
+
+function fileBoxContentLine(text: string, width: number): string {
+  const innerWidth = width - 2;
+  const clipped = truncatePlain(text, innerWidth);
+  const padding = Math.max(0, innerWidth - clipped.length);
+  return `${FILE_BOX_BORDER}│${FILE_BOX_COLOR}${clipped}${" ".repeat(padding)}${RESET}${FILE_BOX_BORDER}│${RESET}`;
+}
+
+function renderFileReadEntry(entry: Entry, width: number, config: Config): string[] {
+  const cleaned = redactSecrets(stripDSML(entry.text).text, config);
+  const rawLines = cleaned.split(/\r?\n/);
+  const collapsed = entry.collapsed ?? true;
+  const boxWidth = Math.max(20, width);
+  const lines: string[] = [];
+
+  if (collapsed) {
+    const shown = rawLines.slice(0, FILE_BOX_MAX_LINES);
+    const hidden = Math.max(0, rawLines.length - shown.length);
+    lines.push(fileBoxTopBorder(`read_file · ${rawLines.length} lines`, boxWidth));
+    for (const line of shown) {
+      lines.push(fileBoxContentLine(line, boxWidth));
+    }
+    const hint = hidden > 0 ? `LMB expand · ${hidden} more` : "LMB expand";
+    lines.push(fileBoxBottomBorder(hint, boxWidth));
+    return lines;
+  }
+
+  lines.push(fileBoxTopBorder(`read_file · ${rawLines.length} lines · expanded`, boxWidth));
+  const innerWidth = boxWidth - 2;
+  for (const raw of rawLines) {
+    const wrapped = wrapText(raw, innerWidth);
+    for (const chunk of wrapped) {
+      lines.push(fileBoxContentLine(chunk, boxWidth));
+    }
+  }
+  lines.push(fileBoxBottomBorder("LMB collapse", boxWidth));
+  return lines;
+}
+
 function renderEntry(entry: Entry, width: number, config: Config): string[] {
+  if (entry.fileRead) return renderFileReadEntry(entry, width, config);
+
   const cleaned = redactSecrets(stripDSML(entry.text).text, config);
   if (!cleaned.trim()) return [];
   const label = ENTRY_LABEL[entry.kind] ?? "";
@@ -111,17 +175,39 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
   });
 }
 
-export function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
+export function renderTranscriptDetailed(
+  entries: Entry[],
+  width: number,
+  config: Config,
+): { lines: string[]; regions: ClickRegion[] } {
   const lines: string[] = [];
-  for (const entry of entries) {
+  const regions: ClickRegion[] = [];
+
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+    const entry = entries[entryIndex];
     if (entry.kind === "reasoning" && !config.showReasoning) continue;
+
     const rendered = renderEntry(entry, width, config);
-    if (rendered.length) {
-      lines.push(...rendered);
-      lines.push("");
+    if (!rendered.length) continue;
+
+    const start = lines.length;
+    lines.push(...rendered);
+    lines.push("");
+
+    if (entry.fileRead) {
+      regions.push({
+        start,
+        end: start + rendered.length - 1,
+        entryIndex,
+      });
     }
   }
-  return lines;
+
+  return { lines, regions };
+}
+
+export function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
+  return renderTranscriptDetailed(entries, width, config).lines;
 }
 
 function renderHeader(config: Config, cols: number): string {
@@ -306,6 +392,7 @@ export function renderScreen(state: ScreenState): {
   lines: string[];
   cursorRow: number;
   cursorCol: number;
+  clickRegions: ClickRegion[];
 } {
   const cols = Math.max(20, state.cols);
   const rows = Math.max(8, state.rows);
@@ -321,7 +408,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(renderStatus(state, cols));
 
     const cursorRow = Math.min(rows - 1, 2 + state.menu.index);
-    return { lines, cursorRow, cursorCol: menu.cursorCol };
+    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions: [] };
   }
 
   const popupLines = state.filePopup
@@ -337,12 +424,26 @@ export function renderScreen(state: ScreenState): {
       )
     : renderInputBox(state.input, state.cursor, cols, rows);
 
-  const transcript = renderTranscript(state.entries, cols, state.config);
+  const transcriptDetails = renderTranscriptDetailed(state.entries, cols, state.config);
+  const transcript = transcriptDetails.lines;
   const area = Math.max(0, rows - 2 - popupLines.length - inputBox.lines.length);
   const maxOffset = Math.max(0, transcript.length - area);
   const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
   const start = Math.max(0, transcript.length - area - offset);
   for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
+
+  const clickRegions: ClickRegion[] = [];
+  for (const region of transcriptDetails.regions) {
+    const regionStart = Math.max(region.start, start);
+    const regionEnd = Math.min(region.end, transcript.length - 1);
+    if (regionStart <= regionEnd) {
+      clickRegions.push({
+        start: 2 + (regionStart - start),
+        end: 2 + (regionEnd - start),
+        entryIndex: region.entryIndex,
+      });
+    }
+  }
 
   const beforeInput = rows - 1 - inputBox.lines.length;
   for (const line of popupLines) {
@@ -358,5 +459,6 @@ export function renderScreen(state: ScreenState): {
     lines,
     cursorRow: inputStart + inputBox.cursorRow + 1,
     cursorCol: inputBox.cursorCol,
+    clickRegions,
   };
 }

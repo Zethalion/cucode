@@ -50,6 +50,7 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `↑` / `↓` | in the `@` popup: choose a file; otherwise recall prompt history |
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter`   | save the config menu |
+| Left mouse click | expand or collapse a collapsed file-read box |
 
 The input area is a bordered multi-line box with a dark gray background. Long
 prompts wrap across the box, and the cursor remains visible.
@@ -182,6 +183,12 @@ inserts the selected path and sends the prompt; `Tab` inserts it without sending
 The file is read like the `read_file` tool, numbered and bounded by the tool
 output limit. Paths outside the workspace are rejected unless `/outside allow`
 is set.
+
+## Collapsed file reads
+
+`read_file` results and `@` attachment contents are shown as a collapsed box of
+up to 8 file lines. Click the box with the **left mouse button** to expand it;
+click again to collapse it. The collapsed footer shows how many lines are hidden.
 
 ## Slash commands
 
@@ -321,7 +328,7 @@ src/
   debug.ts   debug-channel and action logging
   filematches.ts workspace file index and `@` matching
   session.ts  session snapshots, resume lookup, and per-session logs
-  ui.ts      screen rendering, status row, scrolling, queue count, input box, @ popup, hidden reasoning
+  ui.ts      screen rendering, status row, scrolling, queue count, input box, @ popup, file-read boxes, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
   tools-smoke.ts   tool smoke test
@@ -342,6 +349,7 @@ tests/
   actions-smoke.ts   action-log smoke test
   session-smoke.ts   session save/resume smoke test
   file-popup-smoke.ts @ file-match popup smoke test
+  file-read-collapse-smoke.ts collapsed file-read box and LMB toggle smoke test
   input-box-smoke.ts multi-line input box smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
