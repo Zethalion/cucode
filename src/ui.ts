@@ -33,6 +33,13 @@ export interface MenuState {
   notice: string;
 }
 
+export interface FilePopupState {
+  query: string;
+  start: number;
+  matches: string[];
+  index: number;
+}
+
 export interface ScreenState {
   cols: number;
   rows: number;
@@ -47,6 +54,7 @@ export interface ScreenState {
   scrollOffset: number;
   queueCount: number;
   confirm: string | null;
+  filePopup: FilePopupState | null;
 }
 
 const RESET = "\x1b[0m";
@@ -162,6 +170,60 @@ function renderMenu(menu: MenuState, cols: number): { lines: string[]; cursorCol
   return { lines, cursorCol: Math.min(cols, 20 + selectedValueLength) };
 }
 
+export function renderFilePopup(
+  popup: FilePopupState,
+  cols: number,
+  rows: number,
+): string[] {
+  const width = Math.max(20, cols);
+  const maxItems = Math.max(1, Math.min(popup.matches.length, rows - 8));
+  const start = Math.max(
+    0,
+    Math.min(popup.index - Math.floor(maxItems / 2), popup.matches.length - maxItems),
+  );
+  const shown = popup.matches.slice(start, start + maxItems);
+  const windowIndex = popup.index - start;
+
+  const label = popup.query ? `@ files: ${popup.query}` : "@ files";
+  const topText = ` ${truncatePlain(label, width - 6)} `;
+  const topFill = Math.max(0, width - 3 - topText.length);
+  const lines: string[] = [
+    `\x1b[36m┌─${topText}${"─".repeat(topFill)}┐${RESET}`,
+  ];
+
+  if (shown.length === 0) {
+    const text = "  (no matching files)";
+    const pad = Math.max(0, width - 2 - text.length);
+    lines.push(`\x1b[90m│${text}${" ".repeat(pad)}│${RESET}`);
+  } else {
+    for (let i = 0; i < shown.length; i += 1) {
+      const selected = i === windowIndex;
+      const marker = selected ? "▸ " : "  ";
+      const text = marker + shown[i];
+      const pad = Math.max(0, width - 2 - text.length);
+      lines.push(
+        `${selected ? "\x1b[35;1m" : "\x1b[33m"}│${text}${" ".repeat(pad)}│${RESET}`,
+      );
+    }
+  }
+
+  lines.push(`\x1b[36m└${"─".repeat(width - 2)}┘${RESET}`);
+  lines.push(
+    `\x1b[90m${truncatePlain("↑↓ choose · Enter insert · Esc close", width)}${RESET}`,
+  );
+
+  return lines;
+}
+
+export function filePopupHeight(
+  popup: FilePopupState | null,
+  cols: number,
+  rows: number,
+): number {
+  if (!popup) return 0;
+  return renderFilePopup(popup, cols, rows).length;
+}
+
 export function renderScreen(state: ScreenState): {
   lines: string[];
   cursorRow: number;
@@ -184,12 +246,18 @@ export function renderScreen(state: ScreenState): {
     return { lines, cursorRow, cursorCol: menu.cursorCol };
   }
 
+  const popupLines = state.filePopup
+    ? renderFilePopup(state.filePopup, cols, rows)
+    : [];
   const transcript = renderTranscript(state.entries, cols, state.config);
-  const area = rows - 3;
+  const area = Math.max(0, rows - 3 - popupLines.length);
   const maxOffset = Math.max(0, transcript.length - area);
   const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
   const start = Math.max(0, transcript.length - area - offset);
   for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
+  for (const line of popupLines) {
+    if (lines.length < rows - 2) lines.push(line);
+  }
   while (lines.length < rows - 2) lines.push("");
 
   let inputLine: string;

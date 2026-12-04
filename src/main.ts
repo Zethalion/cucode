@@ -6,18 +6,25 @@ import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
 import { isDangerousCommand } from "./shell";
 import { redactSecrets } from "./redact";
+import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import {
+  ACTION_LOG_FILE,
   DEBUG_CHANNELS,
   DEBUG_FILE,
+  actionCall,
+  actionLines,
+  clearActionLog,
   clearDebugLog,
   debugCall,
   debugLines,
   type DebugChannel,
 } from "./debug";
 import {
+  filePopupHeight,
   renderScreen,
   renderTranscript,
   type Entry,
+  type FilePopupState,
   type MenuField,
   type MenuState,
 } from "./ui";
@@ -48,6 +55,7 @@ const SLASH_COMMANDS = [
   "compactcfg",
   "queue",
   "debug",
+  "actions",
   "guard",
   "system",
   "status",
@@ -92,6 +100,7 @@ interface AppState {
   historyIndex: number;
   menu: MenuState | null;
   confirm: ConfirmState | null;
+  filePopup: FilePopupState | null;
   abort: AbortController | null;
   firstTokenAt: number | null;
   outputTokens: number;
@@ -113,6 +122,7 @@ const state: AppState = {
   historyIndex: 0,
   menu: null,
   confirm: null,
+  filePopup: null,
   abort: null,
   firstTokenAt: null,
   outputTokens: 0,
@@ -120,6 +130,105 @@ const state: AppState = {
 
 state.tokensUsed = estimateContextTokens(state.messages);
 let compacting = false;
+let fileIndex: string[] | null = null;
+
+const FILE_POPUP_LIMIT = 10;
+
+function ensureFileIndex(): string[] {
+  if (fileIndex === null) {
+    fileIndex = collectWorkspaceFiles(process.cwd());
+  }
+  return fileIndex;
+}
+
+/**
+ * Find the `@` token immediately before the cursor. The query is the text
+ * after `@` up to the cursor, so editing or deleting changes the match list.
+ */
+function fileQueryAtCursor(): { start: number; query: string } | null {
+  let start = -1;
+
+  for (let i = state.cursor - 1; i >= 0; i -= 1) {
+    if (state.input[i] === "@" && (i === 0 || /\s/.test(state.input[i - 1]))) {
+      start = i;
+      break;
+    }
+  }
+
+  if (start < 0) return null;
+  return { start, query: state.input.slice(start + 1, state.cursor) };
+}
+
+function refreshFilePopup(openIfNew = false): void {
+  const location = fileQueryAtCursor();
+
+  if (!location) {
+    state.filePopup = null;
+    return;
+  }
+
+  if (!state.filePopup && !openIfNew) return;
+
+  const matches = matchWorkspaceFiles(
+    location.query,
+    ensureFileIndex(),
+    FILE_POPUP_LIMIT,
+  );
+
+  if (state.filePopup) {
+    state.filePopup.start = location.start;
+    state.filePopup.query = location.query;
+    state.filePopup.matches = matches;
+    state.filePopup.index =
+      matches.length === 0 ? 0 : Math.min(state.filePopup.index, matches.length - 1);
+  } else {
+    state.filePopup = {
+      start: location.start,
+      query: location.query,
+      matches,
+      index: 0,
+    };
+  }
+}
+
+function moveFilePopup(direction: -1 | 1): void {
+  const popup = state.filePopup;
+  if (!popup || popup.matches.length === 0) return;
+
+  popup.index = (popup.index + direction + popup.matches.length) % popup.matches.length;
+  drawNow();
+}
+
+function acceptFilePopup(submitAfter = false): void {
+  const popup = state.filePopup;
+  if (!popup) return;
+
+  if (popup.matches.length === 0) {
+    state.filePopup = null;
+    if (submitAfter) {
+      submit();
+    } else {
+      info("No matching file selected.");
+    }
+    return;
+  }
+
+  const selected = popup.matches[popup.index] ?? popup.matches[0];
+  actionCall("file_selected", { path: selected, query: popup.query });
+  const inserted = selected.includes(" ") ? `"${selected}"` : selected;
+  const prefix = state.input.slice(0, popup.start + 1);
+  const suffix = state.input.slice(state.cursor);
+
+  state.input = prefix + inserted + suffix;
+  state.cursor = prefix.length + inserted.length;
+  state.filePopup = null;
+
+  if (submitAfter) {
+    submit();
+  } else {
+    drawInputOnly();
+  }
+}
 
 function formatConversationForSummary(messages: ChatMessage[]): string {
   return messages
@@ -264,12 +373,17 @@ async function compactNow(): Promise<void> {
 
   const before = estimateContextTokens(state.messages);
   compacting = true;
+  actionCall("compact_manual_start", { before });
   debugCall(config, "compaction", "manual_start", { before });
   info("Compacting conversation...");
 
   try {
     state.messages = await compactMessages(state.messages, config);
     state.tokensUsed = estimateContextTokens(state.messages);
+    actionCall("compact_manual_end", {
+      before,
+      after: state.tokensUsed,
+    });
     debugCall(config, "compaction", "manual_end", {
       before,
       after: state.tokensUsed,
@@ -279,6 +393,9 @@ async function compactNow(): Promise<void> {
         `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
     );
   } catch (error) {
+    actionCall("compact_manual_error", {
+      message: (error as Error).message,
+    });
     debugCall(config, "compaction", "manual_error", {
       message: (error as Error).message,
     });
@@ -308,7 +425,8 @@ function rows(): number {
 
 function maxScrollOffset(): number {
   const transcript = renderTranscript(state.entries, cols(), config);
-  return Math.max(0, transcript.length - (rows() - 3));
+  const popupHeight = filePopupHeight(state.filePopup, cols(), rows());
+  return Math.max(0, transcript.length - (rows() - 3 - popupHeight));
 }
 
 function drawNow(): void {
@@ -341,6 +459,7 @@ function drawNow(): void {
     scrollOffset: state.scrollOffset,
     queueCount: state.queue.length,
     confirm: state.confirm?.prompt ?? null,
+    filePopup: state.filePopup,
   });
 
   const lines = screen.lines;
@@ -772,6 +891,29 @@ function handleKey(key: Key): void {
     return;
   }
 
+  if (state.filePopup) {
+    if (key.kind === "esc") {
+      state.filePopup = null;
+      drawNow();
+      return;
+    }
+
+    if (key.kind === "enter") {
+      acceptFilePopup(true);
+      return;
+    }
+
+    if (key.kind === "tab") {
+      acceptFilePopup(false);
+      return;
+    }
+
+    if (key.kind === "up" || key.kind === "down") {
+      moveFilePopup(key.kind === "up" ? -1 : 1);
+      return;
+    }
+  }
+
   if (key.kind === "esc") {
     openMenu();
     return;
@@ -806,6 +948,7 @@ function handleKey(key: Key): void {
       state.input = state.input.slice(0, state.cursor - 1) + state.input.slice(state.cursor);
       state.cursor -= 1;
     }
+    refreshFilePopup(false);
     drawInputOnly();
     return;
   }
@@ -814,6 +957,7 @@ function handleKey(key: Key): void {
     if (state.cursor < state.input.length) {
       state.input = state.input.slice(0, state.cursor) + state.input.slice(state.cursor + 1);
     }
+    refreshFilePopup(false);
     drawInputOnly();
     return;
   }
@@ -821,30 +965,35 @@ function handleKey(key: Key): void {
   if (key.kind === "char") {
     state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(state.cursor);
     state.cursor += key.ch.length;
+    refreshFilePopup(key.ch === "@");
     drawInputOnly();
     return;
   }
 
   if (key.kind === "left") {
     state.cursor = Math.max(0, state.cursor - 1);
+    refreshFilePopup(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "right") {
     state.cursor = Math.min(state.input.length, state.cursor + 1);
+    refreshFilePopup(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "ctrl-left") {
     state.cursor = previousWordStart(state.input, state.cursor);
+    refreshFilePopup(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "ctrl-right") {
     state.cursor = nextWordEnd(state.input, state.cursor);
+    refreshFilePopup(false);
     drawInputOnly();
     return;
   }
@@ -900,6 +1049,10 @@ function submit(): void {
     state.historyIndex = state.history.length;
     state.input = "";
     state.cursor = 0;
+    actionCall("queue_queued", {
+      prompt: redactSecrets(prompt, config),
+      pending: state.queue.length,
+    });
     debugCall(config, "queue", "queued", {
       prompt: redactSecrets(prompt, config),
       pending: state.queue.length,
@@ -926,6 +1079,10 @@ function recoverQueuedMessage(): void {
   }
   state.input = message;
   state.cursor = state.input.length;
+  actionCall("queue_recovered", {
+    message: redactSecrets(message, config),
+    pending: state.queue.length,
+  });
   debugCall(config, "queue", "recovered", {
     message: redactSecrets(message, config),
     pending: state.queue.length,
@@ -976,6 +1133,7 @@ function handleSlash(line: string): void {
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
+          "  /actions [show|path|clear]  show, locate, or clear the action log",
           "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
           "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
@@ -983,6 +1141,7 @@ function handleSlash(line: string): void {
           "  /tools             list tools",
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
+          "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
           "Keys: ESC config · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
@@ -1284,6 +1443,35 @@ function handleSlash(line: string): void {
       }
       return;
 
+    case "actions": {
+      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
+
+      if (!sub || sub === "show") {
+        const lines = actionLines(40);
+        info(
+          [
+            `action log: ${ACTION_LOG_FILE}`,
+            lines.length ? lines.join("\n") : "(empty)",
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "path") {
+        info(`Action log: ${ACTION_LOG_FILE}`);
+        return;
+      }
+
+      if (sub === "clear") {
+        clearActionLog();
+        info("Action log cleared.");
+        return;
+      }
+
+      info("Usage: /actions [show | path | clear]");
+      return;
+    }
+
     case "debug": {
       const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
       const arg = rest.slice(sub.length).trim();
@@ -1476,16 +1664,19 @@ function submitPrompt(text: string): void {
   const refs = parseFileReferences(text);
   const blocks: string[] = [];
 
+  actionCall("prompt", { text: redactSecrets(text, config) });
   state.entries.push({ kind: "user", text });
 
   for (const ref of refs) {
     try {
       const output = readFileForPrompt(ref.path, config, process.cwd());
       blocks.push(`Attached file ${ref.path}:\n${redactSecrets(output, config)}`);
+      actionCall("attach", { path: ref.path, ok: true });
       info(`Attached ${ref.raw}`);
     } catch (error) {
       const message = (error as Error).message;
       blocks.push(`Attached file ${ref.path}:\nCould not read: ${message}`);
+      actionCall("attach", { path: ref.path, ok: false, error: message });
       info(`Could not read ${ref.raw}: ${message}`);
     }
   }
@@ -1503,6 +1694,10 @@ function processQueue(): void {
   if (state.queue.length === 0) return;
   const next = state.queue.shift()!;
   state.scrollOffset = 0;
+  actionCall("queue_processed", {
+    message: redactSecrets(next, config),
+    pending: state.queue.length,
+  });
   debugCall(config, "queue", "process", {
     message: redactSecrets(next, config),
     pending: state.queue.length,
@@ -1533,6 +1728,10 @@ async function runTurn(): Promise<void> {
   state.outputTokens = 0;
   state.speed = 0;
 
+  actionCall("turn_start", {
+    messages: state.messages.length,
+    tokens: estimateContextTokens(state.messages),
+  });
   debugCall(config, "turn", "start", {
     messages: state.messages.length,
     tokens: estimateContextTokens(state.messages),
@@ -1554,6 +1753,11 @@ async function runTurn(): Promise<void> {
         const before = estimateContextTokens(state.messages);
         state.messages = await compactMessages(state.messages, config);
         state.tokensUsed = estimateContextTokens(state.messages);
+        actionCall("compact_triggered", {
+          before,
+          after: state.tokensUsed,
+          triggerTokens,
+        });
         debugCall(config, "compaction", "triggered", {
           before,
           after: state.tokensUsed,
@@ -1658,6 +1862,10 @@ async function runTurn(): Promise<void> {
         toolCallCount += 1;
 
         state.entries.push({ kind: "tool", text: `${call.function.name}(${redactSecrets(args, config)})` });
+        actionCall("tool_call", {
+          name: call.function.name,
+          arguments: redactSecrets(args, config),
+        });
         debugCall(config, "tool", "call", {
           name: call.function.name,
           arguments: redactSecrets(args, config),
@@ -1675,6 +1883,7 @@ async function runTurn(): Promise<void> {
               if (!approved) {
                 output = "Shell command cancelled by user.";
                 output = redactSecrets(output, config);
+                actionCall("tool_cancelled", { name: call.function.name });
                 debugCall(config, "tool", "cancelled", { name: call.function.name });
                 state.entries.push({ kind: "tool", text: output });
                 state.messages.push({
@@ -1695,6 +1904,11 @@ async function runTurn(): Promise<void> {
         }
 
         output = redactSecrets(output, config);
+        actionCall("tool_result", {
+          name: call.function.name,
+          outputLength: output.length,
+          output: output.slice(0, 300),
+        });
         debugCall(config, "tool", "result", {
           name: call.function.name,
           outputLength: output.length,
@@ -1718,6 +1932,7 @@ async function runTurn(): Promise<void> {
     else if (steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    actionCall("turn_error", { message });
     debugCall(config, "turn", "error", { message });
     if (message.toLowerCase().includes("abort")) {
       info("Generation interrupted.");
