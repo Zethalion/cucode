@@ -6,7 +6,7 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 ## Current state
 
 - Repository: `C:\Apps\cucode`
-- Latest commit: `c509465` — `Add queue/scroll features and fix Ctrl-R recovery`
+- Latest commit: `d44b879` — `Add debug channel logging and /debug command`
 - Working tree: clean
 - Runtime: Bun `1.4.4`
 - Default provider: `http://127.0.0.1:8080/v1`
