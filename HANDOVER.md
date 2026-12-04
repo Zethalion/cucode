@@ -6,7 +6,7 @@ This file is for an agent continuing work inside `C:\Apps\cucode` using the
 ## Current state
 
 - Repository: `C:\Apps\cucode`
-- Latest commit: `8723623` — `Add @ file-match popup and action log`
+- Latest commit: `e7868f7` — `Add persistent sessions and /resume`
 - Working tree: clean
 - Runtime: Bun `1.4.4`
 - Default provider: `http://127.0.0.1:8080/v1`
