@@ -77,6 +77,43 @@ the pending queue count.
 `Ctrl-R` also recovers the last queued message. `PageUp` / `PageDown` scroll the
 transcript, and the status row shows the scroll offset when it is not at the bottom.
 
+## Debug channels
+
+Debug events are written to:
+
+```text
+~/.cucode/debug.log
+```
+
+Channels are:
+
+```text
+api        request/response metadata
+stream     streaming events
+tool       tool calls, results, and cancellations
+compaction compaction triggers and summaries
+queue      queued/recovered/processed prompts
+turn       turn start and errors
+config     debug-setting changes
+```
+
+Enable debugging and choose channels with:
+
+```text
+/debug on
+/debug channels api,tool,queue
+/debug channel tool off
+/debug show
+/debug clear
+```
+
+Environment overrides:
+
+```text
+CUCODE_DEBUG=1
+CUCODE_DEBUG_CHANNELS=api,tool,queue
+```
+
 ## Attaching files with `@`
 
 Prefix a path in the prompt to attach that file automatically:
@@ -119,6 +156,7 @@ Commands start with `/`:
 /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
                     show or set compaction settings directly
 /queue [recover|clear]  show, recover, or clear queued messages
+/debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging
 /guard             show guard settings
 /system <text>     set the system prompt
 /status            show current settings
@@ -187,6 +225,8 @@ CUCODE_MAX_RETRIES
 CUCODE_COMPACT_TRIGGER_PERCENT
 CUCODE_COMPACT_KEEP_TOKENS
 CUCODE_COMPACT_INSTRUCTIONS
+CUCODE_DEBUG
+CUCODE_DEBUG_CHANNELS
 ```
 
 ## Tools
@@ -217,6 +257,7 @@ src/
   shell.ts   Git Bash / pwsh resolution, dangerous-command detection
   config.ts  config loading, env overrides, persistence
   redact.ts  API-key and bearer-token redaction
+  debug.ts   debug-channel logging
   ui.ts      screen rendering, status row, scrolling, queue count, hidden reasoning
 tests/
   smoke.ts         live provider smoke test
@@ -234,6 +275,7 @@ tests/
   delete-smoke.ts   Delete-key smoke test
   queue-smoke.ts     message-queue smoke test
   queue-recover-smoke.ts queued-message recovery smoke test
+  debug-smoke.ts     debug-channel smoke test
   dsml.test.ts     DSML detector/stripper and extraction unit tests
   api-dsml.test.ts streaming API DSML cleanup test
   api-retry.test.ts provider retry test

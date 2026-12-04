@@ -7,6 +7,14 @@ import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } f
 import { isDangerousCommand } from "./shell";
 import { redactSecrets } from "./redact";
 import {
+  DEBUG_CHANNELS,
+  DEBUG_FILE,
+  clearDebugLog,
+  debugCall,
+  debugLines,
+  type DebugChannel,
+} from "./debug";
+import {
   renderScreen,
   renderTranscript,
   type Entry,
@@ -39,6 +47,7 @@ const SLASH_COMMANDS = [
   "compact",
   "compactcfg",
   "queue",
+  "debug",
   "guard",
   "system",
   "status",
@@ -170,15 +179,26 @@ async function compactMessages(messages: ChatMessage[], config: Config): Promise
   const keepTokens = Math.max(1, config.compactKeepTokens);
   const start = selectKeepStart(messages, keepTokens);
 
-  if (start <= 1) return messages;
+  if (start <= 1) {
+    debugCall(config, "compaction", "skip", { keepTokens, start });
+    return messages;
+  }
 
   const older = messages.slice(1, start);
-  if (older.length === 0) return messages;
+  if (older.length === 0) {
+    debugCall(config, "compaction", "skip", { keepTokens, start });
+    return messages;
+  }
 
   let summary = "";
 
   try {
     const transcript = formatConversationForSummary(older);
+    debugCall(config, "compaction", "summary_request", {
+      olderMessages: older.length,
+      keepTokens,
+      transcriptLength: transcript.length,
+    });
     const result = await streamChat({
       config,
       messages: [
@@ -198,6 +218,10 @@ async function compactMessages(messages: ChatMessage[], config: Config): Promise
     });
 
     summary = (result.content || result.reasoning).trim();
+    debugCall(config, "compaction", "summary", {
+      olderMessages: older.length,
+      summaryLength: summary.length,
+    });
   } catch {
     summary = "";
   }
@@ -207,6 +231,7 @@ async function compactMessages(messages: ChatMessage[], config: Config): Promise
       1,
       Math.floor((config.maxContext * config.compactTriggerPercent) / 100) - config.contextReserve,
     );
+    debugCall(config, "compaction", "fallback", { olderMessages: older.length });
     return dropOldestMessages(messages, triggerTokens);
   }
 
@@ -239,16 +264,24 @@ async function compactNow(): Promise<void> {
 
   const before = estimateContextTokens(state.messages);
   compacting = true;
+  debugCall(config, "compaction", "manual_start", { before });
   info("Compacting conversation...");
 
   try {
     state.messages = await compactMessages(state.messages, config);
     state.tokensUsed = estimateContextTokens(state.messages);
+    debugCall(config, "compaction", "manual_end", {
+      before,
+      after: state.tokensUsed,
+    });
     info(
       `Compaction complete: ${before.toLocaleString("en-US")} -> ` +
         `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
     );
   } catch (error) {
+    debugCall(config, "compaction", "manual_error", {
+      message: (error as Error).message,
+    });
     info(`Compaction failed: ${(error as Error).message}`);
   } finally {
     compacting = false;
@@ -867,6 +900,10 @@ function submit(): void {
     state.historyIndex = state.history.length;
     state.input = "";
     state.cursor = 0;
+    debugCall(config, "queue", "queued", {
+      prompt: redactSecrets(prompt, config),
+      pending: state.queue.length,
+    });
     info(`Queued message (${state.queue.length} pending).`);
     return;
   }
@@ -889,6 +926,10 @@ function recoverQueuedMessage(): void {
   }
   state.input = message;
   state.cursor = state.input.length;
+  debugCall(config, "queue", "recovered", {
+    message: redactSecrets(message, config),
+    pending: state.queue.length,
+  });
   info(`Recovered queued message (${state.queue.length} pending).`);
 }
 
@@ -935,6 +976,7 @@ function handleSlash(line: string): void {
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
+          "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
           "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
           "  /status            show current settings",
@@ -1242,6 +1284,108 @@ function handleSlash(line: string): void {
       }
       return;
 
+    case "debug": {
+      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
+      const arg = rest.slice(sub.length).trim();
+
+      if (!sub || sub === "show") {
+        const lines = debugLines(40);
+        info(
+          [
+            `debug: ${config.debugEnabled ? "on" : "off"}`,
+            `channels: ${config.debugChannels.join(", ") || "(none)"}`,
+            `log: ${DEBUG_FILE}`,
+            lines.length ? lines.join("\n") : "(empty)",
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "on") {
+        config.debugEnabled = true;
+        saveConfig(config);
+        debugCall(config, "config", "debug_on");
+        info("Debug logging enabled.");
+        return;
+      }
+
+      if (sub === "off") {
+        debugCall(config, "config", "debug_off");
+        config.debugEnabled = false;
+        saveConfig(config);
+        info("Debug logging disabled.");
+        return;
+      }
+
+      if (sub === "channels") {
+        if (!arg) {
+          info(`Enabled channels: ${config.debugChannels.join(", ") || "(none)"}`);
+          return;
+        }
+
+        const channels =
+          arg.toLowerCase() === "all"
+            ? [...DEBUG_CHANNELS]
+            : arg
+                .split(",")
+                .map((channel) => channel.trim().toLowerCase())
+                .filter((channel) => channel.length > 0);
+
+        const invalid = channels.filter(
+          (channel) => !DEBUG_CHANNELS.includes(channel as DebugChannel),
+        );
+
+        if (channels.length === 0) {
+          info("At least one debug channel is required.");
+        } else if (invalid.length > 0) {
+          info(`Unknown debug channel(s): ${invalid.join(", ")}`);
+        } else {
+          config.debugChannels = channels;
+          saveConfig(config);
+          debugCall(config, "config", "channels", { channels });
+          info(`Debug channels set to: ${channels.join(", ")}`);
+        }
+        return;
+      }
+
+      if (sub === "channel") {
+        const parts = arg.split(/\s+/);
+        const name = (parts[0] ?? "").toLowerCase();
+        const action = (parts[1] ?? "").toLowerCase();
+
+        if (!DEBUG_CHANNELS.includes(name as DebugChannel)) {
+          info(`Unknown debug channel: ${name || "(none)"}`);
+          return;
+        }
+
+        if (action === "on") {
+          if (!config.debugChannels.includes(name)) config.debugChannels.push(name);
+          saveConfig(config);
+          debugCall(config, "config", "channel_on", { channel: name });
+          info(`Debug channel ${name} enabled.`);
+        } else if (action === "off") {
+          config.debugChannels = config.debugChannels.filter((channel) => channel !== name);
+          saveConfig(config);
+          debugCall(config, "config", "channel_off", { channel: name });
+          info(`Debug channel ${name} disabled.`);
+        } else {
+          info("Usage: /debug channel <name> on|off");
+        }
+        return;
+      }
+
+      if (sub === "clear") {
+        clearDebugLog();
+        info("Debug log cleared.");
+        return;
+      }
+
+      info(
+        "Usage: /debug [show | on | off | channels <list> | channel <name> on|off | clear]",
+      );
+      return;
+    }
+
     case "guard":
       info(
         [
@@ -1359,6 +1503,10 @@ function processQueue(): void {
   if (state.queue.length === 0) return;
   const next = state.queue.shift()!;
   state.scrollOffset = 0;
+  debugCall(config, "queue", "process", {
+    message: redactSecrets(next, config),
+    pending: state.queue.length,
+  });
   submitPrompt(next);
 }
 
@@ -1385,6 +1533,11 @@ async function runTurn(): Promise<void> {
   state.outputTokens = 0;
   state.speed = 0;
 
+  debugCall(config, "turn", "start", {
+    messages: state.messages.length,
+    tokens: estimateContextTokens(state.messages),
+  });
+
   const controller = new AbortController();
   state.abort = controller;
   const repeatCounts = new Map<string, number>();
@@ -1401,6 +1554,11 @@ async function runTurn(): Promise<void> {
         const before = estimateContextTokens(state.messages);
         state.messages = await compactMessages(state.messages, config);
         state.tokensUsed = estimateContextTokens(state.messages);
+        debugCall(config, "compaction", "triggered", {
+          before,
+          after: state.tokensUsed,
+          triggerTokens,
+        });
         info(
           `Context compaction: ${before.toLocaleString("en-US")} -> ` +
             `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
@@ -1411,6 +1569,13 @@ async function runTurn(): Promise<void> {
       if (config.showReasoning) state.entries.push(reasoningEntry);
       const assistantEntry: Entry = { kind: "assistant", text: "" };
       state.entries.push(assistantEntry);
+
+      debugCall(config, "api", "request", {
+        provider: config.providerUrl,
+        model: config.model,
+        messages: state.messages.length,
+        tools: TOOL_DEFINITIONS.length,
+      });
 
       const result = await streamChat({
         config,
@@ -1429,6 +1594,14 @@ async function runTurn(): Promise<void> {
           reasoningEntry.text += chunk;
           requestRender();
         },
+      });
+
+      debugCall(config, "api", "response", {
+        contentLength: result.content.length,
+        reasoningLength: result.reasoning.length,
+        toolCalls: result.toolCalls.length,
+        usage: result.usage,
+        dsmlTags: result.dsmlTags,
       });
 
       assistantEntry.text = redactSecrets(result.content, config);
@@ -1485,6 +1658,10 @@ async function runTurn(): Promise<void> {
         toolCallCount += 1;
 
         state.entries.push({ kind: "tool", text: `${call.function.name}(${redactSecrets(args, config)})` });
+        debugCall(config, "tool", "call", {
+          name: call.function.name,
+          arguments: redactSecrets(args, config),
+        });
         drawNow();
 
         let output: string;
@@ -1498,6 +1675,7 @@ async function runTurn(): Promise<void> {
               if (!approved) {
                 output = "Shell command cancelled by user.";
                 output = redactSecrets(output, config);
+                debugCall(config, "tool", "cancelled", { name: call.function.name });
                 state.entries.push({ kind: "tool", text: output });
                 state.messages.push({
                   role: "tool",
@@ -1517,6 +1695,11 @@ async function runTurn(): Promise<void> {
         }
 
         output = redactSecrets(output, config);
+        debugCall(config, "tool", "result", {
+          name: call.function.name,
+          outputLength: output.length,
+          output: output.slice(0, 300),
+        });
         state.entries.push({ kind: "tool", text: output });
         state.messages.push({
           role: "tool",
@@ -1535,6 +1718,7 @@ async function runTurn(): Promise<void> {
     else if (steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    debugCall(config, "turn", "error", { message });
     if (message.toLowerCase().includes("abort")) {
       info("Generation interrupted.");
     } else {

@@ -25,6 +25,8 @@ export interface Config {
   compactTriggerPercent: number;
   compactKeepTokens: number;
   compactInstructions: string;
+  debugEnabled: boolean;
+  debugChannels: string[];
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -63,6 +65,8 @@ const DEFAULTS: Config = {
   compactKeepTokens: 8_192,
   compactInstructions:
     "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
+  debugEnabled: false,
+  debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn"],
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -125,6 +129,12 @@ export function loadConfig(): Config {
       if (typeof saved.compactInstructions === "string" && saved.compactInstructions.trim()) {
         config.compactInstructions = saved.compactInstructions;
       }
+      if (typeof saved.debugEnabled === "boolean") config.debugEnabled = saved.debugEnabled;
+      if (Array.isArray(saved.debugChannels)) {
+        config.debugChannels = saved.debugChannels.filter(
+          (channel): channel is string => typeof channel === "string" && channel.trim(),
+        );
+      }
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -166,6 +176,15 @@ export function loadConfig(): Config {
   config.compactKeepTokens = envNumber("CUCODE_COMPACT_KEEP_TOKENS", config.compactKeepTokens);
   if (process.env.CUCODE_COMPACT_INSTRUCTIONS) {
     config.compactInstructions = process.env.CUCODE_COMPACT_INSTRUCTIONS;
+  }
+  if (process.env.CUCODE_DEBUG !== undefined) {
+    config.debugEnabled = envBool("CUCODE_DEBUG", config.debugEnabled);
+  }
+  if (process.env.CUCODE_DEBUG_CHANNELS) {
+    config.debugChannels = process.env.CUCODE_DEBUG_CHANNELS
+      .split(",")
+      .map((channel) => channel.trim())
+      .filter((channel) => channel.length > 0);
   }
 
   return config;
