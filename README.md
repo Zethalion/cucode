@@ -38,8 +38,11 @@ WSL's `C:\Windows\System32\bash.exe`.
 | Key       | Action |
 | --------- | ------ |
 | `Enter`   | send the current prompt; in the `@` popup, insert the selected file and send |
+| `Shift+Enter` | insert a newline into the input without submitting |
 | `ESC`     | close the `@` popup; otherwise open / close the config menu |
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
+| `Home` / `End` | jump to the top / bottom of the transcript |
+| Mouse wheel | scroll the transcript up / down |
 | `Ctrl-R` | recover the last queued message into the input line |
 | `Ctrl-C`  | interrupt a streaming reply; quit when idle |
 | `Ctrl-D`  | quit |
@@ -52,8 +55,9 @@ WSL's `C:\Windows\System32\bash.exe`.
 | `Enter`   | save the config menu |
 | Left mouse click | expand or collapse a collapsed file-read box |
 
-The input area is a bordered multi-line box with a dark gray background. Long
-prompts wrap across the box, and the cursor remains visible.
+The input area is a borderless multi-line box with a dark gray background and
+bright white foreground. Long prompts wrap across the box, newlines are
+preserved, and the cursor remains visible.
 
 Outside the config menu, `↑` / `↓` navigate the history of submitted
 prompts: `↑` recalls the previous line and `↓` recalls the next. `↓` from the
@@ -76,8 +80,9 @@ the pending queue count.
 /queue clear      clear the queue
 ```
 
-`Ctrl-R` also recovers the last queued message. `PageUp` / `PageDown` scroll the
-transcript, and the status row shows the scroll offset when it is not at the bottom.
+`Ctrl-R` also recovers the last queued message. `PageUp` / `PageDown`, `Home` /
+`End`, and the mouse wheel scroll the transcript, and the status row shows the
+scroll offset when it is not at the bottom.
 
 ## Sessions and session logs
 
@@ -199,6 +204,7 @@ Commands start with `/`:
 /quit, /exit       quit
 /clear             reset the conversation
 /config            open the config menu (same as ESC)
+/reload            reload config and settings from disk/environment (session kept alive)
 /model <name>      set the model
 /url <url>         set the provider base URL
 /key <key|clear>   set or clear the API key

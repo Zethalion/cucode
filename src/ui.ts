@@ -97,10 +97,26 @@ function wrapText(text: string, width: number): string[] {
   for (const raw of text.split("\n")) {
     if (raw.length <= w) {
       result.push(raw);
-    } else {
-      for (let i = 0; i < raw.length; i += w) {
-        result.push(raw.slice(i, i + w));
+      continue;
+    }
+    const tokens = raw.split(/(\s+)/).filter((token) => token.length > 0);
+    let current = "";
+    for (const token of tokens) {
+      if (current.length + token.length <= w) {
+        current += token;
+      } else {
+        if (current.trim().length > 0) {
+          result.push(current.replace(/\s+$/, ""));
+        }
+        current = token;
+        while (current.length > w) {
+          result.push(current.slice(0, w));
+          current = current.slice(w);
+        }
       }
+    }
+    if (current.trim().length > 0) {
+      result.push(current.replace(/\s+$/, ""));
     }
   }
   return result;
@@ -310,9 +326,31 @@ export function filePopupHeight(
   return renderFilePopup(popup, cols, rows).length;
 }
 
-const INPUT_BG = "\x1b[100m";
-const INPUT_BORDER = "\x1b[36m";
+const INPUT_BG = "\x1b[48;5;236m";
+const INPUT_FG = "\x1b[97m";
 const INPUT_MAX_CONTENT_ROWS = 5;
+
+function normalizeInput(input: string): string {
+  return input.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+function normalizedCursor(input: string, cursor: number): number {
+  let count = 0;
+  let i = 0;
+  while (i < cursor) {
+    if (input[i] === "\r" && input[i + 1] === "\n") {
+      count += 1;
+      i += 2;
+    } else if (input[i] === "\r" || input[i] === "\n") {
+      count += 1;
+      i += 1;
+    } else {
+      count += 1;
+      i += 1;
+    }
+  }
+  return count;
+}
 
 export function renderInputBox(
   input: string,
@@ -322,68 +360,93 @@ export function renderInputBox(
   prompt = "❯ ",
 ): { lines: string[]; cursorRow: number; cursorCol: number } {
   const width = Math.max(20, cols);
-  const innerWidth = width - 2;
+  const innerWidth = width;
   const prefixWidth = prompt.length;
   const textWidth = Math.max(1, innerWidth - prefixWidth);
-  const normalizedCursor = Math.min(Math.max(0, cursor), input.length);
 
-  const chunks: string[] = [];
-  for (let i = 0; i < input.length; i += textWidth) {
-    chunks.push(input.slice(i, i + textWidth));
+  const normalized = normalizeInput(input);
+  const normCursor = normalizedCursor(input, cursor);
+  const logicalLines = normalized.split("\n");
+
+  const visualLines: string[] = [];
+  const lineStarts: number[] = [];
+  const visualStarts: number[] = [];
+  let pos = 0;
+
+  for (let li = 0; li < logicalLines.length; li += 1) {
+    const line = logicalLines[li];
+    lineStarts.push(pos);
+    visualStarts.push(visualLines.length);
+
+    if (line.length === 0) {
+      visualLines.push("");
+    } else {
+      for (let i = 0; i < line.length; i += textWidth) {
+        visualLines.push(line.slice(i, i + textWidth));
+      }
+    }
+
+    pos += line.length;
+    if (li < logicalLines.length - 1) pos += 1;
   }
-  if (chunks.length === 0) chunks.push("");
 
-  let cursorLine = Math.floor(normalizedCursor / textWidth);
-  let cursorOffset = normalizedCursor % textWidth;
+  let logicalIndex = 0;
+  for (let li = 0; li < logicalLines.length; li += 1) {
+    const start = lineStarts[li];
+    const end = start + logicalLines[li].length;
+    if (normCursor >= start && normCursor <= end) {
+      logicalIndex = li;
+      break;
+    }
+  }
 
-  // Put the caret on a new empty line when it sits exactly at a wrap boundary.
+  const logicalLine = logicalLines[logicalIndex];
+  const offset = Math.min(
+    Math.max(0, normCursor - lineStarts[logicalIndex]),
+    logicalLine.length,
+  );
+
+  let visualIndex = visualStarts[logicalIndex] + Math.floor(offset / textWidth);
+  let visualOffset = offset % textWidth;
+
   if (
-    normalizedCursor > 0 &&
-    normalizedCursor === input.length &&
-    normalizedCursor % textWidth === 0
+    offset === logicalLine.length &&
+    logicalLine.length > 0 &&
+    logicalLine.length % textWidth === 0
   ) {
-    cursorLine = normalizedCursor / textWidth;
-    cursorOffset = 0;
-    if (chunks.length <= cursorLine) chunks.push("");
-  }
-
-  if (cursorLine >= chunks.length) {
-    cursorLine = chunks.length - 1;
-    cursorOffset = Math.min(chunks[cursorLine].length, textWidth);
+    visualIndex = visualStarts[logicalIndex] + logicalLine.length / textWidth - 1;
+    visualOffset = textWidth;
   }
 
   const maxContentRows = Math.max(
     1,
     Math.min(INPUT_MAX_CONTENT_ROWS, rows - 5),
   );
-  const totalLines = chunks.length;
+  const totalLines = visualLines.length;
   const visibleRows = Math.min(maxContentRows, totalLines);
   const startLine = Math.max(
     0,
-    Math.min(cursorLine - visibleRows + 1, totalLines - visibleRows),
+    Math.min(visualIndex - visibleRows + 1, totalLines - visibleRows),
   );
-  const relativeCursorRow = cursorLine - startLine;
-  const relativeCursorCol = 2 + prefixWidth + cursorOffset;
+  const relativeCursorRow = visualIndex - startLine;
+  const relativeCursorCol = Math.min(width, 1 + prefixWidth + visualOffset);
 
-  const lines: string[] = [
-    `${INPUT_BORDER}┌${"─".repeat(width - 2)}┐${RESET}`,
-  ];
+  const lines: string[] = [];
 
   for (let lineIndex = startLine; lineIndex < startLine + visibleRows; lineIndex += 1) {
-    const chunk = chunks[lineIndex] ?? "";
+    const chunk = visualLines[lineIndex] ?? "";
     const prefix = lineIndex === 0 ? prompt : " ".repeat(prefixWidth);
     const text = prefix + chunk;
-    const padding = Math.max(0, innerWidth - text.length);
+    const clipped = text.length > width ? text.slice(0, width) : text;
+    const padding = Math.max(0, width - clipped.length);
     lines.push(
-      `${INPUT_BORDER}│${INPUT_BG}${text}${" ".repeat(padding)}${RESET}${INPUT_BORDER}│${RESET}`,
+      `${INPUT_BG}${INPUT_FG}${clipped}${" ".repeat(padding)}${RESET}`,
     );
   }
 
-  lines.push(`${INPUT_BORDER}└${"─".repeat(width - 2)}┘${RESET}`);
-
   return {
     lines,
-    cursorRow: 1 + relativeCursorRow,
+    cursorRow: relativeCursorRow,
     cursorCol: relativeCursorCol,
   };
 }

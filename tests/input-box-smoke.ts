@@ -31,10 +31,10 @@ proc.terminal.write("\x03");
 await proc.exited;
 
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-const backgroundCount = (output.match(/\x1b\[100m/g) ?? []).length;
+const backgroundCount = (output.match(/\x1b\[48;5;236m/g) ?? []).length;
 
 console.log("--- checks ---");
-console.log("input box borders shown:", clean.includes("┌") && clean.includes("└"));
+console.log("input box borderless:", !clean.includes("┌") && !clean.includes("└"));
 console.log("dark gray background:", backgroundCount >= 3);
 console.log("multi-line box:", backgroundCount >= 3);
 

@@ -42,6 +42,7 @@ import {
   type MenuField,
   type MenuState,
 } from "./ui";
+import { decodeKeys, type Key } from "./keys";
 
 const SLASH_COMMANDS = [
   "help",
@@ -49,6 +50,7 @@ const SLASH_COMMANDS = [
   "exit",
   "clear",
   "config",
+  "reload",
   "menu",
   "model",
   "url",
@@ -80,26 +82,6 @@ const SLASH_COMMANDS = [
   "status",
   "tools",
 ];
-
-type Key =
-  | { kind: "char"; ch: string }
-  | { kind: "esc" }
-  | { kind: "enter" }
-  | { kind: "tab" }
-  | { kind: "backspace" }
-  | { kind: "delete" }
-  | { kind: "ctrl-c" }
-  | { kind: "ctrl-d" }
-  | { kind: "up" }
-  | { kind: "down" }
-  | { kind: "left" }
-  | { kind: "right" }
-  | { kind: "ctrl-left" }
-  | { kind: "ctrl-right" }
-  | { kind: "pageup" }
-  | { kind: "pagedown" }
-  | { kind: "ctrl-r" }
-  | { kind: "mouse"; button: number; x: number; y: number; press: boolean };
 
 interface ConfirmState {
   prompt: string;
@@ -838,91 +820,7 @@ function handleMenuKey(key: Key): void {
   }
 }
 
-function decodeKeys(text: string): Key[] {
-  const keys: Key[] = [];
 
-  for (let i = 0; i < text.length; ) {
-    const codePoint = text.codePointAt(i);
-    if (codePoint === undefined) break;
-    const ch = String.fromCodePoint(codePoint);
-    const charLength = ch.length;
-
-    if (ch === "\x1b") {
-      const next = text[i + 1];
-      if (next === "[" || next === "O") {
-        let j = i + 2;
-        while (j < text.length && !/[A-Za-z~]/.test(text[j])) j += 1;
-        if (j < text.length) {
-          const final = text[j];
-          const params = text.slice(i + 2, j);
-          const modifier = params.split(";").pop() ?? "";
-          const ctrl = modifier === "5";
-
-          if (final === "A") keys.push({ kind: "up" });
-          else if (final === "B") keys.push({ kind: "down" });
-          else if (final === "C") keys.push({ kind: ctrl ? "ctrl-right" : "right" });
-          else if (final === "D") keys.push({ kind: ctrl ? "ctrl-left" : "left" });
-          else if (final === "~" && params === "3") keys.push({ kind: "delete" });
-          else if (final === "~" && params === "5") keys.push({ kind: "pageup" });
-          else if (final === "~" && params === "6") keys.push({ kind: "pagedown" });
-          else if (final === "M" || final === "m") {
-            const parts = params.replace(/^</, "").split(";").map((value) => Number(value));
-            keys.push({
-              kind: "mouse",
-              button: Number.isFinite(parts[0]) ? parts[0] : -1,
-              x: Number.isFinite(parts[1]) ? parts[1] : 0,
-              y: Number.isFinite(parts[2]) ? parts[2] : 0,
-              press: final === "M",
-            });
-          }
-          i = j + 1;
-          continue;
-        }
-      }
-      keys.push({ kind: "esc" });
-      i += 1;
-      continue;
-    }
-
-    if (ch === "\r" || ch === "\n") {
-      keys.push({ kind: "enter" });
-      i += 1;
-      continue;
-    }
-    if (ch === "\t") {
-      keys.push({ kind: "tab" });
-      i += 1;
-      continue;
-    }
-    if (ch === "\x7f" || ch === "\b") {
-      keys.push({ kind: "backspace" });
-      i += 1;
-      continue;
-    }
-    if (ch === "\x03") {
-      keys.push({ kind: "ctrl-c" });
-      i += 1;
-      continue;
-    }
-    if (ch === "\x04") {
-      keys.push({ kind: "ctrl-d" });
-      i += 1;
-      continue;
-    }
-    if (ch === "\x12") {
-      keys.push({ kind: "ctrl-r" });
-      i += 1;
-      continue;
-    }
-
-    if (codePoint >= 32) {
-      keys.push({ kind: "char", ch });
-    }
-    i += charLength;
-  }
-
-  return keys;
-}
 
 function cleanup(): void {
   if (cleaned) return;
@@ -1013,8 +911,23 @@ function navigateHistory(direction: -1 | 1): void {
 }
 
 function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number; press: boolean }): void {
+  if (!key.press) return;
+
+  // xterm reports wheel buttons as 65 (up) and 66 (down). Some terminals
+  // use 1/3 for the same events, so accept those as a fallback.
+  if (key.button === 65 || key.button === 1) {
+    state.scrollOffset = Math.min(maxScrollOffset(), state.scrollOffset + 1);
+    drawNow();
+    return;
+  }
+  if (key.button === 66 || key.button === 3) {
+    state.scrollOffset = Math.max(0, state.scrollOffset - 1);
+    drawNow();
+    return;
+  }
+
   // Left mouse button press toggles file-read boxes.
-  if (!key.press || key.button !== 0) return;
+  if (key.button !== 0) return;
 
   const region = clickRegions.find(
     (candidate) => key.y >= candidate.start && key.y <= candidate.end,
@@ -1110,6 +1023,14 @@ function handleKey(key: Key): void {
 
   if (key.kind === "esc") {
     openMenu();
+    return;
+  }
+
+  if (key.kind === "shift-enter") {
+    state.input = state.input.slice(0, state.cursor) + "\n" + state.input.slice(state.cursor);
+    state.cursor += 1;
+    refreshFilePopup(false);
+    drawInputOnly();
     return;
   }
 
@@ -1219,6 +1140,18 @@ function handleKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "home") {
+    state.scrollOffset = maxScrollOffset();
+    drawNow();
+    return;
+  }
+
+  if (key.kind === "end") {
+    state.scrollOffset = 0;
+    drawNow();
+    return;
+  }
+
   // Left/right/up/down/ctrl-left/ctrl-right are handled above.
 }
 
@@ -1308,6 +1241,7 @@ function handleSlash(line: string): void {
           "  /quit, /exit       leave cucode",
           "  /clear             reset the conversation",
           "  /config            open the config menu (same as ESC)",
+          "  /reload            reload config and settings from disk/environment",
           "  /model <name>      set the model",
           "  /url <url>         set the provider base URL",
           "  /key <key|clear>   set or clear the API key",
@@ -1343,7 +1277,7 @@ function handleSlash(line: string): void {
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
+          "Keys: ESC config · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
       return;
@@ -1372,6 +1306,21 @@ function handleSlash(line: string): void {
     case "menu":
       openMenu();
       return;
+
+    case "reload": {
+      config = loadConfig();
+      state.messages[0] = { role: "system", content: config.systemPrompt };
+      state.tokensUsed = estimateContextTokens(state.messages);
+      state.menu = null;
+      state.filePopup = null;
+      state.confirm = null;
+      if (!state.streaming) state.speed = null;
+      fileIndex = null;
+      saveCurrentSession();
+      logAction("config_reload", { configFile: CONFIG_FILE });
+      info("Reloaded config and settings from disk/environment. Session kept alive.");
+      return;
+    }
 
     case "model":
       if (!rest) {
@@ -2275,6 +2224,7 @@ function attachInput(): void {
     stdin.resume();
     stdin.on("data", (buffer: Buffer) => {
       const text = Buffer.isBuffer(buffer) ? buffer.toString("utf8") : String(buffer);
+
       for (const key of decodeKeys(text)) handleKey(key);
     });
     return;
