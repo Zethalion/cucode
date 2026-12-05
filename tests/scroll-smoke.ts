@@ -59,10 +59,25 @@ proc.terminal.write("\x1b[4~");
 await wait(200);
 const endAgainShown = !statusLine(output.slice(baseline4)).includes("↑");
 
-const wheelUp = decodeKeys("\x1b[<65;5;10>M")[0];
-const wheelDown = decodeKeys("\x1b[<66;5;10>M")[0];
-const wheelUpParsed = wheelUp?.kind === "mouse" && wheelUp.button === 65 && wheelUp.press;
-const wheelDownParsed = wheelDown?.kind === "mouse" && wheelDown.button === 66 && wheelDown.press;
+const baseline5 = output.length;
+proc.terminal.write("\x1b[<64;5;10M");
+await wait(200);
+const wheelUpShown = statusLine(output.slice(baseline5)).includes("↑");
+
+const baseline6 = output.length;
+proc.terminal.write("\x1b[<65;5;10M");
+await wait(200);
+const wheelDownShown = !statusLine(output.slice(baseline6)).includes("↑");
+
+const legacyWheelUp = decodeKeys("\x1bM\x60\x25\x0a")[0];
+const legacyWheelDown = decodeKeys("\x1bM\x61\x25\x0a")[0];
+const legacyRelease = decodeKeys("\x1bM\x23\x25\x0a")[0];
+const legacyWheelUpParsed =
+  legacyWheelUp?.kind === "mouse" && legacyWheelUp.button === 64 && legacyWheelUp.press;
+const legacyWheelDownParsed =
+  legacyWheelDown?.kind === "mouse" && legacyWheelDown.button === 65 && legacyWheelDown.press;
+const legacyReleaseParsed =
+  legacyRelease?.kind === "mouse" && legacyRelease.button === 3 && !legacyRelease.press;
 
 proc.terminal.write("\x03");
 await proc.exited;
@@ -72,8 +87,11 @@ console.log("PageUp scrolls:", pageUpShown);
 console.log("End jumps to bottom:", endShown);
 console.log("Home jumps to top:", homeShown);
 console.log("End jumps to bottom again:", endAgainShown);
-console.log("Mouse wheel up parsed:", wheelUpParsed);
-console.log("Mouse wheel down parsed:", wheelDownParsed);
+console.log("Mouse wheel up scrolls:", wheelUpShown);
+console.log("Mouse wheel down scrolls:", wheelDownShown);
+console.log("Legacy X10 wheel up parsed:", legacyWheelUpParsed);
+console.log("Legacy X10 wheel down parsed:", legacyWheelDownParsed);
+console.log("Legacy X10 release parsed:", legacyReleaseParsed);
 
 rmSync(workspace, { recursive: true, force: true });
 rmSync(profile, { recursive: true, force: true });

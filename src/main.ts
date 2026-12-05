@@ -913,14 +913,15 @@ function navigateHistory(direction: -1 | 1): void {
 function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number; press: boolean }): void {
   if (!key.press) return;
 
-  // xterm reports wheel buttons as 65 (up) and 66 (down). Some terminals
-  // use 1/3 for the same events, so accept those as a fallback.
-  if (key.button === 65 || key.button === 1) {
+  // Standard xterm wheel events use button 64 (up) and 65 (down). Some
+  // terminals report 66 for wheel down as well; button 3 is a release and
+  // must not be treated as a wheel-down press.
+  if (key.button === 64) {
     state.scrollOffset = Math.min(maxScrollOffset(), state.scrollOffset + 1);
     drawNow();
     return;
   }
-  if (key.button === 66 || key.button === 3) {
+  if (key.button === 65 || key.button === 66) {
     state.scrollOffset = Math.max(0, state.scrollOffset - 1);
     drawNow();
     return;

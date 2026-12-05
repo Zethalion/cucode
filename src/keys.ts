@@ -32,6 +32,20 @@ export function decodeKeys(text: string): Key[] {
 
     if (ch === "\x1b") {
       const next = text[i + 1];
+      if (next === "M" && i + 4 < text.length) {
+        const button = text.charCodeAt(i + 2) - 32;
+        const x = text.charCodeAt(i + 3) - 32;
+        const y = text.charCodeAt(i + 4) - 32;
+        keys.push({
+          kind: "mouse",
+          button,
+          x,
+          y,
+          press: (button & 3) !== 3,
+        });
+        i += 5;
+        continue;
+      }
       if (next === "[" || next === "O") {
         let j = i + 2;
         while (j < text.length && !/[A-Za-z~]/.test(text[j])) j += 1;
