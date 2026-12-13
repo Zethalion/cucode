@@ -1,0 +1,18 @@
+# cucode documentation
+
+Detailed chapters for each part of cucode. The [main README](../README.md) keeps
+the quick start and this index.
+
+| Chapter | What it covers |
+| ------- | -------------- |
+| [Getting started](getting-started.md) | Requirements, running cucode, the Windows launcher, provider and model defaults |
+| [Keys and input](keys-and-input.md) | Keyboard map, the multi-line input box, prompt history, Tab completion |
+| [Transcript and scrolling](transcript.md) | Scrolling, the scrollbar, message queue, status row, Markdown rendering, collapsed file reads |
+| [Slash commands](slash-commands.md) | Every `/` command with its arguments |
+| [Sessions](sessions.md) | Session snapshots, per-session logs, resume and rename |
+| [Cross-session memory](memory.md) | The sqlite memory store, the generated `MEMORY.md`, prompt injection, the CLI |
+| [Tools and files](tools-and-files.md) | Tool schemas, workspace confinement, `@` file attachments and the match popup |
+| [Configuration](configuration.md) | Config menu, `config.json`, environment overrides, guardrail defaults |
+| [Context and compaction](context-and-compaction.md) | How a turn runs, reasoning policy, automatic compaction, the DSML leak guard |
+| [Logging](logging.md) | The always-on action log and the debug channels |
+| [Development](development.md) | Source layout, tests, smoke checks, known caveats |

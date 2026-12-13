@@ -3,3 +3,6 @@ dist/
 .bun/
 *.log
 .DS_Store
+
+# Local working notes for the agent driving this repo; not part of the project.
+HANDOVER.md

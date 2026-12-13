@@ -1,0 +1,58 @@
+# Keys and input
+
+## Keyboard map
+
+| Key | Action |
+| --- | ------ |
+| `Enter` | send the current prompt; in the `@` popup, insert the selected file and send |
+| `Shift+Enter` | insert a newline into the input without submitting |
+| `ESC` | close the `@` popup; while streaming press twice to interrupt the reply; otherwise open / close the config menu |
+| `PageUp` / `PageDown` | scroll the transcript back / forward |
+| `Home` / `End` | jump to the top / bottom of the transcript |
+| Mouse wheel | scroll the transcript up / down |
+| Scrollbar click | jump the transcript view to the clicked position |
+| `Ctrl-R` | recover the last queued message into the input line |
+| `Ctrl-C` | interrupt a streaming reply; quit when idle |
+| `Ctrl-D` | quit |
+| `←` / `→` | move the input cursor |
+| `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
+| `Backspace` | delete the character before the cursor and update `@` matches |
+| `Delete` | delete the character after the cursor and update `@` matches |
+| `↑` / `↓` | in the `@` popup: choose a file; otherwise recall prompt history |
+| `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
+| `Enter` | save the config menu |
+| Left mouse click | expand or collapse a collapsed file-read box |
+
+## The input box
+
+The input area is a borderless multi-line box with a dark gray background and
+bright white foreground. Long prompts wrap across the box, newlines are
+preserved, and the cursor remains visible. Editing supports `←` / `→`,
+`Ctrl-←` / `Ctrl-→`, Backspace to delete left of the cursor, and Delete to
+delete right of it. The box grows upward from the bottom of the screen and shows
+up to five content rows; older rows scroll inside the box while you type.
+
+Screen updates are incremental — only rows whose content changed are rewritten —
+which keeps typing and streaming flicker-free. See
+[Transcript and scrolling](transcript.md) for the row writer details.
+
+## Prompt history
+
+Outside the config menu, `↑` / `↓` navigate the history of submitted prompts:
+`↑` recalls the previous line and `↓` recalls the next. `↓` from the newest
+history position returns to a blank new prompt. Recalled history lines can be
+edited and submitted as new input.
+
+## Slash-command completion
+
+Outside the config menu, pressing `Tab` completes the current `/` command. Type
+a prefix such as `/comp` and press `Tab` to expand it to the first matching
+command; repeated `Tab` advances through matching command names where applicable.
+
+## Interrupting a reply
+
+While a reply is streaming, the first `ESC` arms the interrupt ("Press ESC again
+to interrupt") and a second consecutive `ESC` aborts the reply; any other key
+cancels the armed state. During manual compaction `ESC` does nothing but report
+the state. When idle, a single `ESC` opens the config menu as usual. `Ctrl-C`
+interrupts a streaming reply and quits when idle.

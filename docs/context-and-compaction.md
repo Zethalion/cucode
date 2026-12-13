@@ -1,0 +1,88 @@
+# Context and compaction
+
+## How a turn works
+
+1. The user submits a prompt (or a queued message is released).
+2. `@path` attachments are read synchronously and injected into the user message.
+3. `runTurn` compacts the context if it passed the trigger, then calls
+   `streamChat`.
+4. Assistant content and tool calls are streamed into the transcript.
+5. Tool results are appended as `tool` messages.
+6. The loop continues until the model returns no tool calls, or a guard stops it.
+
+The model is asked to use tools, but it may also answer directly.
+
+## The system message
+
+`messages[0]` is rebuilt by `applySystemPrompt()` from two parts:
+
+```text
+config.systemPrompt  +  the cross-session memory block
+```
+
+The memory block is capped by `memoryMaxChars`; `/memory off` removes it and
+leaves the configured prompt alone. Because compaction always keeps
+`messages[0]`, both the prompt and the memory survive summarization.
+
+## Reasoning policy
+
+Reasoning is shown while the model streams, but by default it is **not** included
+in the context sent back to the provider.
+
+```text
+/reasoning include   # keep reasoning in future context
+/reasoning exclude   # omit reasoning from context (default)
+/think show          # display reasoning in the transcript (default)
+/think hide          # hide reasoning entries
+```
+
+## Automatic compaction
+
+When the conversation reaches the trigger percentage of `maxContext` (minus
+`contextReserve`), cucode summarizes the older turns and keeps the most recent
+`compactKeepTokens` tokens. The summary is added as a system message so the model
+keeps the current direction, decisions, file paths, commands, and important
+facts.
+
+Use `/compact` to compact immediately. The settings are edited in the `ESC`
+config menu, and `/compactcfg` accesses them directly:
+
+```text
+/compactcfg show
+/compactcfg trigger 80
+/compactcfg keep 8192
+/compactcfg instr "Keep the current task direction, decisions, file paths, commands, and important facts."
+```
+
+If the summarization call fails, compaction falls back to dropping the oldest
+turns. `ESC` does nothing during a manual compaction except report the state.
+
+Token accounting comes from the provider's `usage.total_tokens` when available,
+otherwise from a local estimate.
+
+## DSML leak guard
+
+Model output can contain leaked DeepSeek delimiter fragments such as:
+
+```text
+<|DSML|>
+< | DSML | >
+<|DSML|function_calls>
+</|DSML|invoke>
+```
+
+`src/dsml.ts` detects and strips these variants, including fullwidth bars
+(`<｜DSML｜>`). The API client sanitizes `content`, `reasoning_content`, and tool
+arguments before they are sent back to the model, and the UI also strips them
+during rendering. If any tags are detected, cucode reports the count in the
+transcript.
+
+The same module extracts DSML-shaped tool calls when the provider emits them as
+text instead of structured `tool_calls`. The parser supports the common
+invoke/parameter shape and plain JSON inside invoke blocks, but not every
+possible provider tag variant.
+
+## Retries
+
+HTTP 429 and 5xx responses are retried up to `maxRetries` times with a short
+backoff. `/retries <n>` sets the count; `0` disables retrying.

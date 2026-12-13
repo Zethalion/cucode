@@ -1,0 +1,85 @@
+# Slash commands
+
+Commands start with `/`. `Tab` completes the current command outside the config
+menu; `/help` prints the same summary in the terminal.
+
+## Session and conversation
+
+```text
+/help              show help
+/quit, /exit       quit
+/clear             reset the conversation
+/save              save the current session
+/sessions          list saved sessions
+/resume [id|name|last]  resume a saved session (default last)
+/new [name]        start a new session
+/session [show|name <name>|log [n]|path]  inspect the current session
+```
+
+## Provider and model
+
+```text
+/model <name>      set the model
+/url <url>         set the provider base URL
+/key <key|clear>   set or clear the API key
+/system <text>     set the system prompt
+/reload            reload config and settings from disk/environment (session kept alive)
+```
+
+## Interface and shell
+
+```text
+/config            open the config menu (same as ESC)
+/shell <bash|pwsh> set the tool shell
+/shellmode auto|confirm  confirm every shell command (dangerous ones always confirm)
+/think show|hide   show or hide reasoning in the transcript
+/reasoning include|exclude  include or exclude reasoning in context
+/outside strict|allow  allow or reject paths outside the workspace
+```
+
+## Guards and context
+
+```text
+/maxctx <n>        set the maximum context size
+/maxsteps <n>      max assistant steps per turn
+/maxtoolcalls <n>  max tool calls per turn
+/maxrepeat <n>     max repeated identical tool calls
+/reserve <n>       context reserve tokens
+/toolchars <n>     max tool output characters
+/retries <n>       provider retry count
+/guard             show guard settings
+/compact           compact the conversation now
+/compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
+                   show or set compaction settings directly
+```
+
+## Memory
+
+```text
+/memory [list|show|add|note|set|pin|unpin|del|search|stats|path|export|on|off|limit]
+                   cross-session memory (sqlite store + generated MEMORY.md)
+```
+
+See [Cross-session memory](memory.md) for the full subcommand list.
+
+## Queue, logs, and status
+
+```text
+/queue [recover|clear]  show, recover, or clear queued messages
+/actions [show|path|clear]  show, locate, or clear the action log
+/debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging
+/status            show current settings
+/tools             list available tools
+```
+
+## Argument rules
+
+- Numeric arguments are validated: `/maxctx`, `/maxsteps`, `/maxtoolcalls`,
+  `/maxrepeat`, `/reserve`, `/toolchars`, `/retries`, `/compactcfg trigger` and
+  friends reject non-positive or non-integer input and leave the old value in
+  place.
+- `/compactcfg trigger` must be 1–100.
+- `/key clear` empties the key; `/memory set <id> field=value` accepts only the
+  documented fields.
+- Settings that are changed by a command are written to `~/.cucode/config.json`
+  immediately, so they survive a restart.

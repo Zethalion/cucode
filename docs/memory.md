@@ -1,0 +1,121 @@
+# Cross-session memory
+
+Sessions end, facts should not. cucode keeps a persistent memory store that is
+injected into the system prompt of every session.
+
+## Where it lives
+
+```text
+~/.cucode/memory.db     sqlite database — the source of truth
+~/.cucode/MEMORY.md     generated snapshot — rewritten on every change, do not hand-edit
+```
+
+The database is the source of truth because memory is written from many sessions
+(and by the model itself, through the `remember` tool). `MEMORY.md` is a readable
+mirror; hand edits to it are lost on the next write. Every mutation also appends
+an audit row, so `/memory show <id>` reports who changed what and when.
+
+## Shape of the store
+
+```text
+memories(id, kind, title, content, tags, source, pinned, created, updated)
+memory_events(n, mid, at, what)          -- audit trail
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `kind` | `note`, `preference`, `decision`, `fact`, or `reference` |
+| `title` | optional short label |
+| `content` | the fact itself; empty content is refused |
+| `tags` | comma-separated, lower-cased, `#` stripped |
+| `source` | provenance; defaults to the name of the session that wrote it |
+| `pinned` | pinned entries are always injected first |
+
+An unknown kind or empty content is rejected rather than silently stored.
+
+## Injection into the system prompt
+
+At the start of every turn the store is rendered into the system prompt: pinned
+entries first, then most recently updated, capped by `memoryMaxChars` so the
+store can never crowd out the task. Entries that did not fit are reported as a
+count. The block is rebuilt:
+
+- at startup and on every memory mutation,
+- on `/reload`, `/clear`, `/new`, `/resume`, `/system`, and config-menu save,
+- immediately after a successful `remember` tool call, so the model sees a memory
+  it just wrote on the next step of the same turn.
+
+Compaction always keeps `messages[0]`, so memory survives even when the
+conversation is summarized away.
+
+## Commands
+
+```text
+/memory                       summary, paths, and usage
+/memory list [kind]           list memories (pinned first, then newest)
+/memory show <id>             one memory plus its change history
+/memory add "<text>" [--kind=note|preference|decision|fact|reference] [--title=…] [--tags=a,b] [--pin]
+/memory note <id> "<text>"    append a line to an existing memory
+/memory set <id> field=value  edit kind, title, content, tags, source, pinned
+/memory pin <id>              keep a memory at the top of the injected block
+/memory unpin <id>            stop pinning it
+/memory del <id>              delete it
+/memory search <text>         case-insensitive search over every kind
+/memory stats                 counts by kind and last change
+/memory path                  show the database and snapshot paths
+/memory export                regenerate MEMORY.md without touching the DB
+/memory on | off              include memory in the system prompt
+/memory limit <chars>         injection budget (0 disables the block)
+```
+
+Quoted arguments keep their spaces: `--title="My title"` stores `My title`.
+
+## Model tools
+
+The model gets the same store through two tools:
+
+- `remember` — save a fact, preference, or decision that should outlive the session
+- `recall` — search older entries
+
+Both read and write the same database as `/memory`. See
+[Tools and files](tools-and-files.md).
+
+## Outside the TUI
+
+The store can also be driven directly, which is handy for seeding it:
+
+```powershell
+bun run src/memory.ts add "Bun 1.4.4 is the runtime" --kind=fact --pin
+bun run src/memory.ts list
+bun run src/memory.ts show 1
+bun run src/memory.ts search provider
+bun run src/memory.ts note 1 "extra detail"
+bun run src/memory.ts set 1 tags=runtime,env
+bun run src/memory.ts pin 1
+bun run src/memory.ts del 1
+bun run src/memory.ts stats
+bun run src/memory.ts sync
+```
+
+## Environment overrides
+
+Paths are overridable for tests and separate profiles:
+
+```text
+CUCODE_MEMORY_DIR       directory for memory.db and MEMORY.md
+CUCODE_MEMORY_DB        database file
+CUCODE_MEMORY_MD        snapshot file
+CUCODE_MEMORY           on/off: include memory in the system prompt
+CUCODE_MEMORY_MAX_CHARS injection budget in characters
+```
+
+## Limits
+
+- Search is a plain SQL `LIKE` substring match over title, content, tags, and
+  kind. It is case-insensitive but not semantic, and a multi-word query only
+  matches when the words appear together in order.
+- `/memory del` also deletes that memory's audit rows, and there is no undo and
+  no duplicate check: the model can save the same fact twice.
+- The memory block is part of `messages[0]`, which compaction always keeps, so a
+  large store with a generous budget permanently reduces the room left for
+  conversation. `/memory limit` and `/memory off` are the escape hatches.

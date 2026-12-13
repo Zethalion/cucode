@@ -1,0 +1,117 @@
+# Configuration
+
+## The config menu
+
+`ESC` (when idle) or `/config` opens the config menu. `Tab` / `↑` / `↓` move
+between fields, `Enter` saves, `ESC` discards. Editable fields:
+
+- Provider URL
+- API key (optional)
+- Model
+- Max context
+- Reasoning in context (`include` / `exclude`)
+- Shell mode (`auto` / `confirm`)
+- Compact trigger percentage
+- Compact keep tokens
+- Compact instructions
+- Memory inject (`on` / `off`)
+- Memory chars (injection budget)
+
+Values are validated on save: the provider URL and model must be non-empty, max
+context and compact keep must be positive integers, the trigger must be 1–100,
+memory chars must be a non-negative integer. A rejected save shows the reason and
+keeps the menu open.
+
+## The settings file
+
+Settings are saved to:
+
+```text
+~/.cucode/config.json
+```
+
+Every `/` command that changes a setting writes the file immediately. `/reload`
+re-reads it (plus the environment) while keeping the current session alive.
+
+## Defaults
+
+| Setting | Default |
+| ------- | ------- |
+| `providerUrl` | `http://127.0.0.1:8080/v1` |
+| `model` | `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs` |
+| `apiKey` | empty |
+| `maxContext` | 262,144 |
+| `shell` | `bash` |
+| `reasoningInContext` | false |
+| `showReasoning` | true |
+| `shellMode` | auto |
+| `allowOutsideWorkspace` | false |
+| `maxSteps` | 12 |
+| `maxToolCalls` | 24 |
+| `maxRepeatedCalls` | 3 |
+| `contextReserve` | 2,048 |
+| `maxToolOutputChars` | 6,000 |
+| `maxRetries` | 2 |
+| `compactTriggerPercent` | 80 |
+| `compactKeepTokens` | 8,192 |
+| `debugEnabled` | false |
+| `debugChannels` | api, stream, tool, compaction, queue, turn |
+| `memoryEnabled` | true |
+| `memoryMaxChars` | 4,000 |
+
+## Environment overrides
+
+Environment variables win over the saved file.
+
+```text
+CUCODE_PROVIDER_URL
+CUCODE_API_KEY
+CUCODE_MODEL
+CUCODE_MAX_CONTEXT
+CUCODE_SHELL
+CUCODE_GIT_BASH
+CUCODE_PWSH
+CUCODE_REASONING_IN_CONTEXT
+CUCODE_SHOW_REASONING
+CUCODE_SHELL_MODE
+CUCODE_ALLOW_OUTSIDE_WORKSPACE
+CUCODE_MAX_STEPS
+CUCODE_MAX_TOOL_CALLS
+CUCODE_MAX_REPEATED_CALLS
+CUCODE_CONTEXT_RESERVE
+CUCODE_MAX_TOOL_OUTPUT_CHARS
+CUCODE_MAX_RETRIES
+CUCODE_COMPACT_TRIGGER_PERCENT
+CUCODE_COMPACT_KEEP_TOKENS
+CUCODE_COMPACT_INSTRUCTIONS
+CUCODE_DEBUG
+CUCODE_DEBUG_CHANNELS
+CUCODE_MEMORY
+CUCODE_MEMORY_MAX_CHARS
+CUCODE_MEMORY_DIR
+CUCODE_MEMORY_DB
+CUCODE_MEMORY_MD
+```
+
+Boolean variables accept `1|true|yes|include|on` and `0|false|no|exclude|off`.
+
+## Guardrails
+
+| Setting | Default | Purpose |
+| ------- | ------- | ------- |
+| `/maxsteps` | 12 | Stop a turn after this many assistant steps |
+| `/maxtoolcalls` | 24 | Stop after this many tool calls |
+| `/maxrepeat` | 3 | Stop repeated identical tool calls |
+| `/reserve` | 2048 | Headroom before context compaction |
+| `/toolchars` | 6000 | Cap tool output characters |
+| `/retries` | 2 | Retry HTTP 429/5xx provider responses |
+| Compact trigger | 80 | Automatic compaction trigger, as a percentage of max context |
+| Compact keep | 8192 | Tokens of recent conversation to keep after compaction |
+| `/outside` | strict | Reject paths outside the workspace |
+| `/shellmode` | auto | `confirm` asks before every shell command |
+| Memory inject | on | Put cross-session memory into the system prompt |
+| Memory chars | 4000 | Character budget for the injected memory block |
+
+`/guard` prints the current values. Dangerous shell commands are always
+confirmed, even in `auto` mode; commands containing `allow-8080` or
+`OPENCODE_ALLOW_8080_KILL=1` bypass that prompt.
