@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, ShellChoice } from "./config";
 import { runShell } from "./shell";
+import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
 
 export const TOOL_DEFINITIONS = [
   {
@@ -112,6 +113,50 @@ export const TOOL_DEFINITIONS = [
           timeout: { type: "integer", description: "Timeout in milliseconds. Default 30000." },
         },
         required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "remember",
+      description:
+        "Save a fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db). It is injected into future sessions' system prompts. Do not store anything the repo already records.",
+      parameters: {
+        type: "object",
+        properties: {
+          content: { type: "string", description: "The fact to remember, one or two sentences." },
+          kind: {
+            type: "string",
+            enum: ["note", "preference", "decision", "fact", "reference"],
+            description: "Memory kind. Default note.",
+          },
+          title: { type: "string", description: "Short label for the memory. Optional." },
+          tags: { type: "string", description: "Comma-separated tags, e.g. build,test. Optional." },
+          pin: { type: "boolean", description: "Pin so it is always injected first. Default false." },
+        },
+        required: ["content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "recall",
+      description:
+        "Search the cross-session memory store. The most relevant memories are already in the system prompt; use this to dig for older ones.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Text to search across all memories." },
+          kind: {
+            type: "string",
+            enum: ["note", "preference", "decision", "fact", "reference", "all"],
+            description: "Limit to one kind. Default all.",
+          },
+          limit: { type: "integer", description: "Maximum matches to return. Default 10." },
+        },
+        required: ["query"],
       },
     },
   },
@@ -311,6 +356,40 @@ export async function runTool(
       const shell: ShellChoice = args.shell === "pwsh" ? "pwsh" : args.shell === "bash" ? "bash" : config.shell;
       const timeout = Number(args.timeout ?? 30_000);
       return runShell(command, shell, cwd, timeout, outputLimit);
+    }
+
+    case "remember": {
+      const content = String(args.content ?? "").trim();
+      if (!content) throw new Error("remember requires content");
+      const saved = addMemory({
+        content,
+        kind: String(args.kind ?? "note"),
+        title: String(args.title ?? ""),
+        tags: String(args.tags ?? ""),
+        pin: Boolean(args.pin),
+      });
+      return `Saved memory #${saved.id} [${saved.kind}]${saved.pinned ? " pinned" : ""}: ${saved.content}`;
+    }
+
+    case "recall": {
+      const query = String(args.query ?? "");
+      const kind = String(args.kind ?? "all");
+      if (kind !== "all" && !(MEMORY_KINDS as readonly string[]).includes(kind)) {
+        throw new Error(`recall: bad kind "${kind}". use: ${MEMORY_KINDS.join("|")}|all`);
+      }
+      const limit = Math.min(Math.max(1, Number(args.limit ?? 10)), 50);
+      const matches = searchMemories(query, kind).slice(0, limit);
+      if (!matches.length) return `(no memories matching "${query}")`;
+      return truncate(
+        matches
+          .map(
+            (m) =>
+              `#${m.id} [${m.kind}]${m.pinned ? " pinned" : ""} ${m.title ? `${m.title}: ` : ""}${m.content}` +
+              `${m.tags ? ` (${m.tags})` : ""}  updated ${m.updated}`,
+          )
+          .join("\n"),
+        outputLimit,
+      );
     }
 
     default:

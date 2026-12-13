@@ -31,7 +31,12 @@ const proc = Bun.spawn(["bun", main], {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function statusLine(slice: string): string {
-  const clean = slice.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  // Take the text of the last positioned line update (the status row is the
+  // last row written), falling back to the final newline-delimited line for
+  // full redraws.
+  const parts = slice.split(/\x1b\[\d+;1H/);
+  const last = parts[parts.length - 1] ?? "";
+  const clean = last.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
   const lines = clean.split("\n");
   return lines[lines.length - 1] ?? "";
 }
@@ -48,6 +53,11 @@ const baseline2 = output.length;
 proc.terminal.write("\x1b[4~");
 await wait(200);
 const endShown = !statusLine(output.slice(baseline2)).includes("↑");
+
+// The scrollbar lives in the last column, so it only survives if the writer never
+// emits ESC[K after a full-width row (that erase eats the bar, or the next row).
+const barAfterPageUp = /[│█]/.test(output.slice(baseline, baseline2));
+const barAfterEnd = /[│█]/.test(output.slice(baseline2));
 
 const baseline3 = output.length;
 proc.terminal.write("\x1b[1~");
@@ -84,6 +94,8 @@ await proc.exited;
 
 console.log("--- checks ---");
 console.log("PageUp scrolls:", pageUpShown);
+console.log("scrollbar drawn after PageUp:", barAfterPageUp);
+console.log("scrollbar drawn after End:", barAfterEnd);
 console.log("End jumps to bottom:", endShown);
 console.log("Home jumps to top:", homeShown);
 console.log("End jumps to bottom again:", endAgainShown);

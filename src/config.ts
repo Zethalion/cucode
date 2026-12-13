@@ -27,6 +27,8 @@ export interface Config {
   compactInstructions: string;
   debugEnabled: boolean;
   debugChannels: string[];
+  memoryEnabled: boolean;
+  memoryMaxChars: number;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -67,6 +69,8 @@ const DEFAULTS: Config = {
     "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
   debugEnabled: false,
   debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn"],
+  memoryEnabled: true,
+  memoryMaxChars: 4_000,
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -135,6 +139,10 @@ export function loadConfig(): Config {
           (channel): channel is string => typeof channel === "string" && channel.trim(),
         );
       }
+      if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
+      if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
+        config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
+      }
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -185,6 +193,13 @@ export function loadConfig(): Config {
       .split(",")
       .map((channel) => channel.trim())
       .filter((channel) => channel.length > 0);
+  }
+  if (process.env.CUCODE_MEMORY !== undefined) {
+    config.memoryEnabled = envBool("CUCODE_MEMORY", config.memoryEnabled);
+  }
+  if (process.env.CUCODE_MEMORY_MAX_CHARS !== undefined) {
+    const n = Number(process.env.CUCODE_MEMORY_MAX_CHARS);
+    if (Number.isFinite(n) && n >= 0) config.memoryMaxChars = Math.floor(n);
   }
 
   return config;

@@ -32,15 +32,38 @@ import {
   type DebugChannel,
 } from "./debug";
 import {
+  MEMORY_DB_PATH,
+  MEMORY_KINDS,
+  MEMORY_MD_PATH,
+  addMemory,
+  countMemories,
+  deleteMemory,
+  getMemory,
+  listMemories,
+  memoryEvents,
+  memoryPaths,
+  memoryStats,
+  noteMemory,
+  parseMemoryArgs,
+  renderMemoryBlock,
+  searchMemories,
+  setMemorySource,
+  setPinned,
+  syncMemoryMd,
+  updateMemory,
+} from "./memory";
+import {
   filePopupHeight,
   renderInputBox,
   renderScreen,
   renderTranscript,
+  rowUpdate,
   type ClickRegion,
   type Entry,
   type FilePopupState,
   type MenuField,
   type MenuState,
+  type ScrollbarInfo,
 } from "./ui";
 import { decodeKeys, type Key } from "./keys";
 
@@ -77,6 +100,7 @@ const SLASH_COMMANDS = [
   "save",
   "debug",
   "actions",
+  "memory",
   "guard",
   "system",
   "status",
@@ -133,7 +157,10 @@ const state: AppState = {
 };
 
 state.tokensUsed = estimateContextTokens(state.messages);
+setMemorySource(state.session.name);
+applySystemPrompt();
 let compacting = false;
+let escPending = false;
 let fileIndex: string[] | null = null;
 
 const FILE_POPUP_LIMIT = 10;
@@ -141,6 +168,29 @@ const FILE_POPUP_LIMIT = 10;
 function logAction(event: string, data?: unknown): void {
   actionCall(event, data);
   appendSessionLog(state.session.id, event, data);
+}
+
+/**
+ * The system prompt is the config prompt plus the cross-session memory block. Memory lives
+ * in sqlite, so the prompt has to be rebuilt whenever the store or the config changes.
+ */
+function systemPromptText(): string {
+  if (!config.memoryEnabled) return config.systemPrompt;
+  const block = renderMemoryBlock(config.memoryMaxChars);
+  return block ? `${config.systemPrompt}\n\n${block}` : config.systemPrompt;
+}
+
+function applySystemPrompt(): void {
+  state.messages[0] = { role: "system", content: systemPromptText() };
+  state.tokensUsed = estimateContextTokens(state.messages);
+}
+
+/** Shared tail for every memory mutation: refresh the prompt, log it, tell the user. */
+function memoryChanged(summary: string, detail?: unknown): void {
+  applySystemPrompt();
+  saveCurrentSession();
+  logAction("memory_change", { change: summary, detail });
+  debugCall(config, "memory", "change", { change: summary, detail });
 }
 
 function saveCurrentSession(): void {
@@ -174,6 +224,9 @@ function restoreSession(record: SessionRecord): void {
   state.messages = record.messages.length
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
+  // The saved system message is a snapshot; memory may have moved on since it was written.
+  state.messages[0] = { role: "system", content: systemPromptText() };
+  setMemorySource(record.name);
   state.entries = record.entries;
   state.history = record.history;
   state.queue = record.queue;
@@ -195,7 +248,8 @@ function startNewSession(name?: string): void {
   }
 
   state.session = createSession(name);
-  state.messages = [{ role: "system", content: config.systemPrompt }];
+  state.messages = [{ role: "system", content: systemPromptText() }];
+  setMemorySource(state.session.name);
   state.entries = [];
   state.history = [];
   state.historyIndex = 0;
@@ -543,6 +597,7 @@ let lastRows = 0;
 let lastCols = 0;
 let lastTranscriptLength = 0;
 let clickRegions: ClickRegion[] = [];
+let scrollbarInfo: ScrollbarInfo | null = null;
 
 function cols(): number {
   return Math.max(20, Number(process.stdout.columns) || Number(process.env.COLUMNS) || 100);
@@ -602,23 +657,25 @@ function drawNow(): void {
   });
 
   clickRegions = screen.clickRegions;
+  scrollbarInfo = screen.scrollbar;
   const lines = screen.lines;
 
   if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
-    process.stdout.write("\x1b[H\x1b[2J");
-    process.stdout.write(lines.join("\n"));
+    const chunks = ["\x1b[H\x1b[2J"];
+    for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, lines[i]));
+    process.stdout.write(chunks.join(""));
     lastLines = lines;
     lastRows = r;
     lastCols = c;
   } else {
+    const chunks: string[] = [];
     for (let i = 0; i < lines.length; i += 1) {
       if (lines[i] !== lastLines[i]) {
-        process.stdout.write(`\x1b[${i + 1};1H`);
-        process.stdout.write(lines[i]);
-        process.stdout.write("\x1b[K");
+        chunks.push(rowUpdate(i + 1, lines[i]));
         lastLines[i] = lines[i];
       }
     }
+    if (chunks.length) process.stdout.write(chunks.join(""));
   }
 
   process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
@@ -673,6 +730,16 @@ function openMenu(): void {
         key: "compactInstructions",
         label: "Compact instr",
         value: config.compactInstructions,
+      },
+      {
+        key: "memoryEnabled",
+        label: "Memory inject",
+        value: config.memoryEnabled ? "on" : "off",
+      },
+      {
+        key: "memoryMaxChars",
+        label: "Memory chars",
+        value: String(config.memoryMaxChars),
       },
     ],
     index: 0,
@@ -745,6 +812,19 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const memoryValue = get("memoryEnabled").trim().toLowerCase();
+  const memoryMaxChars = Number(get("memoryMaxChars").trim());
+
+  if (memoryValue !== "on" && memoryValue !== "off") {
+    menu.notice = "Memory inject must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
+  if (!Number.isInteger(memoryMaxChars) || memoryMaxChars < 0) {
+    menu.notice = "Memory chars must be a non-negative integer.";
+    drawNow();
+    return;
+  }
 
   config.providerUrl = providerUrl;
   config.model = model;
@@ -755,7 +835,11 @@ function saveMenu(): void {
   config.compactTriggerPercent = compactTrigger;
   config.compactKeepTokens = compactKeep;
   config.compactInstructions = compactInstructions;
+  config.memoryEnabled = memoryValue === "on";
+  config.memoryMaxChars = memoryMaxChars;
   saveConfig(config);
+  applySystemPrompt();
+  state.tokensUsed = estimateContextTokens(state.messages);
 
   state.menu = null;
   info(`Config saved to ${CONFIG_FILE}`);
@@ -930,6 +1014,17 @@ function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number;
   // Left mouse button press toggles file-read boxes.
   if (key.button !== 0) return;
 
+  // Left click on the transcript scrollbar column jumps the view.
+  const sb = scrollbarInfo;
+  if (sb && key.x === sb.col && key.y >= sb.top && key.y < sb.top + sb.height) {
+    const row = key.y - sb.top;
+    const maxStart = Math.max(0, sb.total - sb.area);
+    const newStart = Math.min(maxStart, Math.max(0, sb.start + (row - sb.thumbTop)));
+    state.scrollOffset = Math.min(maxScrollOffset(), Math.max(0, sb.total - sb.area - newStart));
+    drawNow();
+    return;
+  }
+
   const region = clickRegions.find(
     (candidate) => key.y >= candidate.start && key.y <= candidate.end,
   );
@@ -947,6 +1042,8 @@ function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number;
 }
 
 function handleKey(key: Key): void {
+  if (key.kind !== "esc") escPending = false;
+
   if (key.kind === "mouse") {
     handleMouse(key);
     return;
@@ -1023,6 +1120,24 @@ function handleKey(key: Key): void {
   }
 
   if (key.kind === "esc") {
+    if (state.streaming) {
+      // First ESC arms the interrupt, second consecutive ESC aborts the
+      // reply. When the stream stops, a single ESC opens the config menu.
+      if (escPending) {
+        escPending = false;
+        state.abort?.abort();
+        info("Interrupting generation.");
+      } else {
+        escPending = true;
+        info("Press ESC again to interrupt.");
+        drawNow();
+      }
+      return;
+    }
+    if (compacting) {
+      info("Compaction in progress. ESC opens the config menu when idle.");
+      return;
+    }
     openMenu();
     return;
   }
@@ -1268,6 +1383,8 @@ function handleSlash(line: string): void {
           "  /save               save the current session",
           "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
           "  /actions [show|path|clear]  show, locate, or clear the action log",
+          "  /memory [list|show|add|note|set|pin|unpin|del|search|stats|path|export|on|off|limit]",
+          "                    cross-session memory (sqlite + generated MEMORY.md)",
           "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
           "  /guard             show guard settings",
           "  /system <text>     set the system prompt",
@@ -1278,7 +1395,7 @@ function handleSlash(line: string): void {
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
+          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
         ].join("\n"),
       );
       return;
@@ -1289,7 +1406,7 @@ function handleSlash(line: string): void {
       return;
 
     case "clear":
-      state.messages = [{ role: "system", content: config.systemPrompt }];
+      state.messages = [{ role: "system", content: systemPromptText() }];
       state.entries = [];
       state.tokensUsed = estimateContextTokens(state.messages);
       state.speed = null;
@@ -1310,7 +1427,7 @@ function handleSlash(line: string): void {
 
     case "reload": {
       config = loadConfig();
-      state.messages[0] = { role: "system", content: config.systemPrompt };
+      applySystemPrompt();
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
       state.filePopup = null;
@@ -1817,6 +1934,280 @@ function handleSlash(line: string): void {
       return;
     }
 
+    case "memory": {
+      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
+      const arg = rest.slice(sub.length).trim();
+      const usage =
+        [
+          "Usage: /memory [command]",
+          "  (none)                summary and paths",
+          "  list [kind]           list memories (newest/pinned first)",
+          "  show <id>             show one memory with its history",
+          '  add "<text>" [--kind=note|preference|decision|fact|reference] [--title=] [--tags=a,b] [--pin]',
+          '  note <id> "<text>"    append a line to a memory',
+          "  set <id> field=value  edit kind|title|content|tags|source|pinned",
+          "  pin <id> | unpin <id> keep a memory at the top of the injected block",
+          "  del <id>              delete a memory",
+          "  search <text>         search every memory, all kinds",
+          "  stats | path | export regenerate MEMORY.md",
+          "  on | off              include memory in the system prompt",
+          "  limit <chars>         injection budget",
+        ].join("\n");
+
+      if (!sub) {
+        const paths = memoryPaths();
+        info(
+          [
+            `memories: ${countMemories()} (injection: ${config.memoryEnabled ? "on" : "off"}, budget ${config.memoryMaxChars} chars)`,
+            `db:  ${paths.db}`,
+            `md:  ${paths.md} (generated snapshot)`,
+            usage,
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "list") {
+        if (arg && arg !== "all" && !(MEMORY_KINDS as readonly string[]).includes(arg)) {
+          info(`Unknown memory kind "${arg}". use: ${MEMORY_KINDS.join("|")}`);
+          return;
+        }
+        const rows = listMemories(arg || undefined);
+        if (!rows.length) {
+          info(arg ? `No memories of kind "${arg}".` : "No memories yet. Add one with /memory add \"...\".");
+        } else {
+          info(
+            [
+              `${rows.length} memor${rows.length === 1 ? "y" : "ies"}${arg ? ` [${arg}]` : ""}:`,
+              ...rows
+                .slice(0, 30)
+                .map(
+                  (r) =>
+                    `  #${String(r.id).padEnd(4)}${r.pinned ? " PIN" : "   "} ${r.kind.padEnd(11)} ${
+                      r.title ? `${r.title}: ` : ""
+                    }${r.content.replace(/\s+/g, " ").slice(0, 100)}`,
+                ),
+              rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          );
+        }
+        return;
+      }
+
+      if (sub === "search") {
+        if (!arg) {
+          info("Usage: /memory search <text>");
+          return;
+        }
+        const rows = searchMemories(arg);
+        info(
+          rows.length
+            ? [
+                `${rows.length} match(es) for "${arg}":`,
+                ...rows
+                  .slice(0, 30)
+                  .map(
+                    (r) =>
+                      `  #${String(r.id).padEnd(4)}${r.pinned ? " PIN" : "   "} ${r.kind.padEnd(11)} ${
+                        r.title ? `${r.title}: ` : ""
+                      }${r.content.replace(/\s+/g, " ").slice(0, 100)}`,
+                  ),
+              ].join("\n")
+            : `No memories match "${arg}".`,
+        );
+        return;
+      }
+
+      if (sub === "show") {
+        const id = Number(arg);
+        if (!Number.isInteger(id) || id <= 0) {
+          info("Usage: /memory show <id>");
+          return;
+        }
+        const found = getMemory(id);
+        if (!found) {
+          info(`No memory #${id}.`);
+          return;
+        }
+        const events = memoryEvents(id);
+        info(
+          [
+            `#${found.id}  [${found.kind}]${found.pinned ? "  pinned" : ""}`,
+            found.title ? `title  : ${found.title}` : "",
+            `content: ${found.content}`,
+            found.tags ? `tags   : ${found.tags}` : "",
+            found.source ? `source : ${found.source}` : "",
+            `created: ${found.created}   updated: ${found.updated}`,
+            events.length ? "history:" : "",
+            ...events.map((e) => `  ${e.at}  ${e.what}`),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "add") {
+        const parsed = parseMemoryArgs(arg);
+        if (!parsed.text.trim()) {
+          info('Usage: /memory add "<text>" [--kind=...] [--title=...] [--tags=a,b] [--pin]');
+          return;
+        }
+        try {
+          const saved = addMemory({
+            content: parsed.text,
+            kind: parsed.flags.kind,
+            title: parsed.flags.title,
+            tags: parsed.flags.tags,
+            source: parsed.flags.source,
+            pin: parsed.pin,
+          });
+          memoryChanged("add", { id: saved.id, kind: saved.kind });
+          info(`Saved memory #${saved.id} [${saved.kind}]${saved.pinned ? " pinned" : ""}.`);
+        } catch (error) {
+          info(`memory: ${(error as Error).message}`);
+        }
+        return;
+      }
+
+      if (sub === "note") {
+        const id = Number((arg.split(/\s+/)[0] ?? "").trim());
+        const text = arg.slice(String(arg.split(/\s+/)[0] ?? "").length).trim();
+        if (!Number.isInteger(id) || id <= 0 || !text) {
+          info('Usage: /memory note <id> "<text>"');
+          return;
+        }
+        try {
+          noteMemory(id, parseMemoryArgs(text).text || text);
+          memoryChanged("note", { id });
+          info(`Noted #${id}.`);
+        } catch (error) {
+          info(`memory: ${(error as Error).message}`);
+        }
+        return;
+      }
+
+      if (sub === "set") {
+        const parts = arg.split(/\s+/);
+        const id = Number(parts[0] ?? "");
+        const patch: Record<string, unknown> = {};
+        for (const token of parts.slice(1)) {
+          const eq = token.indexOf("=");
+          if (eq < 0) {
+            info(`memory: bad arg "${token}" (want field=value)`);
+            return;
+          }
+          const field = token.slice(0, eq).replace(/-/g, "_");
+          if (!["kind", "title", "content", "tags", "source", "pinned"].includes(field)) {
+            info(`memory: bad field "${field}". use: kind, title, content, tags, source, pinned`);
+            return;
+          }
+          const value = token.slice(eq + 1);
+          patch[field] = field === "pinned" ? /^(1|true|yes|on)$/i.test(value) : value;
+        }
+        if (!Number.isInteger(id) || id <= 0 || !Object.keys(patch).length) {
+          info("Usage: /memory set <id> field=value ...");
+          return;
+        }
+        try {
+          updateMemory(id, patch as never);
+          memoryChanged("set", { id, fields: Object.keys(patch) });
+          info(`Updated #${id}.`);
+        } catch (error) {
+          info(`memory: ${(error as Error).message}`);
+        }
+        return;
+      }
+
+      if (sub === "pin" || sub === "unpin") {
+        const id = Number(arg);
+        if (!Number.isInteger(id) || id <= 0) {
+          info(`Usage: /memory ${sub} <id>`);
+          return;
+        }
+        try {
+          setPinned(id, sub === "pin");
+          memoryChanged(sub, { id });
+          info(`${sub === "pin" ? "Pinned" : "Unpinned"} #${id}.`);
+        } catch (error) {
+          info(`memory: ${(error as Error).message}`);
+        }
+        return;
+      }
+
+      if (sub === "del" || sub === "rm") {
+        const id = Number(arg);
+        if (!Number.isInteger(id) || id <= 0) {
+          info("Usage: /memory del <id>");
+          return;
+        }
+        if (!deleteMemory(id)) {
+          info(`No memory #${id}.`);
+          return;
+        }
+        memoryChanged("del", { id });
+        info(`Deleted memory #${id}.`);
+        return;
+      }
+
+      if (sub === "stats") {
+        const s = memoryStats();
+        info(
+          [
+            `memories: ${s.total}  pinned: ${s.pinned}`,
+            ...Object.entries(s.byKind).map(([kind, n]) => `  ${kind.padEnd(11)} ${n}`),
+            `last change: ${s.updated || "(never)"}`,
+            `injection: ${config.memoryEnabled ? "on" : "off"} (budget ${config.memoryMaxChars} chars)`,
+            `db: ${MEMORY_DB_PATH}`,
+            `md: ${MEMORY_MD_PATH}`,
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "path") {
+        const paths = memoryPaths();
+        info(`Memory db:  ${paths.db}\nMemory md:  ${paths.md} (generated, do not hand-edit)`);
+        return;
+      }
+
+      if (sub === "export" || sub === "sync") {
+        syncMemoryMd();
+        logAction("memory_export", { md: MEMORY_MD_PATH });
+        info(`Regenerated ${MEMORY_MD_PATH} from ${MEMORY_DB_PATH}.`);
+        return;
+      }
+
+      if (sub === "on" || sub === "off") {
+        config.memoryEnabled = sub === "on";
+        saveConfig(config);
+        applySystemPrompt();
+        saveCurrentSession();
+        logAction("memory_toggle", { enabled: config.memoryEnabled });
+        info(`Cross-session memory injection ${sub === "on" ? "enabled" : "disabled"}.`);
+        return;
+      }
+
+      if (sub === "limit") {
+        const n = parseNonNegativeInt(arg);
+        if (n === null) {
+          info(`Current memory injection budget: ${config.memoryMaxChars} characters.`);
+        } else {
+          config.memoryMaxChars = n;
+          saveConfig(config);
+          applySystemPrompt();
+          saveCurrentSession();
+          info(`Memory injection budget set to ${n} characters.`);
+        }
+        return;
+      }
+
+      info(usage);
+      return;
+    }
+
     case "guard":
       info(
         [
@@ -1842,8 +2233,7 @@ function handleSlash(line: string): void {
         info(`Current system prompt: ${config.systemPrompt}`);
       } else {
         config.systemPrompt = rest;
-        state.messages[0] = { role: "system", content: rest };
-        state.tokensUsed = estimateContextTokens(state.messages);
+        applySystemPrompt();
         saveConfig(config);
         info("System prompt updated.");
       }
@@ -1870,6 +2260,7 @@ function handleSlash(line: string): void {
           `compact trigger: ${config.compactTriggerPercent}%`,
           `compact keep: ${config.compactKeepTokens}`,
           `workspace: ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
+          `memory: ${config.memoryEnabled ? "on" : "off"} (${countMemories()} entries, ${config.memoryMaxChars} chars)`,
           `config:     ${CONFIG_FILE}`,
         ].join("\n"),
       );
@@ -1974,6 +2365,7 @@ async function runTurn(): Promise<void> {
   if (state.streaming) return;
 
   state.streaming = true;
+  escPending = false;
   state.firstTokenAt = null;
   state.outputTokens = 0;
   state.speed = 0;
@@ -2164,6 +2556,12 @@ async function runTurn(): Promise<void> {
           outputLength: output.length,
           output: output.slice(0, 300),
         });
+        // A memory written mid-turn must reach the system prompt before the next step.
+        if (call.function.name === "remember" && !output.startsWith("Tool error")) {
+          applySystemPrompt();
+          logAction("memory_change", { change: "tool_remember" });
+          debugCall(config, "memory", "tool_remember", {});
+        }
         const fileRead = call.function.name === "read_file";
         state.entries.push({
           kind: "tool",
@@ -2197,6 +2595,7 @@ async function runTurn(): Promise<void> {
     }
   } finally {
     state.streaming = false;
+    escPending = false;
     state.abort = null;
     state.confirm = null;
     drawNow();

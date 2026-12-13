@@ -26,7 +26,9 @@ export type MenuFieldKey =
   | "shellMode"
   | "compactTriggerPercent"
   | "compactKeepTokens"
-  | "compactInstructions";
+  | "compactInstructions"
+  | "memoryEnabled"
+  | "memoryMaxChars";
 
 export interface MenuField {
   key: MenuFieldKey;
@@ -91,27 +93,121 @@ export function truncatePlain(text: string, width: number): string {
   return text.slice(0, Math.max(0, width - 1)) + "…";
 }
 
+export interface ScrollbarInfo {
+  col: number;
+  top: number;
+  height: number;
+  thumbTop: number;
+  thumbLen: number;
+  total: number;
+  area: number;
+  start: number;
+}
+
+const ANSI_SEQ = /\x1b\[[0-9;]*[A-Za-z]/;
+
+function visibleLength(text: string): number {
+  return text.replace(new RegExp(ANSI_SEQ.source, "g"), "").length;
+}
+
+/**
+ * Build the escape sequence that replaces one screen row.
+ *
+ * The row is erased *before* the content is written and nothing is erased after.
+ * Transcript rows are padded to the full terminal width because the scrollbar
+ * occupies the last column, and a trailing `ESC[K` written from that last cell
+ * erases the bar itself on terminals that keep the cursor at the margin
+ * (xterm/mintty), or erases the following row on terminals that wrap immediately
+ * (Windows Terminal/ConPTY). Either way the scrollbar blinks out.
+ */
+export function rowUpdate(row: number, line: string): string {
+  return `\x1b[${row};1H\x1b[K${line}`;
+}
+
+function fitVisible(line: string, width: number): string {
+  if (width <= 0) return "";
+  let out = "";
+  let visible = 0;
+  let i = 0;
+  while (i < line.length && visible < width) {
+    if (line[i] === "\x1b") {
+      const rest = line.slice(i);
+      const match = ANSI_SEQ.exec(rest);
+      if (match && match.index === 0) {
+        out += match[0];
+        i += match[0].length;
+        continue;
+      }
+    }
+    out += line[i];
+    visible += 1;
+    i += 1;
+  }
+  if (visibleLength(line.slice(i)) > 0) out += RESET;
+  return out + " ".repeat(width - visible);
+}
+
+function splitVisible(text: string, n: number): { head: string; rest: string } {
+  let head = "";
+  let rest = "";
+  let visible = 0;
+  let state = "";
+  let i = 0;
+  let split = false;
+  while (i < text.length) {
+    if (text[i] === "\x1b") {
+      const match = ANSI_SEQ.exec(text.slice(i));
+      if (match && match.index === 0) {
+        state = match[0] === RESET ? "" : state + match[0];
+        if (split) rest += match[0];
+        else head += match[0];
+        i += match[0].length;
+        continue;
+      }
+    }
+    if (!split && visible < n) {
+      head += text[i];
+      visible += 1;
+      i += 1;
+      continue;
+    }
+    if (!split) {
+      split = true;
+      rest = state;
+    }
+    rest += text[i];
+    i += 1;
+  }
+  return { head, rest };
+}
+
 function wrapText(text: string, width: number): string[] {
   const w = Math.max(1, width);
   const result: string[] = [];
   for (const raw of text.split("\n")) {
-    if (raw.length <= w) {
+    if (visibleLength(raw) <= w) {
       result.push(raw);
       continue;
     }
     const tokens = raw.split(/(\s+)/).filter((token) => token.length > 0);
     let current = "";
+    let currentLen = 0;
     for (const token of tokens) {
-      if (current.length + token.length <= w) {
+      const tokenLen = visibleLength(token);
+      if (currentLen + tokenLen <= w) {
         current += token;
+        currentLen += tokenLen;
       } else {
         if (current.trim().length > 0) {
           result.push(current.replace(/\s+$/, ""));
         }
         current = token;
-        while (current.length > w) {
-          result.push(current.slice(0, w));
-          current = current.slice(w);
+        currentLen = tokenLen;
+        while (currentLen > w) {
+          const { head, rest } = splitVisible(current, w);
+          result.push(head);
+          current = rest;
+          currentLen = visibleLength(rest);
         }
       }
     }
@@ -176,6 +272,102 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
   return lines;
 }
 
+const MD_BOLD = "\x1b[1m";
+const MD_BOLD_OFF = "\x1b[22m";
+const MD_ITALIC = "\x1b[3m";
+const MD_ITALIC_OFF = "\x1b[23m";
+const MD_STRIKE = "\x1b[9m";
+const MD_STRIKE_OFF = "\x1b[29m";
+const MD_CODE = "\x1b[33m";
+const MD_CODEBLOCK = "\x1b[32m";
+const MD_HEADING = "\x1b[1;96m";
+const MD_LINK = "\x1b[4;94m";
+const MD_URL = "\x1b[90m";
+const MD_BULLET = "\x1b[93m";
+const MD_QUOTE = "\x1b[90m";
+
+const INLINE_MD_RE =
+  /`([^`\n]+)`|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|(?<!\*)\*([^*\n]+)\*(?!\*)|(?<![\w_])__([^_\n]+)__(?![\w_])|(?<![\w_])_([^_\n]+)_(?![\w_])|~~([^~\n]+)~~|\[([^\]\n]+)\]\(([^)\n]+)\)/g;
+
+function styleInline(text: string, base: string): string {
+  return text.replace(
+    INLINE_MD_RE,
+    (
+      match,
+      code,
+      boldItalic,
+      starBold,
+      starItalic,
+      underBold,
+      underItalic,
+      strike,
+      linkText,
+      linkUrl,
+    ) => {
+      if (code !== undefined) return `${MD_CODE}${code}${RESET}${base}`;
+      if (boldItalic !== undefined) {
+        return `${MD_BOLD}${MD_ITALIC}${boldItalic}${MD_ITALIC_OFF}${MD_BOLD_OFF}${base}`;
+      }
+      const bold = starBold ?? underBold;
+      if (bold !== undefined) return `${MD_BOLD}${bold}${MD_BOLD_OFF}${base}`;
+      const italic = starItalic ?? underItalic;
+      if (italic !== undefined) return `${MD_ITALIC}${italic}${MD_ITALIC_OFF}${base}`;
+      if (strike !== undefined) return `${MD_STRIKE}${strike}${MD_STRIKE_OFF}${base}`;
+      if (linkText !== undefined) {
+        return `${MD_LINK}${linkText}${RESET}${base}${MD_URL}(${linkUrl})${RESET}${base}`;
+      }
+      return match;
+    },
+  );
+}
+
+function renderMarkdown(text: string, base: string, width: number): string[] {
+  const lines: string[] = [];
+  let inCode = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(raw)) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      lines.push(`${MD_CODEBLOCK}${raw}${RESET}${base}`);
+      continue;
+    }
+    if (raw.trim() && /^\s*(?:[-*_]\s*){3,}$/.test(raw)) {
+      lines.push(`${MD_QUOTE}${"─".repeat(Math.max(4, Math.min(width, 40)))}${RESET}${base}`);
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(raw);
+    if (heading) {
+      lines.push(
+        `${MD_HEADING}${heading[1]} ${styleInline(heading[2], MD_HEADING)}${RESET}${base}`,
+      );
+      continue;
+    }
+    const quote = /^\s*>\s?(.*)$/.exec(raw);
+    if (quote) {
+      lines.push(`${MD_QUOTE}│ ${styleInline(quote[1], MD_QUOTE)}${RESET}${base}`);
+      continue;
+    }
+    const bullet = /^(\s*)[-*+]\s+(.*)$/.exec(raw);
+    if (bullet) {
+      lines.push(
+        `${bullet[1]}${MD_BULLET}•${RESET}${base}${styleInline(bullet[2], base)}`,
+      );
+      continue;
+    }
+    const numbered = /^(\s*)(\d+)([.)])\s+(.*)$/.exec(raw);
+    if (numbered) {
+      lines.push(
+        `${numbered[1]}${MD_BULLET}${numbered[2]}${numbered[3]}${RESET}${base}${styleInline(numbered[4], base)}`,
+      );
+      continue;
+    }
+    lines.push(styleInline(raw, base));
+  }
+  return lines;
+}
+
 function renderEntry(entry: Entry, width: number, config: Config): string[] {
   if (entry.fileRead) return renderFileReadEntry(entry, width, config);
 
@@ -184,11 +376,17 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
   const label = ENTRY_LABEL[entry.kind] ?? "";
   const color = ENTRY_COLOR[entry.kind] ?? "";
   const contentWidth = Math.max(8, width - label.length);
-  const wrapped = wrapText(cleaned, contentWidth);
-  return wrapped.map((line, index) => {
-    const prefix = index === 0 ? label : " ".repeat(label.length);
-    return `${color}${prefix}${line}${RESET}`;
-  });
+  const styledLines = renderMarkdown(cleaned, color, contentWidth);
+
+  const lines: string[] = [];
+  for (const styled of styledLines) {
+    const wrapped = wrapText(styled, contentWidth);
+    for (const line of wrapped) {
+      const prefix = lines.length === 0 ? label : " ".repeat(label.length);
+      lines.push(`${color}${prefix}${line}${RESET}`);
+    }
+  }
+  return lines;
 }
 
 export function renderTranscriptDetailed(
@@ -456,6 +654,7 @@ export function renderScreen(state: ScreenState): {
   cursorRow: number;
   cursorCol: number;
   clickRegions: ClickRegion[];
+  scrollbar: ScrollbarInfo | null;
 } {
   const cols = Math.max(20, state.cols);
   const rows = Math.max(8, state.rows);
@@ -471,7 +670,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(renderStatus(state, cols));
 
     const cursorRow = Math.min(rows - 1, 2 + state.menu.index);
-    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions: [] };
+    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions: [], scrollbar: null };
   }
 
   const popupLines = state.filePopup
@@ -493,12 +692,44 @@ export function renderScreen(state: ScreenState): {
   const maxOffset = Math.max(0, transcript.length - area);
   const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
   const start = Math.max(0, transcript.length - area - offset);
-  for (let i = start; i < transcript.length; i += 1) lines.push(transcript[i]);
+  const visibleCount = Math.min(area, Math.max(0, transcript.length - start));
+
+  const showBar = maxOffset > 0 && visibleCount > 0;
+  const thumbLen = showBar
+    ? Math.max(1, Math.round((visibleCount / transcript.length) * visibleCount))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((start / Math.max(1, transcript.length - visibleCount)) * (visibleCount - thumbLen))
+    : 0;
+
+  for (let i = 0; i < visibleCount; i += 1) {
+    const line = transcript[start + i];
+    if (!showBar) {
+      lines.push(line);
+      continue;
+    }
+    const inThumb = i >= thumbTop && i < thumbTop + thumbLen;
+    const bar = inThumb ? "\x1b[97m█" : "\x1b[90m│";
+    lines.push(`${fitVisible(line, cols - 1)}${bar}${RESET}`);
+  }
+
+  const scrollbar: ScrollbarInfo | null = showBar
+    ? {
+        col: cols,
+        top: 2,
+        height: visibleCount,
+        thumbTop,
+        thumbLen,
+        total: transcript.length,
+        area: visibleCount,
+        start,
+      }
+    : null;
 
   const clickRegions: ClickRegion[] = [];
   for (const region of transcriptDetails.regions) {
     const regionStart = Math.max(region.start, start);
-    const regionEnd = Math.min(region.end, transcript.length - 1);
+    const regionEnd = Math.min(region.end, start + visibleCount - 1);
     if (regionStart <= regionEnd) {
       clickRegions.push({
         start: 2 + (regionStart - start),
@@ -523,5 +754,6 @@ export function renderScreen(state: ScreenState): {
     cursorRow: inputStart + inputBox.cursorRow + 1,
     cursorCol: inputBox.cursorCol,
     clickRegions,
+    scrollbar,
   };
 }
