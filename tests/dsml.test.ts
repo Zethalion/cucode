@@ -41,3 +41,53 @@ test("stream filter keeps split tags out of the output", () => {
   expect(filter.feed("ML|> world")).toBe(" world");
   expect(filter.flush().text).toBe("hello  world");
 });
+
+// --- DeepSeek native tool-call drafts (the family the model scribbles in
+// its reasoning). Closing tags are written with an escaped slash so this
+// file's own source does not trip the stripper. ---
+const close = (tag: string): string => "<" + "/" + tag + ">";
+
+test("strips whole <tool_call> drafts including argument values", () => {
+  const draft =
+    "let me run it. <tool_call>\n<function=shell>\n<parameter=command>\ncd /c/Apps && ls\n" +
+    close("parameter") + "\n" + close("function") + "\n" + close("tool_call") +
+    "\nthen I will check.";
+  const result = stripDSML(draft);
+  expect(result.text).toBe("let me run it. \nthen I will check.");
+  expect(result.text).not.toContain("cd /c/Apps");
+  expect(result.detected).toBe(true);
+});
+
+test("strips orphan tool-call tags from truncated drafts", () => {
+  const result = stripDSML(
+    "thinking <function=shell>cmd" + close("function") +
+    " and <parameter=timeout>5" + close("parameter") + " plus",
+  );
+  expect(result.text).toBe("thinking cmd and 5 plus");
+});
+
+test("leaves prose angle brackets and bare <function> alone", () => {
+  expect(stripDSML("a < b, the <function> hook, parameter=x").text).toBe(
+    "a < b, the <function> hook, parameter=x",
+  );
+});
+
+test("stream filter swallows a tool_call block split across chunks", () => {
+  const filter = new DSMLStreamFilter();
+  expect(filter.feed("plan: <tool_call><function=shell><parameter=command>")).toBe("plan: ");
+  expect(filter.feed("ls -la\n" + close("parameter") + "\n" + close("function"))).toBe("");
+  expect(filter.feed(close("tool_call") + " done")).toBe(" done");
+  expect(filter.flush().text).toBe("plan:  done");
+});
+
+test("stream filter handles a closer split mid-tag and a dangling block", () => {
+  const f1 = new DSMLStreamFilter();
+  f1.feed("x <tool_call>draft");
+  expect(f1.feed("<" + "/tool_")).toBe("");
+  expect(f1.feed("call>y")).toBe("y");
+  expect(f1.flush().text).toBe("x y");
+
+  const f2 = new DSMLStreamFilter();
+  f2.feed("a <tool_call>never closed");
+  expect(f2.flush().text).toBe("a ");
+});

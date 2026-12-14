@@ -6,6 +6,17 @@ const INVOKE_BLOCK_PATTERN =
 const PARAMETER_BLOCK_PATTERN =
   /<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\b([^>]*)>([\s\S]*?)<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>/gi;
 
+// DeepSeek's native tool-call markup: <tool_call> blocks with
+// <function=name> / <parameter=name> children. The model also DRAFTS these
+// inside its reasoning, where they are pure noise: whole blocks (including
+// the drafted argument values) and orphan tags from truncated drafts are
+// stripped before the text reaches the screen or the stored entry.
+const TOOL_CALL_BLOCK_PATTERN =
+  /<\s*tool_call\s*>[\s\S]*?<\s*\/\s*tool_call\s*>/gi;
+
+const TOOL_CALL_TAG_PATTERN =
+  /<\s*(?:\/?tool_call|\/(?:function|parameter)|function=[^>]*|parameter=[^>]*)\s*>/gi;
+
 export interface DSMLResult {
   text: string;
   tags: number;
@@ -41,10 +52,19 @@ function attribute(attrs: string, name: string): string | undefined {
  */
 export function stripDSML(input: string): DSMLResult {
   let tags = 0;
-  const text = input.replace(DSML_TAG_PATTERN, () => {
+  const dropped = input.replace(TOOL_CALL_BLOCK_PATTERN, () => {
     tags += 1;
     return "";
   });
+  const text = dropped
+    .replace(DSML_TAG_PATTERN, () => {
+      tags += 1;
+      return "";
+    })
+    .replace(TOOL_CALL_TAG_PATTERN, () => {
+      tags += 1;
+      return "";
+    });
 
   return { text, tags, detected: tags > 0 };
 }
@@ -126,6 +146,10 @@ export class DSMLStreamFilter {
   private pending = "";
   private emitted = "";
   private tags = 0;
+  // True while inside a <tool_call> block whose closer has not arrived: the
+  // model is drafting a tool call, and its argument values must not be
+  // emitted ahead of the closing tag.
+  private inCall = false;
 
   private clean(value: string): string {
     const result = stripDSML(value);
@@ -136,21 +160,54 @@ export class DSMLStreamFilter {
 
   feed(chunk: string): string {
     this.pending += chunk;
-    const lastOpen = this.pending.lastIndexOf("<");
+    let text = this.pending;
+
+    if (this.inCall) {
+      const close = /<\s*\/\s*tool_call\s*>/i.exec(text);
+      if (!close) {
+        // Still drafting: swallow, keeping only a possible split closer.
+        const lt = text.lastIndexOf("<");
+        this.pending = lt >= 0 && !text.slice(lt).includes(">") ? text.slice(lt) : "";
+        return "";
+      }
+      text = text.slice(close.index + close[0].length);
+      this.inCall = false;
+      this.tags += 1;
+    }
+
+    // Drop complete blocks (there may be several in one chunk).
+    let guard = 0;
+    while (guard++ < 64) {
+      const block = /<\s*tool_call\s*>[\s\S]*?<\s*\/\s*tool_call\s*>/i.exec(text);
+      if (!block) break;
+      text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
+      this.tags += 1;
+    }
+
+    // An unclosed opener: emit what precedes it, swallow the rest.
+    const open = /<\s*tool_call\s*>/i.exec(text);
+    if (open) {
+      const before = text.slice(0, open.index);
+      this.pending = "";
+      this.inCall = true;
+      return this.clean(before);
+    }
 
     // A trailing "<...>"-less fragment may be an incomplete DSML tag.
-    if (lastOpen >= 0 && !this.pending.slice(lastOpen).includes(">")) {
-      const output = this.pending.slice(0, lastOpen);
-      this.pending = this.pending.slice(lastOpen);
+    const lastOpen = text.lastIndexOf("<");
+    if (lastOpen >= 0 && !text.slice(lastOpen).includes(">")) {
+      const output = text.slice(0, lastOpen);
+      this.pending = text.slice(lastOpen);
       return this.clean(output);
     }
 
-    const output = this.pending;
     this.pending = "";
-    return this.clean(output);
+    return this.clean(text);
   }
 
   flush(): { text: string; tags: number } {
+    // A block that never closed: its drafted tail stays swallowed.
+    if (this.inCall) this.pending = "";
     const result = stripDSML(this.pending);
     this.tags += result.tags;
     this.emitted += result.text;

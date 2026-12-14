@@ -91,7 +91,7 @@ let ambiguousWide = false;
  * and a bell buried in it must not beep when the transcript is (re)drawn.
  */
 export function stripControls(text: string): string {
-  return text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+  return text.replace(/[\x00-\x08\x0b-\x1f\x7f\ufeff]/g, "");
 }
 
 export function setAmbiguousWide(on: boolean): void {  ambiguousWide = on;

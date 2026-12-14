@@ -55,10 +55,10 @@ test("titleExcerpt folds whitespace, clips long turns, and skips the system prom
 test("titleExcerpt caps total size and keeps the NEWEST exchanges", () => {
   const msgs = Array.from({ length: 40 }, (_, i) => ({
     role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
-    content: `${"filler ".repeat(30)}${i}`,
+    content: `T${i} ${"filler ".repeat(30)}`,
   }));
   const out = titleExcerpt(msgs, 20);
   expect(out.length).toBeLessThanOrEqual(4000);
-  expect(out).toContain("39"); // newest turn survived
-  expect(out).not.toContain("0\n"); // oldest turns were dropped
+  expect(out).toContain("T39 filler"); // newest turn survived (marker up front)
+  expect(out).not.toContain("T0 filler"); // oldest turns were dropped
 });
