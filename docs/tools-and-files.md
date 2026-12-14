@@ -67,7 +67,7 @@ it answers to:
 | Protocol | Terminals | How |
 | -------- | --------- | --- |
 | kitty graphics | kitty, WezTerm, ghostty, Konsole | cached RGBA images placed over cell rectangles (`ESC[?u` probe) |
-| Sixel | Windows Terminal (DA1 answers `;4`) | pixel bands at the cell grid from the `16t` size query |
+| Sixel | Windows Terminal (DA1 answers `;4`) | pixel bands at the cell grid from the `16t` size query; each ~48px band is its own DCS with its own 255-color median-cut palette, so tall images are effectively truecolor |
 | half-blocks | everything else | truecolor `▀` glyphs, 1px per column, 2px per row |
 
 Pin one with `CUCODE_IMAGE_PROTOCOL=kitty|sixel|blocks`.
