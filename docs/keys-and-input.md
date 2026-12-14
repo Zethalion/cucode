@@ -8,6 +8,7 @@
 | `Shift+Enter` | insert a newline into the input without submitting; the box grows one row per newline, up to 10 rows, then scrolls with the cursor |
 | Paste | multi-line pastes land in the input as one block (bracketed paste); press `Enter` to send |
 | `ESC` | close the `@` popup; while streaming press twice to interrupt the reply; otherwise open / close the config menu |
+| Click `cucode` (top left) | open the config menu; click again to close it |
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
 | `Home` / `End` | jump to the top / bottom of the transcript |
 | Mouse wheel | scroll the transcript up / down |

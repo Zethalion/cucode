@@ -50,7 +50,7 @@ export interface ClickRegion {
   /** True when the region is the tab's × (close/kill), not its body. */
   tabClose?: boolean;
   /** Header strip buttons: "+" new session, or ◀/▶ tab-scroll. */
-  headerAction?: "new" | "left" | "right";
+  headerAction?: "new" | "left" | "right" | "config";
   /** Optional inclusive 1-based column range; rows without these are full-width. */
   xStart?: number;
   xEnd?: number;
@@ -71,12 +71,15 @@ export type MenuFieldKey =
   | "debugEnabled"
   | "debugChannels"
   | "ambiguousWide"
-  | "mouseCapture";
+  | "mouseCapture"
+  | "about";
 
 export interface MenuField {
   key: MenuFieldKey;
   label: string;
   value: string;
+  /** Info-only row (About panel): typing does not change it. */
+  readonly?: boolean;
 }
 
 export interface MenuGroup {
@@ -935,8 +938,8 @@ export interface HeaderRegion {
   xEnd: number;
   tab?: TabInfo;
   close: boolean;
-  /** Non-tab buttons: the "+" new-session and the overflow scroll arrows. */
-  action?: "new" | "left" | "right";
+  /** Non-tab buttons: "+" new session, ◀/▶ tab-scroll, wordmark → config. */
+  action?: "new" | "left" | "right" | "config";
 }
 
 /**
@@ -994,6 +997,8 @@ export function renderHeaderTabs(
 
   const regions: HeaderRegion[] = [];
   let line = `\x1b[1;36m${prefix}${RESET}`;
+  // The "cucode" wordmark itself is a button: it opens the config menu.
+  regions.push({ xStart: 1, xEnd: prefix.length - 1, close: false, action: "config" });
   let x = prefix.length + 1;
   const arrow = (glyph: string, enabled: boolean, action: "left" | "right") => {
     // 3 columns wide, same background as the input box; dim when the arrow

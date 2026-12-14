@@ -13,10 +13,17 @@ describe("header tab strip", () => {
   test("fits: no arrows, bold + button right of the tabs", () => {
     const { line, regions } = renderHeaderTabs([session("first", 0), session("second", 1)], 100);
     const actions = regions.map((r) => r.action).filter(Boolean);
-    expect(actions).toEqual(["new"]);
+    expect(actions).toEqual(["config", "new"]);
     expect(line).toContain("\x1b[1m +");
     expect(line).not.toContain("◀");
     expect(line).not.toContain("▶");
+  });
+
+  test("the cucode wordmark is a config-menu button", () => {
+    const { regions } = renderHeaderTabs([session("first", 0)], 100);
+    const wordmark = regions.find((r) => r.action === "config")!;
+    expect(wordmark.xStart).toBe(1);
+    expect(wordmark.xEnd).toBe(6); // the six letters, not the trailing space
   });
 
   test("a stale scroll offset is ignored once the strip fits again", () => {

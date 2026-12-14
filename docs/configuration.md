@@ -2,8 +2,9 @@
 
 ## The config menu
 
-`ESC` (when idle) or `/config` opens the config menu. `Tab` / `↑` / `↓` move
-between fields, `Enter` saves, `ESC` discards. Editable fields:
+`ESC` (when idle), `/config`, or a click on the `cucode` wordmark at the top
+left opens the config menu (click the wordmark again to close it). `Tab` /
+`↑` / `↓` move between fields, `Enter` saves, `ESC` discards. Editable fields:
 
 - Provider URL
 - API key (optional)
@@ -16,6 +17,12 @@ between fields, `Enter` saves, `ESC` discards. Editable fields:
 - Compact instructions
 - Memory inject (`on` / `off`)
 - Memory chars (injection budget)
+
+The last submenu, **About**, is read-only: it shows the package version, the
+git commit the source was launched from, the project page
+(https://github.com/Zethalion/cucode), and the release check — cucode asks
+GitHub for the latest release once at startup and reports `up to date`,
+`NEW <tag>` when a newer release exists, or `check failed` when offline.
 
 Values are validated on save: the provider URL and model must be non-empty, max
 context and compact keep must be positive integers, the trigger must be 1–100,

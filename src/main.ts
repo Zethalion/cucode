@@ -3,6 +3,13 @@ import { createInterface } from "node:readline";
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import {
+  appVersion,
+  buildInfo,
+  fetchLatestRelease,
+  GITHUB_URL,
+  isNewer,
+} from "./about";
+import {
   IMAGE_THUMB_H,
   IMAGE_THUMB_W,
   imageCropFor,
@@ -1630,7 +1637,45 @@ function chatNote(text: string, st: AppState = state): void {
   drawNow();
 }
 
+// Release-update state for the About panel: checked once at startup, then
+// refreshed whenever the menu opens while a check is not already running.
+let updateCheck: { status: "checking" | "current" | "newer" | "failed" } = {
+  status: "checking",
+};
+let updateLatest = "";
+
+function updateText(): string {
+  switch (updateCheck.status) {
+    case "checking":
+      return "checking GitHub…";
+    case "current":
+      return `up to date (v${updateLatest || appVersion()})`;
+    case "newer":
+      return `NEW v${updateLatest} (you have v${appVersion()})`;
+    case "failed":
+      return "check failed (offline?)";
+  }
+}
+
+function startUpdateCheck(): void {
+  updateCheck = { status: "checking" };
+  void fetchLatestRelease().then((tag) => {
+    if (!tag) {
+      updateCheck = { status: "failed" };
+    } else {
+      updateLatest = tag.replace(/^v/, "");
+      updateCheck = { status: isNewer(updateLatest, appVersion()) ? "newer" : "current" };
+    }
+    // A menu left open while the answer arrives shows it right away.
+    const about = state.menu?.groups.find((g) => g.name === "About");
+    const field = about?.fields.find((f) => f.label === "Updates");
+    if (field) field.value = updateText();
+    if (state.menu) drawNow();
+  });
+}
+
 function openMenu(): void {
+  if (updateCheck.status === "failed") startUpdateCheck();
   state.menu = {
     open: true,
     groups: [
@@ -1712,6 +1757,15 @@ function openMenu(): void {
             label: "Debug chans",
             value: config.debugChannels.join(", "),
           },
+        ],
+      },
+      {
+        name: "About",
+        fields: [
+          { key: "about", label: "Version", value: appVersion(), readonly: true },
+          { key: "about", label: "Build", value: buildInfo(), readonly: true },
+          { key: "about", label: "GitHub", value: GITHUB_URL, readonly: true },
+          { key: "about", label: "Updates", value: updateText(), readonly: true },
         ],
       },
     ],
@@ -1923,6 +1977,12 @@ function handleMenuKey(key: Key): void {
 
   const field = currentField();
   if (!field) return;
+
+  if (field.readonly) {
+    menu.notice = "Read-only info.";
+    drawNow();
+    return;
+  }
 
   if (key.kind === "backspace") {
     field.value = field.value.slice(0, -1);
@@ -2146,7 +2206,17 @@ function handleMouse(key: {
         (candidate.xEnd === undefined || key.x <= candidate.xEnd),
     );
     if (region) {
-      if (region.headerAction === "new") {
+      if (region.headerAction === "config") {
+        // The wordmark toggles the config menu; closing this way discards
+        // unsaved edits, same as Esc.
+        if (state.menu) {
+          state.menu = null;
+          info("Config menu closed. Changes discarded.");
+          drawNow();
+        } else {
+          openMenu();
+        }
+      } else if (region.headerAction === "new") {
         startNewSession();
       } else if (region.headerAction === "left" || region.headerAction === "right") {
         const step = region.headerAction === "left" ? -1 : 1;
@@ -4522,15 +4592,6 @@ function hasVersionFlag(): boolean {
   return process.argv.slice(2).some((arg) => arg === "--version" || arg === "-v");
 }
 
-function appVersion(): string {
-  try {
-    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-    return typeof pkg.version === "string" && pkg.version ? pkg.version : "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
-
 /** Edit distance, used only to suggest a fix for mistyped flags. */
 function flagDistance(a: string, b: string): number {
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -4603,6 +4664,7 @@ function start(): void {
   }
   attachInput();
   startGraphicsProbe();
+  startUpdateCheck();
   drawNow();
 
   // Animated status spinner: while a turn is streaming or background shell
