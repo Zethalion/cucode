@@ -136,12 +136,17 @@ function killTargetsProtected(command: string, prot: ProtectedTargets): boolean 
 }
 
 export function isDangerousCommand(command: string, prot?: ProtectedTargets): boolean {
-  if (ALWAYS_DANGEROUS.some((pattern) => pattern.test(command))) return true;
-  if (RECURSIVE_DELETE_RE.some((pattern) => pattern.test(command))) {
+  // Quoted arguments are data, not verbs: grepping for "kill" or "rm -rf"
+  // must not read as a destructive command. The verb patterns match with
+  // quoted strings blanked; path/PID/name extraction still sees the full
+  // command, so a quoted target (taskkill /IM "bun.exe") stays conservative.
+  const verbs = command.replace(/"[^"]*"|'[^']*'/g, '""');
+  if (ALWAYS_DANGEROUS.some((pattern) => pattern.test(verbs))) return true;
+  if (RECURSIVE_DELETE_RE.some((pattern) => pattern.test(verbs))) {
     const paths = deletePathArgs(command);
     if (paths.length === 0 || !paths.every((path) => TEMP_PATH_RE.test(path))) return true;
   }
-  if (KILL_VERB_RE.test(command)) {
+  if (KILL_VERB_RE.test(verbs)) {
     if (!prot) return true; // no protection info: stay conservative
     return killTargetsProtected(command, prot);
   }
@@ -191,6 +196,10 @@ export interface ShellJob {
   result: string;
   finished: Promise<string>;
   extendTimeout(ms: number): void;
+  /** True when the user closed the job's tab; suppresses result delivery. */
+  killed: boolean;
+  /** Terminate the process; the finished promise still settles (exit code). */
+  kill(): void;
 }
 
 let nextJobId = 1;
@@ -225,6 +234,15 @@ export function startShell(
     done: false,
     result: "",
     finished: null as unknown as Promise<string>,
+    killed: false,
+    kill() {
+      job.killed = true;
+      try {
+        proc.kill();
+      } catch {
+        // already gone
+      }
+    },
     extendTimeout(ms: number) {
       if (job.done || !timer) return;
       clearTimeout(timer);

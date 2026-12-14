@@ -41,6 +41,14 @@ export interface ClickRegion {
   menuField?: number;
   /** Resume-picker hit region: index of the session row this region selects. */
   sessionIndex?: number;
+  /** Header tab strip: index of the session tab this region switches to. */
+  tabIndex?: number;
+  /** Header tab strip: shell job id (the × on a subtask tab kills it). */
+  jobId?: number;
+  /** Header tab strip: session tab that owns a subtask (body click switches). */
+  ownerIndex?: number;
+  /** True when the region is the tab's × (close/kill), not its body. */
+  tabClose?: boolean;
   /** Optional inclusive 1-based column range; rows without these are full-width. */
   xStart?: number;
   xEnd?: number;
@@ -152,6 +160,8 @@ export interface ScreenState {
   imagePopup?: { path: string; crop?: ImageCrop | null; zoom?: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup?: SessionPopupState | null;
+  /** Header tab strip: open sessions + running shell subtasks. */
+  tabs?: TabInfo[];
 }
 
 const RESET = "\x1b[0m";
@@ -879,9 +889,72 @@ export function fitTranscript(
   return { ...narrower, width: cols - 2, showBar: true };
 }
 
-function renderHeader(config: Config, cols: number): string {
-  const header = `cucode  ·  ${config.model}  ·  ESC config  ·  /help`;
-  return `\x1b[1;36m${truncatePlain(header, cols)}${RESET}`;
+/** One tab in the header strip: an open session or a running shell subtask. */
+export interface TabInfo {
+  kind: "session" | "shell";
+  label: string;
+  active: boolean;
+  /** Session tab streaming/compacting, or shell job still running. */
+  streaming: boolean;
+  /** A modal confirm on this tab is waiting for an answer. */
+  waiting?: boolean;
+  /** Session tab index (switch/close target). */
+  index?: number;
+  /** Shell job id (kill target). */
+  jobId?: number;
+  /** Session tab index that owns a shell job. */
+  owner?: number;
+}
+
+export interface HeaderRegion {
+  xStart: number;
+  xEnd: number;
+  tab: TabInfo;
+  close: boolean;
+}
+
+/**
+ * The header line: "cucode" plus one tab per open session and per running
+ * background shell job. Each tab is `mark label ×`; the body switches (or,
+ * for a subtask, jumps to its owning session) and the × closes / kills.
+ * Returns the clickable column ranges so the caller can route mouse presses.
+ */
+export function renderHeaderTabs(tabs: TabInfo[], cols: number): { line: string; regions: HeaderRegion[] } {
+  const prefix = "cucode ";
+  const budget = Math.max(0, cols - prefix.length);
+  // Shrink labels until the strip fits; drop trailing tabs if it still doesn't.
+  let labelMax = 20;
+  let shown = tabs;
+  const width = (t: TabInfo) => Math.min(displayWidth(t.label), labelMax) + 5;
+  const total = (list: TabInfo[]) => list.reduce((s, t) => s + width(t) + 1, 0);
+  while (total(tabs) > budget && labelMax > 4) labelMax -= 2;
+  if (total(tabs) > budget) {
+    let acc = 0;
+    shown = [];
+    for (const t of tabs) {
+      const w = width(t) + 1;
+      if (acc + w > budget - 4) break;
+      acc += w;
+      shown.push(t);
+    }
+  }
+  const dropped = tabs.length - shown.length;
+
+  const regions: HeaderRegion[] = [];
+  let line = `\x1b[1;36m${prefix}${RESET}`;
+  let x = prefix.length + 1;
+  for (const t of shown) {
+    const label = truncatePlain(t.label, labelMax);
+    const lw = displayWidth(label);
+    const mark = t.waiting ? "!" : t.streaming ? spinnerFrame() : t.kind === "shell" ? "$" : "o";
+    const style = t.active ? "\x1b[7m" : "\x1b[90m";
+    line += `${style}${mark} ${label} ×${RESET} `;
+    regions.push({ xStart: x, xEnd: x + lw + 1, tab: t, close: false });
+    regions.push({ xStart: x + lw + 3, xEnd: x + lw + 3, tab: t, close: true });
+    x += lw + 5;
+  }
+  if (dropped > 0) line += `\x1b[90m+${dropped}${RESET}`;
+  return { line, regions };
 }
 
 function formatNumber(n: number): string {
@@ -1456,7 +1529,19 @@ export function renderScreen(state: ScreenState): {
 } {
   const cols = Math.max(20, state.cols);
   const rows = Math.max(8, state.rows);
-  const lines: string[] = [renderHeader(state.config, cols)];
+  const header = renderHeaderTabs(state.tabs ?? [], cols);
+  const headerRegions: ClickRegion[] = header.regions.map((r) => ({
+    start: 1,
+    end: 1,
+    entryIndex: -1,
+    xStart: r.xStart,
+    xEnd: r.xEnd,
+    tabIndex: r.tab.kind === "session" ? r.tab.index : undefined,
+    jobId: r.tab.jobId,
+    ownerIndex: r.tab.owner,
+    tabClose: r.close,
+  }));
+  const lines: string[] = [header.line];
 
   if (state.menu?.open) {
     const menu = renderMenu(state.menu, cols, rows);
@@ -1490,7 +1575,7 @@ export function renderScreen(state: ScreenState): {
     }
 
     const cursorRow = Math.min(rows - 2, 1 + top + menu.cursorRow + 1);
-    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions, scrollbar: null };
+    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
   // Expanded image preview: centered over the chat area, like the menu popup.
@@ -1507,7 +1592,7 @@ export function renderScreen(state: ScreenState): {
       `\x1b[90m${truncatePlain("Esc or click anywhere to close", cols)}${RESET}`,
     );
     lines.push(renderStatus(state, cols));
-    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [], scrollbar: null };
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: headerRegions, scrollbar: null };
   }
 
   // Resume-session picker: centered over the chat area, like the menu popup.
@@ -1538,7 +1623,7 @@ export function renderScreen(state: ScreenState): {
       `\x1b[90m${truncatePlain("↑↓ select · Enter resume · Esc close", cols)}${RESET}`,
     );
     lines.push(renderStatus(state, cols));
-    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions, scrollbar: null };
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
   const suggestionPopup =
@@ -1606,7 +1691,7 @@ export function renderScreen(state: ScreenState): {
       }
     : null;
 
-  const clickRegions: ClickRegion[] = [];
+  const clickRegions: ClickRegion[] = [...headerRegions];
   for (const region of transcriptDetails.regions) {
     const regionStart = Math.max(region.start, start);
     const regionEnd = Math.min(region.end, start + visibleCount - 1);

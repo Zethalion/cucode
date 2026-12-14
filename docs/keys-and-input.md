@@ -23,6 +23,8 @@
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter` | save the config menu |
 | Left mouse click | expand or collapse a collapsed file-read box |
+| Header tab click | switch to that session tab (a subtask tab jumps to its owning session) |
+| Header `×` click | close a session tab, or kill a running shell subtask |
 
 ## The input box
 

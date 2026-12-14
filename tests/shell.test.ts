@@ -18,6 +18,17 @@ describe("shell approval gate (auto mode)", () => {
     }
   });
 
+  test("quoted search patterns are data, not verbs", () => {
+    // The real-world false positive: grepping the codebase for kill/rm
+    // wording must never arm the approval gate.
+    expect(isDangerousCommand("grep -n \"killed\\|kill()\" src/shell.ts", PROT)).toBe(false);
+    expect(isDangerousCommand("grep -rn \"rm -rf\" src/", PROT)).toBe(false);
+    expect(isDangerousCommand("echo \"git reset --hard\" | cat", PROT)).toBe(false);
+    expect(isDangerousCommand("sed -n '185,200p' src/shell.ts", PROT)).toBe(false);
+    // A quoted target on a real kill command stays conservative.
+    expect(isDangerousCommand("taskkill /IM \"bun.exe\" /F", PROT)).toBe(true);
+  });
+
   test("kills of other processes run freely", () => {
     for (const cmd of [
       "kill 9999",

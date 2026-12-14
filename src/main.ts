@@ -103,6 +103,7 @@ import {
   fitTranscript,
   renderInputBox,
   renderScreen,
+  TabInfo,
   renderTranscriptDetailed,
   rowUpdate,
   suggestionPopupHeight,
@@ -166,7 +167,14 @@ interface ConfirmState {
   resolve: (approved: boolean) => void;
 }
 
+// Session auto-naming state: "default" = still the generated timestamp name,
+// "heuristic" = titled from the first prompt (a model call may refine it),
+// "model" = titled by the model, "manual" = user renamed it (auto stops).
+type TitleState = "default" | "heuristic" | "model" | "manual";
+
 interface AppState {
+  /** Unique id; keys the transcript render cache so tabs never collide. */
+  uid: number;
   entries: Entry[];
   messages: ChatMessage[];
   tokensUsed: number;
@@ -194,6 +202,16 @@ interface AppState {
   entriesRev: number;
   /** Count of logged entries evicted from the in-memory window (paging floor). */
   pagedBase: number;
+  /** A manual /compact is rewriting this tab's messages. */
+  compacting: boolean;
+  /** First ESC of a double-ESC interrupt pressed in this tab. */
+  escPending: boolean;
+  /** Which kind of entry went into the queue last (user messages merge). */
+  lastQueueSource: "user" | "shell";
+  /** Protects unlogged entries of the in-flight step from eviction. */
+  evictFloor: number;
+  /** Session auto-naming state: "default" = generated name, "manual" = renamed. */
+  titleState: TitleState;
 }
 
 let config: Config = loadConfig();
@@ -267,42 +285,58 @@ function clearStatusNote(): void {
   drawNow();
 }
 
-const state: AppState = {
-  entries: [],
-  messages: [{ role: "system", content: config.systemPrompt }],
-  tokensUsed: 0,
-  speed: null,
-  streaming: false,
-  scrollOffset: 0,
-  queue: [],
-  input: "",
-  cursor: 0,
-  history: [],
-  historyIndex: 0,
-  session: createSession(),
-  menu: null,
-  confirm: null,
-  filePopup: null,
-  suggestions: null,
-  imagePopup: null,
-  sessionPopup: null,
-  abort: null,
-  firstTokenAt: null,
-  outputTokens: 0,
-  entriesRev: 0,
-  pagedBase: 0,
-};
+let nextTabUid = 1;
 
-state.tokensUsed = estimateContextTokens(state.messages);
+/** A fresh conversation state; each browser-style tab owns exactly one. */
+function createState(name?: string): AppState {
+  const st: AppState = {
+    uid: nextTabUid++,
+    entries: [],
+    messages: [{ role: "system", content: config.systemPrompt }],
+    tokensUsed: 0,
+    speed: null,
+    streaming: false,
+    scrollOffset: 0,
+    queue: [],
+    input: "",
+    cursor: 0,
+    history: [],
+    historyIndex: 0,
+    session: createSession(name),
+    menu: null,
+    confirm: null,
+    filePopup: null,
+    suggestions: null,
+    imagePopup: null,
+    sessionPopup: null,
+    abort: null,
+    firstTokenAt: null,
+    outputTokens: 0,
+    entriesRev: 0,
+    pagedBase: 0,
+    compacting: false,
+    escPending: false,
+    lastQueueSource: "user",
+    evictFloor: 0,
+    titleState: name?.trim() ? "manual" : "default",
+  };
+  st.tokensUsed = estimateContextTokens(st.messages);
+  return st;
+}
+
+// Open tabs: each holds a full AppState. `state` always points at the active
+// one; async turn code captures its own tab (`st`) so background tabs keep
+// receiving their streams after a switch.
+const tabs: AppState[] = [createState()];
+let activeTab = 0;
+let state: AppState = tabs[activeTab];
+
 setMemorySource(state.session.name);
 applySystemPrompt();
-let compacting = false;
-// Session auto-naming state: "default" = still the generated timestamp name,
-// "heuristic" = titled from the first prompt (a model call may refine it),
-// "model" = titled by the model, "manual" = user renamed it (auto stops).
-type TitleState = "default" | "heuristic" | "model" | "manual";
-let titleState: TitleState = "default";
-let escPending = false;
+// Session auto-naming state lives on each tab (AppState.titleState): "default"
+// = still the generated timestamp name, "heuristic" = titled from the first
+// prompt (a model call may refine it), "model" = titled by the model,
+// "manual" = user renamed it (auto stops).
 let fileIndex: string[] | null = null;
 
 const FILE_POPUP_LIMIT = 10;
@@ -344,62 +378,62 @@ function memoryChanged(summary: string, detail?: unknown): void {
   debugCall(config, "memory", "change", { change: summary, detail });
 }
 
-function saveCurrentSession(): void {
+function saveCurrentSession(st: AppState = state): void {
   const updatedAt = new Date().toISOString();
   const record: SessionRecord = {
-    id: state.session.id,
-    name: state.session.name,
-    createdAt: state.session.createdAt,
+    id: st.session.id,
+    name: st.session.name,
+    createdAt: st.session.createdAt,
     updatedAt,
     model: config.model,
     providerUrl: config.providerUrl,
-    tokensUsed: state.tokensUsed,
-    messages: state.messages,
-    entries: state.entries,
-    pagedBase: state.pagedBase,
-    history: state.history,
-    queue: state.queue,
+    tokensUsed: st.tokensUsed,
+    messages: st.messages,
+    entries: st.entries,
+    pagedBase: st.pagedBase,
+    history: st.history,
+    queue: st.queue,
   };
 
-  state.session.updatedAt = updatedAt;
+  st.session.updatedAt = updatedAt;
   saveSession(record);
 }
 
-function restoreSession(record: SessionRecord): void {
-  state.session = {
+function restoreSession(record: SessionRecord, st: AppState = state): void {
+  st.session = {
     id: record.id,
     name: record.name,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
-  titleState = isDefaultSessionName(record.name) ? "default" : "manual";
+  st.titleState = isDefaultSessionName(record.name) ? "default" : "manual";
 
-  state.messages = record.messages.length
+  st.messages = record.messages.length
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
-  state.messages[0] = { role: "system", content: systemPromptText() };
-  setMemorySource(record.name);
-  state.entries = record.entries;
-  state.pagedBase = record.pagedBase ?? 0;
-  if (state.pagedBase === 0 && record.entries.length) {
+  st.messages[0] = { role: "system", content: systemPromptText() };
+  if (st === state) setMemorySource(record.name);
+  st.entries = record.entries;
+  st.pagedBase = record.pagedBase ?? 0;
+  if (st.pagedBase === 0 && record.entries.length) {
     // Pre-windowing session: the record holds the full history, so seed the
     // append-only log from it; eviction can then page everything back.
     seedSessionEntries(record.id, record.entries);
   }
-  bumpTranscript();
-  state.history = record.history;
-  state.queue = record.queue;
-  state.tokensUsed = record.tokensUsed || estimateContextTokens(state.messages);
-  state.speed = null;
-  state.streaming = false;
-  state.scrollOffset = 0;
-  state.historyIndex = state.history.length;
-  state.filePopup = null;
-  state.sessionPopup = null;
-  state.confirm = null;
-  state.abort = null;
-  compacting = false;
+  bumpTranscript(st);
+  st.history = record.history;
+  st.queue = record.queue;
+  st.tokensUsed = record.tokensUsed || estimateContextTokens(st.messages);
+  st.speed = null;
+  st.streaming = false;
+  st.scrollOffset = 0;
+  st.historyIndex = st.history.length;
+  st.filePopup = null;
+  st.sessionPopup = null;
+  st.confirm = null;
+  st.abort = null;
+  st.compacting = false;
 }
 
 /**
@@ -408,16 +442,16 @@ function restoreSession(record: SessionRecord): void {
  * prompt) is already in place, so a failure here is silent — and a manual
  * rename or session switch while the call is in flight wins.
  */
-function refineSessionTitle(): void {
-  if (titleState !== "heuristic") return;
-  titleState = "model";
+function refineSessionTitle(st: AppState = state): void {
+  if (st.titleState !== "heuristic") return;
+  st.titleState = "model";
 
-  const sessionId = state.session.id;
-  const expectedName = state.session.name;
-  const firstUser = state.messages.find((m) => m.role === "user");
+  const sessionId = st.session.id;
+  const expectedName = st.session.name;
+  const firstUser = st.messages.find((m) => m.role === "user");
   if (!firstUser) return;
   let lastAssistant: ChatMessage | undefined;
-  for (const m of state.messages) if (m.role === "assistant") lastAssistant = m;
+  for (const m of st.messages) if (m.role === "assistant") lastAssistant = m;
 
   void (async () => {
     try {
@@ -447,11 +481,11 @@ function refineSessionTitle(): void {
         .trim();
       if (!title) return;
       // A session switch or a manual /session name while we were asking wins.
-      if (state.session.id !== sessionId || state.session.name !== expectedName) return;
-      state.session.name = title;
-      titleState = "model";
-      setMemorySource(title);
-      saveCurrentSession();
+      if (st.session.id !== sessionId || st.session.name !== expectedName) return;
+      st.session.name = title;
+      st.titleState = "model";
+      if (st === state) setMemorySource(title);
+      saveCurrentSession(st);
       logAction("session_autotitle", { source: "model", title });
       debugCall(config, "session", "autotitle", { source: "model", title });
       drawNow();
@@ -461,35 +495,98 @@ function refineSessionTitle(): void {
   })();
 }
 
-function startNewSession(name?: string): void {
-  if (state.streaming || compacting) {
-    info("Wait for the current turn to finish before starting a new session.");
-    return;
+/**
+ * Tab management. `state` is always the active tab's AppState; switching
+ * swaps the reference so every existing code path keeps working unchanged.
+ * Async turn code captures its own `st` and is unaffected by switches.
+ */
+function tabIsEmpty(st: AppState): boolean {
+  return (
+    st.entries.length === 0 &&
+    st.messages.length <= 1 &&
+    !st.streaming &&
+    !st.compacting &&
+    st.queue.length === 0
+  );
+}
+
+/** Short header-tab label for a session: its title, or "new" before naming. */
+function sessionTabLabel(st: AppState): string {
+  return isDefaultSessionName(st.session.name) ? "new" : st.session.name;
+}
+
+/** The header strip: every open session tab, then running shell subtasks. */
+function headerTabs(): TabInfo[] {
+  const list: TabInfo[] = tabs.map((t, i) => ({
+    kind: "session" as const,
+    label: sessionTabLabel(t),
+    index: i,
+    active: i === activeTab,
+    streaming: t.streaming || t.compacting,
+    waiting: !!t.confirm,
+  }));
+  for (const { job, owner } of shellJobs.values()) {
+    const ownerIndex = tabs.indexOf(owner);
+    if (ownerIndex < 0) continue;
+    list.push({
+      kind: "shell" as const,
+      label: job.command.replace(/\s+/g, " ").slice(0, 24),
+      jobId: job.id,
+      owner: ownerIndex,
+      active: false,
+      streaming: true,
+    });
   }
+  return list;
+}
 
-  state.session = createSession(name);
-  titleState = name?.trim() ? "manual" : "default";
-  state.messages = [{ role: "system", content: systemPromptText() }];
+function activateTab(i: number): void {
+  activeTab = Math.min(i, tabs.length - 1);
+  state = tabs[activeTab];
+  selection = null;
+  pendingClick = null;
   setMemorySource(state.session.name);
-  state.entries = [];
-  state.pagedBase = 0;
-  clearSessionEntries(state.session.id);
-  bumpTranscript();
-  state.history = [];
-  state.historyIndex = 0;
-  state.queue = [];
-  state.tokensUsed = estimateContextTokens(state.messages);
-  state.speed = null;
-  state.scrollOffset = 0;
-  state.filePopup = null;
-  state.sessionPopup = null;
-  state.confirm = null;
-  state.abort = null;
-  compacting = false;
+  applySystemPrompt();
+}
 
+/** Save the current tab and switch to an existing one. */
+function switchTab(i: number): void {
+  if (i < 0 || i >= tabs.length || i === activeTab) return;
   saveCurrentSession();
-  logAction("session_start", { id: state.session.id, name: state.session.name });
-  info(`New session ${state.session.name} (${state.session.id}).`);
+  activateTab(i);
+  drawNow();
+}
+
+/** Push a fresh AppState as a new tab and make it active. */
+function openTab(st: AppState): void {
+  saveCurrentSession();
+  tabs.push(st);
+  activateTab(tabs.length - 1);
+}
+
+/** Close tab i: save it, abort any in-flight turn, kill its shell jobs. */
+function closeTab(i: number): void {
+  if (i < 0 || i >= tabs.length) return;
+  const st = tabs[i];
+  for (const [id, entry] of shellJobs) if (entry.owner === st) killShellJob(id);
+  st.abort?.abort();
+  saveCurrentSession(st);
+  tabs.splice(i, 1);
+  if (tabs.length === 0) tabs.push(createState());
+  activateTab(Math.min(i, activeTab));
+  drawNow();
+}
+
+/** `/new`: a fresh session in a NEW tab; the other tabs stay open. */
+function startNewSession(name?: string): void {
+  const st = createState(name);
+  st.messages = [{ role: "system", content: systemPromptText() }];
+  st.tokensUsed = estimateContextTokens(st.messages);
+  clearSessionEntries(st.session.id);
+  openTab(st);
+  saveCurrentSession(st);
+  logAction("session_start", { id: st.session.id, name: st.session.name });
+  info(`New session ${st.session.name} (${st.session.id}) in a new tab.`);
   drawNow();
 }
 
@@ -549,19 +646,23 @@ function acceptSessionPopup(): void {
 }
 
 function applyResumedSession(chosen: SessionRecord): void {
-  restoreSession(chosen);
-  saveCurrentSession();
+  if (tabIsEmpty(state)) {
+    // An empty tab resumes in place; the tab was opened for this session.
+    restoreSession(chosen);
+    saveCurrentSession();
+  } else {
+    // The active tab already holds a conversation: resume in a new tab.
+    const st = createState();
+    restoreSession(chosen, st);
+    openTab(st);
+    saveCurrentSession(st);
+  }
   logAction("session_resume", { id: chosen.id, name: chosen.name });
   info(`Resumed session ${chosen.name} (${chosen.id}).`);
   drawNow();
 }
 
 function resumeSession(arg: string): void {
-  if (state.streaming || compacting) {
-    info("Wait for the current turn to finish before resuming a session.");
-    return;
-  }
-
   const sessions = readAllSessions();
   if (sessions.length === 0) {
     info("No saved sessions found.");
@@ -890,35 +991,37 @@ function compactionTriggerTokens(cfg: Config): number {
 }
 
 async function compactNow(): Promise<void> {
-  if (compacting) {
+  const st = state;
+  if (st.compacting) {
     info("Compaction is already in progress.");
     return;
   }
-  if (state.streaming) {
+  if (st.streaming) {
     info("Wait for the current reply to finish before compacting.");
     return;
   }
 
-  const before = estimateContextTokens(state.messages);
-  compacting = true;
+  const before = estimateContextTokens(st.messages);
+  st.compacting = true;
   logAction("compact_manual_start", { before });
   debugCall(config, "compaction", "manual_start", { before });
   info("Compacting conversation...");
 
   try {
-    state.messages = await compactMessages(state.messages, config);
-    state.tokensUsed = estimateContextTokens(state.messages);
+    st.messages = await compactMessages(st.messages, config);
+    st.tokensUsed = estimateContextTokens(st.messages);
     logAction("compact_manual_end", {
       before,
-      after: state.tokensUsed,
+      after: st.tokensUsed,
     });
     debugCall(config, "compaction", "manual_end", {
       before,
-      after: state.tokensUsed,
+      after: st.tokensUsed,
     });
     chatNote(
       `Compaction complete: ${before.toLocaleString("en-US")} -> ` +
-        `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
+        `${st.tokensUsed.toLocaleString("en-US")} tokens.`,
+      st,
     );
   } catch (error) {
     logAction("compact_manual_error", {
@@ -927,10 +1030,10 @@ async function compactNow(): Promise<void> {
     debugCall(config, "compaction", "manual_error", {
       message: (error as Error).message,
     });
-    chatNote(`Compaction failed: ${(error as Error).message}`);
+    chatNote(`Compaction failed: ${(error as Error).message}`, st);
   } finally {
-    compacting = false;
-    saveCurrentSession();
+    st.compacting = false;
+    saveCurrentSession(st);
     drawNow();
   }
 }
@@ -977,20 +1080,20 @@ let transcriptCache: TranscriptCache | null = null;
 const TRANSCRIPT_WINDOW_LINES = 500;
 const PAGING_BATCH_LINES = 500;
 
-function bumpTranscript(): void {
-  state.entriesRev += 1;
+function bumpTranscript(st: AppState = state): void {
+  st.entriesRev += 1;
 }
 
 /** Push a finalized entry: memory + append-only log + cache invalidation. */
-function addEntry(entry: Entry): void {
-  state.entries.push(entry);
-  appendSessionEntry(state.session.id, entry);
-  bumpTranscript();
+function addEntry(entry: Entry, st: AppState = state): void {
+  st.entries.push(entry);
+  appendSessionEntry(st.session.id, entry);
+  bumpTranscript(st);
 }
 
 function getTranscriptRender(c: number, area: number): TranscriptRender {
   const key =
-    `${state.entriesRev}|${c}|${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}`;
+    `${state.uid}|${state.entriesRev}|${c}|${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}`;
   if (!transcriptCache || transcriptCache.key !== key) {
     const full = renderTranscriptDetailed(state.entries, c, config);
     transcriptCache = { key, full: { ...full, width: c, showBar: false }, narrow: null };
@@ -1011,19 +1114,13 @@ function getTranscriptRender(c: number, area: number): TranscriptRender {
  * in on scroll-up. evictFloor protects entries of the in-flight step that
  * have not been logged yet.
  */
-let evictFloor = 0;
 
 /**
  * Streaming entries are pushed empty and mutated per chunk; they join the
  * append-only log only once their text is final (step end or turn abort).
+ * The pending list and its flush live inside runTurn: each streaming tab
+ * logs to its own session, whichever tab is on screen.
  */
-let pendingStepEntries: Entry[] = [];
-
-function flushStepEntries(): void {
-  for (const entry of pendingStepEntries) appendSessionEntry(state.session.id, entry);
-  pendingStepEntries = [];
-  evictFloor = 0;
-}
 
 function maybeEvict(): void {
   if (state.scrollOffset !== 0) return; // reading history: don't pull the rug
@@ -1039,7 +1136,7 @@ function maybeEvict(): void {
       break;
     }
   }
-  const cut = Math.min(ranges[idx].entryIndex, evictFloor);
+  const cut = Math.min(ranges[idx].entryIndex, state.evictFloor);
   if (cut <= 0) return;
   state.entries = state.entries.slice(cut);
   state.pagedBase += cut;
@@ -1267,7 +1364,7 @@ function drawNow(): void {
     speed: state.speed,
     usedTokens: state.tokensUsed,
     streaming: state.streaming,
-    activeJobs: activeShellJobs,
+    activeJobs: shellJobs.size,
     scrollOffset: state.scrollOffset,
     queueCount: state.queue.length,
     queued: state.queue.length ? state.queue.join("\n") : null,
@@ -1277,6 +1374,7 @@ function drawNow(): void {
     transcript: screenTranscript.render,
     statusNote,
     imagePopup: state.imagePopup,
+    tabs: headerTabs(),
     sessionPopup: state.sessionPopup,
   });
 
@@ -1387,6 +1485,9 @@ function requestRender(): void {
  */
 let speedWorker: Worker | null = null;
 let speedWorkerBroken = false;
+// The tab whose turn is currently feeding the speed worker; samples land on
+// it even after the user switches tabs.
+let speedTarget: AppState | null = null;
 
 function startSpeedWorker(): void {
   if (speedWorker || speedWorkerBroken) return;
@@ -1394,9 +1495,10 @@ function startSpeedWorker(): void {
     const worker = new Worker(new URL("./speedworker.ts", import.meta.url));
     worker.on("message", (update: { speed: number; final: boolean }) => {
       // Final values still apply after the turn ends; interim ones do not.
-      if (!state.streaming && !update.final) return;
-      state.speed = update.speed;
-      requestRender();
+      const target = speedTarget;
+      if (!target || (!target.streaming && !update.final)) return;
+      target.speed = update.speed;
+      if (target === state) requestRender();
     });
     worker.on("error", () => {
       speedWorkerBroken = true;
@@ -1431,9 +1533,9 @@ function stopSpeedWorker(): void {
 }
 
 /** Push a speed sample to the worker; falls back to inline math if it died. */
-function postSpeedSample(final: boolean, tokens: number = state.outputTokens): void {
-  if (state.firstTokenAt === null) return;
-  const elapsedMs = performance.now() - state.firstTokenAt;
+function postSpeedSample(final: boolean, st: AppState = state, tokens: number = st.outputTokens): void {
+  if (st.firstTokenAt === null) return;
+  const elapsedMs = performance.now() - st.firstTokenAt;
 
   if (speedWorker) {
     try {
@@ -1445,7 +1547,7 @@ function postSpeedSample(final: boolean, tokens: number = state.outputTokens): v
     }
   }
 
-  state.speed = tokens / Math.max(0.05, elapsedMs / 1000);
+  st.speed = tokens / Math.max(0.05, elapsedMs / 1000);
   if (!final) requestRender();
 }
 
@@ -1467,8 +1569,8 @@ function info(text: string): void {
  * transient status row — for turn results worth keeping in the history,
  * like compaction outcomes.
  */
-function chatNote(text: string): void {
-  addEntry({ kind: "info", text });
+function chatNote(text: string, st: AppState = state): void {
+  addEntry({ kind: "info", text }, st);
   drawNow();
 }
 
@@ -1783,6 +1885,9 @@ function cleanup(): void {
   if (cleaned) return;
   cleaned = true;
 
+  // Every open tab's conversation is persisted on exit, not just the active one.
+  for (const t of tabs) saveCurrentSession(t);
+
   const worker = speedWorker;
   speedWorker = null;
   worker?.terminate().catch(() => {});
@@ -1955,6 +2060,31 @@ function handleMouse(key: {
         if (selection) copySelection();
       }
       drawNow();
+    }
+    return;
+  }
+
+  // Header tab strip (row 1): the body switches tabs (a subtask jumps to
+  // its owning session), the × closes a session tab or kills a subtask.
+  // Handled on press so header clicks never arm a text selection.
+  if (key.y === 1 && key.button === 0) {
+    const region = clickRegions.find(
+      (candidate) =>
+        candidate.start === 1 &&
+        candidate.end === 1 &&
+        candidate.xStart !== undefined &&
+        key.x >= candidate.xStart &&
+        (candidate.xEnd === undefined || key.x <= candidate.xEnd),
+    );
+    if (region) {
+      if (region.tabClose) {
+        if (region.jobId !== undefined) killShellJob(region.jobId);
+        else if (region.tabIndex !== undefined) closeTab(region.tabIndex);
+      } else if (region.tabIndex !== undefined) {
+        switchTab(region.tabIndex);
+      } else if (region.ownerIndex !== undefined) {
+        switchTab(region.ownerIndex);
+      }
     }
     return;
   }
@@ -2155,7 +2285,7 @@ function handleKey(key: Key): void {
   // reset the arm, so the second ESC only re-armed instead of aborting. Only
   // real keyboard input counts as "no longer consecutive".
   if (key.kind !== "esc" && key.kind !== "mouse") {
-    escPending = false;
+    state.escPending = false;
     if (escHintShown) {
       escHintShown = false;
       clearStatusNote();
@@ -2222,13 +2352,13 @@ function handleKey(key: Key): void {
   // reply", so a stray open popup must not swallow the first press. The
   // confirm prompt stays first because it is a modal that pauses the turn.
   if (key.kind === "esc" && state.streaming) {
-    if (escPending) {
-      escPending = false;
+    if (state.escPending) {
+      state.escPending = false;
       escHintShown = false;
       state.abort?.abort();
       info("Interrupting generation.");
     } else {
-      escPending = true;
+      state.escPending = true;
       escHintShown = true;
       setStatusNote("Press ESC again to interrupt.", 0);
     }
@@ -2365,7 +2495,7 @@ function handleKey(key: Key): void {
       drawNow();
       return;
     }
-    if (compacting) {
+    if (state.compacting) {
       info("Compaction in progress. ESC opens the config menu when idle.");
       return;
     }
@@ -2539,18 +2669,18 @@ function submit(): void {
     return;
   }
 
-  if (state.streaming || compacting) {
+  if (state.streaming || state.compacting) {
     const prompt = line.trim();
     // All additions combine into ONE queued message: the model receives a
     // single follow-up prompt when the current turn finishes. Background
     // shell results are separate entries (they are not the user's words).
-    const merged = state.queue.length > 0 && lastQueueSource === "user";
+    const merged = state.queue.length > 0 && state.lastQueueSource === "user";
     if (merged) {
       state.queue[state.queue.length - 1] += `\n${prompt}`;
     } else {
       state.queue.push(prompt);
     }
-    lastQueueSource = "user";
+    state.lastQueueSource = "user";
     state.history.push(prompt);
     state.historyIndex = state.history.length;
     state.input = "";
@@ -2642,8 +2772,8 @@ function handleSlash(line: string): void {
           "                    show or set compaction settings directly",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
           "  /sessions           list saved sessions",
-          "  /resume [id|name|last]  resume a session; no arg opens a picker, or launch: cucode --resume [id] / -r",
-          "  /new [name]         start a new session",
+          "  /resume [id|name|last]  resume a session in a tab; no arg opens a picker, or launch: cucode --resume [id] / -r",
+          "  /new [name]         open a new session tab (others stay open)",
           "  /save               save the current session",
           "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
           "  /actions [show|path|clear]  show, locate, or clear the action log",
@@ -2658,6 +2788,7 @@ function handleSlash(line: string): void {
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
+          "Tabs: the header lists open sessions and running shell subtasks; click a tab to switch, click its × to close (kills the subtask).",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
           "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
         ].join("\n"),
@@ -3039,7 +3170,7 @@ function handleSlash(line: string): void {
           info("Usage: /session name <name>");
         } else {
           state.session.name = arg;
-          titleState = "manual";
+          state.titleState = "manual";
           setMemorySource(arg);
           saveCurrentSession();
           logAction("session_rename", {
@@ -3574,14 +3705,14 @@ function isShellNotice(text: string): boolean {
   return /^\[shell \d+ finished: /.test(text);
 }
 
-function submitPrompt(text: string): void {
+function submitPrompt(text: string, st: AppState = state): void {
   const shellNotice = isShellNotice(text);
   const refs = shellNotice ? [] : parseFileReferences(text);
   const blocks: string[] = [];
 
   logAction("prompt", { text: redactSecrets(text, config) });
-  addEntry({ kind: shellNotice ? "tool" : "user", text });
-  state.suggestions = null;
+  addEntry({ kind: shellNotice ? "tool" : "user", text }, st);
+  st.suggestions = null;
 
   for (const ref of refs) {
     try {
@@ -3595,7 +3726,7 @@ function submitPrompt(text: string): void {
           fileRead: true,
           imagePath: abs,
           collapsed: true,
-        });
+        }, st);
         logAction("attach", { path: ref.path, ok: true, image: true });
         info(`Attached ${ref.raw}`);
         continue;
@@ -3608,7 +3739,7 @@ function submitPrompt(text: string): void {
         fileRead: true,
         filePath: ref.path,
         collapsed: true,
-      });
+      }, st);
       logAction("attach", { path: ref.path, ok: true });
       info(`Attached ${ref.raw}`);
     } catch (error) {
@@ -3626,28 +3757,26 @@ function submitPrompt(text: string): void {
   // Auto-name the session the moment its first prompt arrives: cut a short
   // title from the prompt so the resume picker shows something meaningful
   // right away; refineSessionTitle() polishes it after the first reply.
-  if (titleState === "default" && !state.messages.some((m) => m.role === "user")) {
+  if (st.titleState === "default" && !st.messages.some((m) => m.role === "user")) {
     const title = heuristicTitle(text);
     if (title) {
-      state.session.name = title;
-      titleState = "heuristic";
-      setMemorySource(title);
+      st.session.name = title;
+      st.titleState = "heuristic";
+      if (st === state) setMemorySource(title);
       logAction("session_autotitle", { source: "prompt", title });
     }
   }
 
-  state.messages.push({ role: "user", content });
+  st.messages.push({ role: "user", content });
   drawNow();
-  saveCurrentSession();
-  void runTurn();
+  saveCurrentSession(st);
+  void runTurn(st);
 }
 
-// Which kind of entry went into the queue last: consecutive user additions
-// merge into one queued message; background shell results stay separate.
-let lastQueueSource: "user" | "shell" = "user";
-
-/** Background shell jobs still running; drives the animated status spinner. */
-let activeShellJobs = 0;
+/** Background shell jobs still running, keyed by id; each remembers the
+ * tab that started it so results land in the right conversation. Drives the
+ * subtask tabs in the header and the animated status spinner. */
+const shellJobs = new Map<number, { job: ShellJob; owner: AppState }>();
 
 /**
  * Inject everything the user queued (and any finished background shell
@@ -3656,18 +3785,18 @@ let activeShellJobs = 0;
  * The model sees them on the next API call rather than after the turn.
  * Returns true when something was injected.
  */
-function drainQueueIntoContext(): boolean {
-  if (state.queue.length === 0) return false;
-  for (const message of state.queue.splice(0, state.queue.length)) {
-    addEntry({ kind: isShellNotice(message) ? "tool" : "user", text: message });
-    state.messages.push({ role: "user", content: message });
+function drainQueueIntoContext(st: AppState = state): boolean {
+  if (st.queue.length === 0) return false;
+  for (const message of st.queue.splice(0, st.queue.length)) {
+    addEntry({ kind: isShellNotice(message) ? "tool" : "user", text: message }, st);
+    st.messages.push({ role: "user", content: message });
     logAction("queue_injected", { message: redactSecrets(message, config) });
     debugCall(config, "queue", "inject", {
       message: redactSecrets(message, config),
     });
   }
-  lastQueueSource = "user";
-  state.suggestions = null;
+  st.lastQueueSource = "user";
+  st.suggestions = null;
   drawNow();
   return true;
 }
@@ -3719,40 +3848,54 @@ function openImageExternally(path: string): void {
   }
 }
 
-function onShellBackgrounded(job: ShellJob): void {
-  activeShellJobs += 1;
+function onShellBackgrounded(job: ShellJob, owner: AppState = state): void {
+  shellJobs.set(job.id, { job, owner });
   drawNow();
   void job.finished.then(() => {
-    activeShellJobs = Math.max(0, activeShellJobs - 1);
+    shellJobs.delete(job.id);
+    if (job.killed) {
+      drawNow();
+      return;
+    }
     const text = `[shell ${job.id} finished: ${job.command}]\n${job.result}`;
-    if (state.streaming || compacting) {
-      state.queue.push(text);
-      lastQueueSource = "shell";
+    if (owner.streaming || owner.compacting) {
+      owner.queue.push(text);
+      owner.lastQueueSource = "shell";
       logAction("queue_queued", {
         prompt: redactSecrets(text, config),
-        pending: state.queue.length,
+        pending: owner.queue.length,
         source: "shell",
       });
       drawNow();
     } else {
-      submitPrompt(text);
+      submitPrompt(text, owner);
     }
   });
 }
 
-function processQueue(): void {
-  if (state.queue.length === 0) return;
-  const next = state.queue.shift()!;
-  state.scrollOffset = 0;
+/** The user closed a subtask tab: terminate the process, drop the tab. */
+function killShellJob(id: number): void {
+  const entry = shellJobs.get(id);
+  if (!entry) return;
+  shellJobs.delete(id);
+  entry.job.kill();
+  info(`Stopped shell ${id}.`);
+  drawNow();
+}
+
+function processQueue(st: AppState = state): void {
+  if (st.queue.length === 0) return;
+  const next = st.queue.shift()!;
+  st.scrollOffset = 0;
   logAction("queue_processed", {
     message: redactSecrets(next, config),
-    pending: state.queue.length,
+    pending: st.queue.length,
   });
   debugCall(config, "queue", "process", {
     message: redactSecrets(next, config),
-    pending: state.queue.length,
+    pending: st.queue.length,
   });
-  submitPrompt(next);
+  submitPrompt(next, st);
 }
 
 function parseToolArguments(raw: string): Record<string, unknown> {
@@ -3800,34 +3943,56 @@ function protectedShellTargets(cfg: Config, command: string): { pids: Set<number
   return { pids, names };
 }
 
-function askConfirmation(prompt: string): Promise<boolean> {
+function askConfirmation(st: AppState, prompt: string): Promise<boolean> {
   return new Promise((resolve) => {
-    state.confirm = { prompt, resolve };
+    st.confirm = { prompt, resolve };
     drawNow();
   });
 }
 
-async function runTurn(): Promise<void> {
-  if (state.streaming) return;
+async function runTurn(st: AppState = state): Promise<void> {
+  if (st.streaming) return;
 
-  state.streaming = true;
-  escPending = false;
-  state.firstTokenAt = null;
-  state.outputTokens = 0;
-  state.speed = 0;
+  // Per-turn shadows: entries, transcript bumps, notes, and the append-only
+  // step log all target THIS tab, even after the user switches away.
+  const pendingStepEntries: Entry[] = [];
+  const flushStepEntries = (): void => {
+    for (const entry of pendingStepEntries) appendSessionEntry(st.session.id, entry);
+    pendingStepEntries.length = 0;
+    st.evictFloor = 0;
+  };
+  const addEntry = (entry: Entry): void => {
+    st.entries.push(entry);
+    appendSessionEntry(st.session.id, entry);
+    st.entriesRev += 1;
+  };
+  const bumpTranscript = (): void => {
+    st.entriesRev += 1;
+  };
+  const chatNote = (text: string): void => {
+    addEntry({ kind: "info", text });
+    drawNow();
+  };
+
+  st.streaming = true;
+  st.escPending = false;
+  st.firstTokenAt = null;
+  st.outputTokens = 0;
+  st.speed = 0;
+  speedTarget = st;
   startSpeedWorker();
 
   logAction("turn_start", {
-    messages: state.messages.length,
-    tokens: estimateContextTokens(state.messages),
+    messages: st.messages.length,
+    tokens: estimateContextTokens(st.messages),
   });
   debugCall(config, "turn", "start", {
-    messages: state.messages.length,
-    tokens: estimateContextTokens(state.messages),
+    messages: st.messages.length,
+    tokens: estimateContextTokens(st.messages),
   });
 
   const controller = new AbortController();
-  state.abort = controller;
+  st.abort = controller;
   const repeatCounts = new Map<string, number>();
   let steps = 0;
   let toolCallCount = 0;
@@ -3838,56 +4003,56 @@ async function runTurn(): Promise<void> {
   try {
     while (steps < config.maxSteps) {
       const triggerTokens = compactionTriggerTokens(config);
-      if (estimateContextTokens(state.messages) > triggerTokens) {
-        const before = estimateContextTokens(state.messages);
-        state.messages = await compactMessages(state.messages, config);
-        state.tokensUsed = estimateContextTokens(state.messages);
+      if (estimateContextTokens(st.messages) > triggerTokens) {
+        const before = estimateContextTokens(st.messages);
+        st.messages = await compactMessages(st.messages, config);
+        st.tokensUsed = estimateContextTokens(st.messages);
         logAction("compact_triggered", {
           before,
-          after: state.tokensUsed,
+          after: st.tokensUsed,
           triggerTokens,
         });
         debugCall(config, "compaction", "triggered", {
           before,
-          after: state.tokensUsed,
+          after: st.tokensUsed,
           triggerTokens,
         });
         chatNote(
           `Context compaction: ${before.toLocaleString("en-US")} -> ` +
-            `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
+            `${st.tokensUsed.toLocaleString("en-US")} tokens.`,
         );
       }
 
       const reasoningEntry: Entry = { kind: "reasoning", text: "" };
       const assistantEntry: Entry = { kind: "assistant", text: "" };
-      pendingStepEntries = [];
+      pendingStepEntries.length = 0;
       if (config.showReasoning) {
-        state.entries.push(reasoningEntry);
+        st.entries.push(reasoningEntry);
         pendingStepEntries.push(reasoningEntry);
       }
-      state.entries.push(assistantEntry);
+      st.entries.push(assistantEntry);
       pendingStepEntries.push(assistantEntry);
       // Eviction must not touch this step's entries until they are logged.
-      evictFloor = state.entries.length - pendingStepEntries.length;
+      st.evictFloor = st.entries.length - pendingStepEntries.length;
       bumpTranscript();
 
       debugCall(config, "api", "request", {
         provider: config.providerUrl,
         model: config.model,
-        messages: state.messages.length,
+        messages: st.messages.length,
         tools: TOOL_DEFINITIONS.length,
       });
 
       const result = await streamChat({
         config,
-        messages: state.messages,
+        messages: st.messages,
         tools: TOOL_DEFINITIONS,
         signal: controller.signal,
         onContent: (chunk) => {
           assistantEntry.text += chunk;
-          state.outputTokens += estimateTokens(chunk);
-          if (state.firstTokenAt === null) state.firstTokenAt = performance.now();
-          postSpeedSample(false);
+          st.outputTokens += estimateTokens(chunk);
+          if (st.firstTokenAt === null) st.firstTokenAt = performance.now();
+          postSpeedSample(false, st);
           bumpTranscript();
           requestRender();
         },
@@ -3916,8 +4081,8 @@ async function runTurn(): Promise<void> {
 
       const usageTotal = result.usage?.total_tokens;
 
-      if (result.usage?.completion_tokens !== undefined && state.firstTokenAt !== null) {
-        postSpeedSample(true, result.usage.completion_tokens);
+      if (result.usage?.completion_tokens !== undefined && st.firstTokenAt !== null) {
+        postSpeedSample(true, st, result.usage.completion_tokens);
       }
 
       const assistantContent = config.reasoningInContext && result.reasoning
@@ -3925,19 +4090,19 @@ async function runTurn(): Promise<void> {
         : result.content;
 
       if (result.content || result.toolCalls.length || (config.reasoningInContext && result.reasoning)) {
-        state.messages.push({
+        st.messages.push({
           role: "assistant",
           content: assistantContent,
           tool_calls: result.toolCalls.length ? result.toolCalls : undefined,
         });
       }
 
-      if (usageTotal !== undefined) state.tokensUsed = usageTotal;
-      else state.tokensUsed = estimateContextTokens(state.messages);
+      if (usageTotal !== undefined) st.tokensUsed = usageTotal;
+      else st.tokensUsed = estimateContextTokens(st.messages);
 
       if (result.toolCalls.length === 0) {
         const parsed = parseSuggestions(result.content);
-        state.suggestions = parsed.items.length ? { items: parsed.items, index: 0 } : null;
+        st.suggestions = parsed.items.length ? { items: parsed.items, index: 0 } : null;
         if (parsed.items.length) {
           // The choices live in the popup; keep only the prose in the
           // transcript so the list is not shown twice.
@@ -3946,7 +4111,7 @@ async function runTurn(): Promise<void> {
         }
         // Queued input keeps the turn alive: the model answers it right away
         // instead of waiting for a brand-new turn after the turn ends.
-        if (drainQueueIntoContext()) {
+        if (drainQueueIntoContext(st)) {
           steps += 1;
           continue;
         }
@@ -4005,14 +4170,14 @@ async function runTurn(): Promise<void> {
             const parsedArgs = parseToolArguments(args);
             const command = String(parsedArgs.command ?? "");
             if (config.shellMode === "confirm" || isDangerousCommand(command, protectedShellTargets(config, command))) {
-              const approved = await askConfirmation(`Run shell command? ${command}`);
+              const approved = await askConfirmation(st, `Run shell command? ${command}`);
               if (!approved) {
                 output = "Shell command cancelled by user.";
                 output = redactSecrets(output, config);
                 logAction("tool_cancelled", { name: call.function.name });
                 debugCall(config, "tool", "cancelled", { name: call.function.name });
                 addEntry({ kind: "tool", text: output });
-                state.messages.push({
+                st.messages.push({
                   role: "tool",
                   tool_call_id: call.id,
                   name: call.function.name,
@@ -4029,7 +4194,7 @@ async function runTurn(): Promise<void> {
             args,
             config,
             process.cwd(),
-            onShellBackgrounded,
+            (job) => onShellBackgrounded(job, st),
           );
         } catch (error) {
           output = `Tool error: ${(error as Error).message}`;
@@ -4068,7 +4233,7 @@ async function runTurn(): Promise<void> {
           collapsed: true,
           hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
         });
-        state.messages.push({
+        st.messages.push({
           role: "tool",
           tool_call_id: call.id,
           name: call.function.name,
@@ -4080,7 +4245,7 @@ async function runTurn(): Promise<void> {
       if (broke) break;
       // The tool round is complete (every tool result is in the context):
       // queued messages land here, before the next API call.
-      drainQueueIntoContext();
+      drainQueueIntoContext(st);
       steps += 1;
     }
 
@@ -4098,21 +4263,22 @@ async function runTurn(): Promise<void> {
     }
   } finally {
     flushStepEntries();
-    state.streaming = false;
-    escPending = false;
-    state.abort = null;
-    state.confirm = null;
+    st.streaming = false;
+    st.escPending = false;
+    st.abort = null;
+    st.confirm = null;
+    if (speedTarget === st) speedTarget = null;
     stopSpeedWorker();
     drawNow();
-    saveCurrentSession();
+    saveCurrentSession(st);
     logAction("session_saved", {
-      id: state.session.id,
-      name: state.session.name,
-      tokens: state.tokensUsed,
-      messages: state.messages.length,
+      id: st.session.id,
+      name: st.session.name,
+      tokens: st.tokensUsed,
+      messages: st.messages.length,
     });
-    refineSessionTitle();
-    processQueue();
+    refineSessionTitle(st);
+    processQueue(st);
   }
 }
 
@@ -4345,7 +4511,7 @@ function start(): void {
   // The render cache makes each tick a single-row update; unref keeps the
   // timer from holding the process open.
   const spinnerTick = setInterval(() => {
-    if (state.streaming || compacting || activeShellJobs > 0) drawNow();
+    if (state.streaming || state.compacting || shellJobs.size > 0) drawNow();
   }, 150);
   spinnerTick.unref?.();
 

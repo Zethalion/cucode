@@ -52,8 +52,8 @@ append-only `.entries` log — the full history of the session.
 
 ```text
 /sessions                 list saved sessions
-/resume [id|name|last]    resume a session; no arg opens a picker popup
-/new [name]               start a new session
+/resume [id|name|last]    resume a session in a tab; no arg opens a picker popup
+/new [name]               open a new session tab (other tabs stay open)
 /save                     save the current session
 /session                  show the current session
 /session name <name>      rename the current session
@@ -93,9 +93,20 @@ The restored system message is **replaced** with a freshly built one, so a
 resumed session sees the current [cross-session memory](memory.md) store rather
 than the snapshot from when it was saved.
 
-`/new` starts a fresh conversation but keeps the process, the config, and the
-memory store. `/clear` resets the conversation of the current session and drops
-the queue; the snapshot on disk is overwritten.
+`/new` opens a fresh conversation in a new tab and keeps the process, the
+config, and the memory store; the other tabs stay open and keep their state
+(including any in-flight turn). `/resume` loads into the current tab when that
+tab is still empty, otherwise into a new tab. `/clear` resets the conversation
+of the current session and drops the queue; the snapshot on disk is overwritten.
+
+## Tabs
+
+The header row shows one tab per open session plus one per running background
+shell job (a subtask). Click a tab body to switch to it; click its `×` to
+close it (a subtask's `×` kills the process instead). Closing a session tab
+saves its snapshot and leaves it resumable; it never kills anything. A tab
+whose turn is streaming shows the spinner as its mark; a tab waiting on a
+shell-approval prompt shows `!`.
 
 ## Naming
 
