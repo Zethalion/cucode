@@ -523,6 +523,8 @@ function fileBoxTopBorder(label: string, width: number): string {
 }
 
 function fileBoxBottomBorder(label: string, width: number): string {
+  // No hint (a box with nothing hidden): a plain unbroken border.
+  if (!label) return `${FILE_BOX_BORDER}└${"─".repeat(Math.max(0, width - 2))}┘${RESET}`;
   const text = ` ${truncatePlain(label, width - 6)} `;
   const fill = Math.max(0, width - 3 - text.length);
   return `${FILE_BOX_BORDER}└─${text}${"─".repeat(fill)}┘${RESET}`;
@@ -537,6 +539,20 @@ function fileBoxContentLine(text: string, width: number): string {
 
 function imageBaseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
+}
+
+/**
+ * Whether a tool box has anything the collapsed view does not show: lines
+ * beyond the preview, or lines too wide for the box (clipped collapsed,
+ * wrapped when expanded). Images always open a preview, and an expanded box
+ * can always collapse again.
+ */
+export function boxHasMoreToSee(entry: Entry, width: number, config: Config): boolean {
+  if (entry.imagePath || entry.collapsed === false) return true;
+  const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
+  const rawLines = cleaned.split(/\r?\n/);
+  if (rawLines.length > FILE_BOX_MAX_LINES) return true;
+  return rawLines.some((l) => displayWidth(l) > Math.max(20, width) - 2);
 }
 
 function renderFileReadEntry(entry: Entry, width: number, config: Config): string[] {
@@ -587,11 +603,15 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
   if (collapsed) {
     const shown = rawLines.slice(0, FILE_BOX_MAX_LINES);
     const hidden = Math.max(0, rawLines.length - shown.length);
+    // Collapsed lines are clipped to the box; expanded ones wrap. So even
+    // with no hidden lines there is more to see when a line is too wide.
+    const clipped = rawLines.some((l) => displayWidth(l) > boxWidth - 2);
     lines.push(fileBoxTopBorder(`${name} · ${rawLines.length} lines`, boxWidth));
     for (const line of shown) {
       lines.push(fileBoxContentLine(highlightCodeLine(line, lang), boxWidth));
     }
-    const hint = hidden > 0 ? `LMB expand · ${hidden} more` : "LMB expand";
+    const hint =
+      hidden > 0 ? `LMB expand · ${hidden} more` : clipped ? "LMB expand" : "";
     lines.push(fileBoxBottomBorder(hint, boxWidth));
     return lines;
   }
@@ -856,7 +876,7 @@ export function renderTranscriptDetailed(
     lines.push("");
     ranges.push({ entryIndex, start, end: start + rendered.length - 1 });
 
-    if (entry.fileRead) {
+    if (entry.fileRead && boxHasMoreToSee(entry, width, config)) {
       regions.push({
         start,
         end: start + rendered.length - 1,
