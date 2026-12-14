@@ -77,6 +77,7 @@ export type MenuFieldKey =
   | "compactTriggerPercent"
   | "compactKeepTokens"
   | "compactInstructions"
+  | "compactShowSummary"
   | "memoryEnabled"
   | "memoryMaxChars"
   | "debugEnabled"
@@ -631,6 +632,7 @@ const TOOL_ACCENTS: Record<string, string> = {
   write_file: "\x1b[91m",
   edit_file: "\x1b[91m",
   shell: "\x1b[93m",
+  compaction: "\x1b[96m",
 };
 
 function toolBoxAccent(toolName: string): string {

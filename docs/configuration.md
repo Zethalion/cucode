@@ -20,7 +20,8 @@ text. Submenus and their fields:
   Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
   Mouse capture (`on` / `off`)
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
-  Compact instructions
+  Compact instructions, Show summary (`on` / `off` — puts the generated
+  recap in the chat as a collapsible box after every compaction)
 - **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget),
   Records (`manage…` opens the memory manager popup — see docs/memory.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
@@ -89,6 +90,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `maxRetries` | 2 |
 | `compactTriggerPercent` | 80 |
 | `compactKeepTokens` | 8,192 |
+| `compactShowSummary` | true |
 | `debugEnabled` | false |
 | `debugChannels` | api, stream, tool, compaction, queue, turn |
 | `memoryEnabled` | true |

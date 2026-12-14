@@ -53,6 +53,7 @@ describe("tool box expand hint", () => {
     expect(render("write_file")).toContain("\x1b[91m▍"); // red: writes
     expect(render("edit_file")).toContain("\x1b[91m▍");
     expect(render("shell")).toContain("\x1b[93m▍"); // yellow: shell
+    expect(render("compaction")).toContain("\x1b[96m▍"); // cyan: compaction box
     expect(render("mystery")).toContain("\x1b[90m▍"); // dim: unknown
   });
 

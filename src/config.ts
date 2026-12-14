@@ -25,6 +25,11 @@ export interface Config {
   compactTriggerPercent: number;
   compactKeepTokens: number;
   compactInstructions: string;
+  /**
+   * Show the generated summary itself in the chat (as a collapsible box)
+   * whenever a compaction runs, instead of only the token-count notice.
+   */
+  compactShowSummary: boolean;
   debugEnabled: boolean;
   debugChannels: string[];
   memoryEnabled: boolean;
@@ -76,6 +81,7 @@ const DEFAULTS: Config = {
   compactKeepTokens: 8_192,
   compactInstructions:
     "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
+  compactShowSummary: true,
   debugEnabled: false,
   debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn", "session"],
   memoryEnabled: true,
@@ -145,6 +151,7 @@ export function loadConfig(): Config {
       if (typeof saved.compactInstructions === "string" && saved.compactInstructions.trim()) {
         config.compactInstructions = saved.compactInstructions;
       }
+      if (typeof saved.compactShowSummary === "boolean") config.compactShowSummary = saved.compactShowSummary;
       if (typeof saved.debugEnabled === "boolean") config.debugEnabled = saved.debugEnabled;
       if (Array.isArray(saved.debugChannels)) {
         config.debugChannels = saved.debugChannels.filter(
@@ -200,6 +207,12 @@ export function loadConfig(): Config {
   config.compactKeepTokens = envNumber("CUCODE_COMPACT_KEEP_TOKENS", config.compactKeepTokens);
   if (process.env.CUCODE_COMPACT_INSTRUCTIONS) {
     config.compactInstructions = process.env.CUCODE_COMPACT_INSTRUCTIONS;
+  }
+  if (process.env.CUCODE_COMPACT_SHOW_SUMMARY !== undefined) {
+    config.compactShowSummary = envBool(
+      "CUCODE_COMPACT_SHOW_SUMMARY",
+      config.compactShowSummary,
+    );
   }
   if (process.env.CUCODE_DEBUG !== undefined) {
     config.debugEnabled = envBool("CUCODE_DEBUG", config.debugEnabled);

@@ -44,6 +44,11 @@ When the conversation reaches the trigger percentage of `maxContext` (minus
 keeps the current direction, decisions, file paths, commands, and important
 facts.
 
+With `compactShowSummary` on (the default), the generated summary is also shown
+in the chat as a collapsible **compaction** box (cyan edge bar) — click it to
+read the full recap and audit what the model now remembers. With it off, only
+the token-count notice appears; the model receives the summary either way.
+
 Use `/compact` to compact immediately. The settings are edited in the `ESC`
 config menu, and `/compactcfg` accesses them directly:
 
@@ -52,6 +57,7 @@ config menu, and `/compactcfg` accesses them directly:
 /compactcfg trigger 80
 /compactcfg keep 8192
 /compactcfg instr "Keep the current task direction, decisions, file paths, commands, and important facts."
+/compactcfg summary on|off
 ```
 
 If the summarization call fails, compaction falls back to dropping the oldest

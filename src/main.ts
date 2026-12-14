@@ -487,6 +487,25 @@ function memoryReinjectAfterCompact(st: AppState): void {
   applySystemPrompt(st);
 }
 
+/**
+ * When compactShowSummary is on, show the generated summary in the chat as
+ * a collapsible box (the model always receives it either way). Empty on
+ * skipped or fallback compactions, so nothing is shown then.
+ */
+function showCompactionSummary(st: AppState, summary: string): void {
+  if (!summary || !config.compactShowSummary) return;
+  addEntry(
+    {
+      kind: "info",
+      text: summary,
+      fileRead: true,
+      toolName: "compaction",
+      collapsed: true,
+    },
+    st,
+  );
+}
+
 /** Shared tail for every memory mutation: refresh the prompt, log it, tell the user. */
 function memoryChanged(summary: string, detail?: unknown): void {
   applySystemPrompt();
@@ -1057,21 +1076,24 @@ function dropOldestMessages(messages: ChatMessage[], budget: number): ChatMessag
   return [system, ...messages.slice(start)];
 }
 
-async function compactMessages(messages: ChatMessage[], config: Config): Promise<ChatMessage[]> {
-  if (messages.length <= 1) return messages;
+async function compactMessages(
+  messages: ChatMessage[],
+  config: Config,
+): Promise<{ messages: ChatMessage[]; summary: string }> {
+  if (messages.length <= 1) return { messages, summary: "" };
 
   const keepTokens = Math.max(1, config.compactKeepTokens);
   const start = selectKeepStart(messages, keepTokens);
 
   if (start <= 1) {
     debugCall(config, "compaction", "skip", { keepTokens, start });
-    return messages;
+    return { messages, summary: "" };
   }
 
   const older = messages.slice(1, start);
   if (older.length === 0) {
     debugCall(config, "compaction", "skip", { keepTokens, start });
-    return messages;
+    return { messages, summary: "" };
   }
 
   let summary = "";
@@ -1116,19 +1138,22 @@ async function compactMessages(messages: ChatMessage[], config: Config): Promise
       Math.floor((config.maxContext * config.compactTriggerPercent) / 100) - config.contextReserve,
     );
     debugCall(config, "compaction", "fallback", { olderMessages: older.length });
-    return dropOldestMessages(messages, triggerTokens);
+    return { messages: dropOldestMessages(messages, triggerTokens), summary: "" };
   }
 
   const originalSystem = messages[0];
 
-  return [
-    originalSystem,
-    {
-      role: "system",
-      content: `Earlier conversation summary:\n${summary}`,
-    },
-    ...messages.slice(start),
-  ];
+  return {
+    messages: [
+      originalSystem,
+      {
+        role: "system",
+        content: `Earlier conversation summary:\n${summary}`,
+      },
+      ...messages.slice(start),
+    ],
+    summary,
+  };
 }
 
 function compactionTriggerTokens(cfg: Config): number {
@@ -1154,8 +1179,10 @@ async function compactNow(): Promise<void> {
   info("Compacting conversation...");
 
   try {
-    st.messages = await compactMessages(st.messages, config);
+    const compacted = await compactMessages(st.messages, config);
+    st.messages = compacted.messages;
     memoryReinjectAfterCompact(st);
+    showCompactionSummary(st, compacted.summary);
     st.tokensUsed = estimateContextTokens(st.messages);
     logAction("compact_manual_end", {
       before,
@@ -1913,6 +1940,13 @@ function openMenu(): void {
             value: config.compactInstructions,
             hint: "Guidance for the summarizer: what the compacted recap must preserve (task direction, decisions, paths, commands, facts).",
           },
+          {
+            key: "compactShowSummary",
+            label: "Show summary",
+            value: config.compactShowSummary ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: "on: after a compaction the generated summary itself lands in the chat as a collapsible box, so you can audit what the model now remembers. The model receives the summary either way; off shows only the token-count notice.",
+          },
         ],
       },
       {
@@ -2360,6 +2394,12 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const showSummaryValue = get("compactShowSummary").trim().toLowerCase();
+  if (showSummaryValue !== "on" && showSummaryValue !== "off") {
+    menu.notice = "Show summary must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
   const memoryValue = get("memoryEnabled").trim().toLowerCase();
   const memoryMaxChars = Number(get("memoryMaxChars").trim());
 
@@ -2450,6 +2490,7 @@ function saveMenu(): void {
   config.compactTriggerPercent = compactTrigger;
   config.compactKeepTokens = compactKeep;
   config.compactInstructions = compactInstructions;
+  config.compactShowSummary = showSummaryValue === "on";
   config.memoryEnabled = memoryValue === "on";
   config.memoryMaxChars = memoryMaxChars;
   config.debugEnabled = debugValue === "on";
@@ -3956,6 +3997,7 @@ function handleSlash(line: string): void {
           [
             `compaction trigger:  ${config.compactTriggerPercent}%`,
             `keep tokens:        ${config.compactKeepTokens}`,
+            `summary box:        ${config.compactShowSummary ? "on" : "off"}`,
             `instructions:      ${config.compactInstructions}`,
           ].join("\n"),
         );
@@ -4005,8 +4047,21 @@ function handleSlash(line: string): void {
         return;
       }
 
+      if (sub === "summary") {
+        if (!arg) {
+          info(`Compaction summary display: ${config.compactShowSummary ? "on" : "off"}`);
+        } else if (arg !== "on" && arg !== "off") {
+          info("Usage: /compactcfg summary on|off");
+        } else {
+          config.compactShowSummary = arg === "on";
+          saveConfig(config);
+          info(`Compaction summary display ${arg}.`);
+        }
+        return;
+      }
+
       info(
-        "Usage: /compactcfg [show | trigger <percent> | keep <tokens> | instr <text>]",
+        "Usage: /compactcfg [show | trigger <percent> | keep <tokens> | instr <text> | summary on|off]",
       );
       return;
     }
@@ -4950,7 +5005,8 @@ async function runTurn(st: AppState = state): Promise<void> {
       const triggerTokens = compactionTriggerTokens(config);
       if (estimateContextTokens(st.messages) > triggerTokens) {
         const before = estimateContextTokens(st.messages);
-        st.messages = await compactMessages(st.messages, config);
+        const compacted = await compactMessages(st.messages, config);
+        st.messages = compacted.messages;
         memoryReinjectAfterCompact(st);
         st.tokensUsed = estimateContextTokens(st.messages);
         logAction("compact_triggered", {
@@ -4963,6 +5019,7 @@ async function runTurn(st: AppState = state): Promise<void> {
           after: st.tokensUsed,
           triggerTokens,
         });
+        showCompactionSummary(st, compacted.summary);
         chatNote(
           `Context compaction: ${before.toLocaleString("en-US")} -> ` +
             `${st.tokensUsed.toLocaleString("en-US")} tokens.`,

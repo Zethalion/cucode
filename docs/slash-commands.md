@@ -50,7 +50,7 @@ menu; `/help` prints the same summary in the terminal.
 /retries <n>       provider retry count
 /guard             show guard settings
 /compact           compact the conversation now
-/compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]
+/compactcfg [show|trigger <percent>|keep <tokens>|instr <text>|summary on|off]
                    show or set compaction settings directly
 ```
 
