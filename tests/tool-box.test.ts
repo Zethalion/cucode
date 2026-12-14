@@ -32,16 +32,28 @@ describe("tool box expand hint", () => {
     expect(regions.filter((r) => r.entryIndex === 0)).toHaveLength(0);
   });
 
-  test("every band line carries the background start-to-end", () => {
+  test("every band line carries the accent bar and background start-to-end", () => {
     const { lines } = renderTranscriptDetailed([box("one\ntwo\nthree")], 80, config);
     const band = lines.filter((l) => l.includes("48;5;17"));
     expect(band.length).toBe(4); // header + 3 content lines, no hint
     for (const line of band) {
-      expect(line.startsWith("\x1b[48;5;17m")).toBe(true);
+      // read_file → green left half block, then the navy band.
+      expect(line.startsWith("\x1b[92m▍\x1b[39m\x1b[48;5;17m")).toBe(true);
       expect(line.endsWith("\x1b[0m")).toBe(true);
-      // Padded to the transcript width (80 cells between the edges).
+      // Accent + padding + content fill the transcript width exactly.
       expect(stripAnsi(line).length).toBe(80);
     }
+  });
+
+  test("accent color follows the task family", () => {
+    const render = (toolName: string) =>
+      renderTranscriptDetailed([box("x", { toolName })], 80, config).lines.join("\n");
+    expect(render("read_file")).toContain("\x1b[92m▍"); // green: reads
+    expect(render("grep")).toContain("\x1b[92m▍");
+    expect(render("write_file")).toContain("\x1b[91m▍"); // red: writes
+    expect(render("edit_file")).toContain("\x1b[91m▍");
+    expect(render("shell")).toContain("\x1b[93m▍"); // yellow: shell
+    expect(render("mystery")).toContain("\x1b[90m▍"); // dim: unknown
   });
 
   test("image boxes keep the lined border (graphics excluded)", () => {

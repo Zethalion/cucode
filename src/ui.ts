@@ -614,14 +614,32 @@ const TOOL_BOX_BG = "\x1b[48;5;17m";
 const TOOL_BOX_HEAD = "\x1b[1;97m";
 const TOOL_BOX_HINT = "\x1b[38;5;81m";
 
-/** One full-width band line: dark blue background, padded, no borders. */
-function toolBoxLine(text: string, width: number): string {
-  const clipped = fitVisible(text, width - 2);
-  const pad = Math.max(0, width - 2 - visibleLength(clipped));
+// Left-edge accent bar per task family: green for reads (file/list/glob/
+// grep), red for writes (write/edit), yellow for shell. The ▍ half block
+// runs down column 0 of every band line, coloring the whole box edge.
+const TOOL_ACCENTS: Record<string, string> = {
+  read_file: "\x1b[92m",
+  list_dir: "\x1b[92m",
+  glob: "\x1b[92m",
+  grep: "\x1b[92m",
+  write_file: "\x1b[91m",
+  edit_file: "\x1b[91m",
+  shell: "\x1b[93m",
+};
+
+function toolBoxAccent(toolName: string): string {
+  return `${TOOL_ACCENTS[toolName] ?? "\x1b[90m"}▍\x1b[39m`;
+}
+
+/** One full-width band line: accent bar + dark blue background, no borders. */
+function toolBoxLine(text: string, width: number, accent = ""): string {
+  const inner = Math.max(1, width - 2 - (accent ? 1 : 0));
+  const clipped = fitVisible(text, inner);
+  const pad = Math.max(0, inner - visibleLength(clipped));
   // Highlighting ends with a full reset; re-arm the background after it so
   // the band survives inner escape codes.
   const body = clipped.replace(/\x1b\[0m/g, `\x1b[0m${TOOL_BOX_BG}`);
-  return `${TOOL_BOX_BG} ${body}${" ".repeat(pad)} ${RESET}`;
+  return `${accent}${TOOL_BOX_BG} ${body}${" ".repeat(pad)} ${RESET}`;
 }
 
 function fileBoxTopBorder(label: string, width: number): string {
@@ -660,7 +678,8 @@ export function boxHasMoreToSee(entry: Entry, width: number, config: Config): bo
   const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   const rawLines = cleaned.split(/\r?\n/);
   if (rawLines.length > FILE_BOX_MAX_LINES) return true;
-  return rawLines.some((l) => displayWidth(l) > Math.max(20, width) - 2);
+  // Band content is clipped at width - 3 (accent + one space each side).
+  return rawLines.some((l) => displayWidth(l) > Math.max(20, width) - 3);
 }
 
 function renderFileReadEntry(entry: Entry, width: number, config: Config): string[] {
@@ -707,6 +726,7 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
   const collapsed = entry.collapsed ?? true;
   const name = entry.toolName ?? "read_file";
   const lang = langForPath(entry.filePath ?? "");
+  const accent = toolBoxAccent(name);
 
   if (collapsed) {
     const shown = rawLines.slice(0, FILE_BOX_MAX_LINES);
@@ -714,27 +734,31 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     // Collapsed lines are clipped to the box; expanded ones wrap. So even
     // with no hidden lines there is more to see when a line is too wide.
     const clipped = rawLines.some((l) => displayWidth(l) > boxWidth - 2);
-    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines\x1b[0m`, boxWidth));
+    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines\x1b[0m`, boxWidth, accent));
     for (const line of shown) {
-      lines.push(toolBoxLine(highlightCodeLine(line, lang), boxWidth));
+      lines.push(toolBoxLine(highlightCodeLine(line, lang), boxWidth, accent));
     }
     const hint =
       hidden > 0 ? `LMB expand · ${hidden} more` : clipped ? "LMB expand" : "";
-    if (hint) lines.push(toolBoxLine(`${TOOL_BOX_HINT}${hint}\x1b[0m`, boxWidth));
+    if (hint) lines.push(toolBoxLine(`${TOOL_BOX_HINT}${hint}\x1b[0m`, boxWidth, accent));
     return lines;
   }
 
   lines.push(
-    toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines · expanded\x1b[0m`, boxWidth),
+    toolBoxLine(
+      `${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines · expanded\x1b[0m`,
+      boxWidth,
+      accent,
+    ),
   );
-  const innerWidth = boxWidth - 2;
+  const innerWidth = boxWidth - 3;
   for (const raw of rawLines) {
     const wrapped = wrapText(highlightCodeLine(raw, lang), innerWidth);
     for (const chunk of wrapped) {
-      lines.push(toolBoxLine(chunk, boxWidth));
+      lines.push(toolBoxLine(chunk, boxWidth, accent));
     }
   }
-  lines.push(toolBoxLine(`${TOOL_BOX_HINT}LMB collapse\x1b[0m`, boxWidth));
+  lines.push(toolBoxLine(`${TOOL_BOX_HINT}LMB collapse\x1b[0m`, boxWidth, accent));
   return lines;
 }
 
