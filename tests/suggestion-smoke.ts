@@ -89,7 +89,7 @@ const baseline = output.length;
 proc.terminal!.write("\x1b[<0;10;23M\x1b[<0;10;23m");
 await wait(900);
 const afterClick = clean(output.slice(baseline));
-const clickedSent = afterClick.includes("you › Run the tests — bun test");
+const clickedSent = afterClick.includes("user     › Run the tests — bun test");
 
 // The second reply reopens the popup; Esc must close it.
 await wait(300);

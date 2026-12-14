@@ -30,6 +30,11 @@ export interface Config {
   memoryEnabled: boolean;
   memoryMaxChars: number;
   ambiguousWide: boolean;
+  /**
+   * Display name for your messages in the transcript (set with /nick).
+   * Empty means the default "user".
+   */
+  userNick: string;
   /** When false, mouse reporting stays off so the terminal's native text
    * selection and right-click copy keep working (clicks/scroll are lost). */
   mouseCapture: boolean;
@@ -76,6 +81,7 @@ const DEFAULTS: Config = {
   memoryEnabled: true,
   memoryMaxChars: 4_000,
   ambiguousWide: false,
+  userNick: "",
   mouseCapture: true,
 };
 
@@ -148,6 +154,7 @@ export function loadConfig(): Config {
       }
       if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
       if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
+      if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
       if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;
       if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
         config.memoryMaxChars = Math.floor(saved.memoryMaxChars);

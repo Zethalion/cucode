@@ -102,7 +102,7 @@ proc.terminal!.write("\x1b[<2;30;5m");
 await wait(400);
 const rmbDragCopied = drawnSince().includes("Copied");
 
-// Copy notices must never enter the chat transcript: no "you ›"/assistant
+// Copy notices must never enter the chat transcript: no "user     ›"/assistant
 // rows were added for them (the transcript still ends at the reply).
 const clean = stripAnsi(output);
 const noticeInTranscript = /›\s*Copied|Copied .* to the clipboard/.test(clean);

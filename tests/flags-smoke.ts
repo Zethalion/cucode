@@ -97,7 +97,7 @@ console.log("--version skips the TUI:", !version.includes("❯"));
 console.log("-v prints version:", versionShort.includes(`cucode ${pkgVersion}`));
 console.log("--versio suggests --version:", versionTypo.includes("did you mean --version?"));
 console.log("positional seeds input box:", seeded.includes("❯ fix the build"));
-console.log("positional not auto-sent:", !seeded.includes("you ›"));
+console.log("positional not auto-sent:", !seeded.includes("user     ›"));
 console.log("--resume id not seeded:", !resumeNotSeeded.includes("❯ last"));
 console.log("unicode seed renders:", uni.includes('❯ héllo "world" 🚀'));
 console.log("unicode backspace clean:", !uni.includes("\uFFFD") && uni.includes('héllo "world"'));

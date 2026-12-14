@@ -33,6 +33,7 @@ menu; `/help` prints the same summary in the terminal.
 /shell <bash|pwsh> set the tool shell
 /shellmode auto|confirm  confirm every shell command (dangerous ones always confirm)
 /think show|hide   show or hide reasoning in the transcript
+/nick <name|reset>  display name for your messages in the chat (default "user"; shown in a fixed 8-cell column)
 /reasoning include|exclude  include or exclude reasoning in context
 /outside strict|allow  allow or reject paths outside the workspace
 ```

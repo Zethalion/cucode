@@ -133,7 +133,14 @@ import {
   type TranscriptRender,
 } from "./ui";
 import { decodeKeys, type Key } from "./keys";
-import { nextCluster, prevCluster, setAmbiguousWide, snapToCluster, stripControls } from "./text";
+import {
+  displayWidth,
+  nextCluster,
+  prevCluster,
+  setAmbiguousWide,
+  snapToCluster,
+  stripControls,
+} from "./text";
 
 // CUCODE_TRACE_STDOUT tees every stdout write (timestamped, JSON-escaped) to
 // a log file so a stray bell on a real terminal can be pinned to the exact
@@ -1169,7 +1176,7 @@ function addEntry(entry: Entry, st: AppState = state): void {
 
 function getTranscriptRender(c: number, area: number): TranscriptRender {
   const key =
-    `${state.uid}|${state.entriesRev}|${c}|${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}`;
+    `${state.uid}|${state.entriesRev}|${c}|${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}|${config.userNick}`;
   if (!transcriptCache || transcriptCache.key !== key) {
     const full = renderTranscriptDetailed(state.entries, c, config);
     transcriptCache = { key, full: { ...full, width: c, showBar: false }, narrow: null };
@@ -3429,6 +3436,7 @@ function handleSlash(line: string): void {
           "  /maxctx <n>        set the maximum context size",
           "  /reasoning include|exclude  include or exclude reasoning in context",
           "  /think show|hide    show or hide reasoning in the transcript",
+          "  /nick <name|reset>  label for your messages in the chat",
           "  /shellmode auto|confirm  shell confirmation mode",
           "  /maxsteps <n>      max assistant steps per turn",
           "  /maxtoolcalls <n>  max tool calls per turn",
@@ -3592,6 +3600,31 @@ function handleSlash(line: string): void {
         info("Usage: /think show | hide");
       }
       return;
+
+    case "nick": {
+      // The transcript's user label. Displayed in a fixed 8-cell column,
+      // so longer names are clipped in the chat (the full name is kept).
+      if (!rest) {
+        info(`Current user label: ${config.userNick || "user"}`);
+      } else if (rest.toLowerCase() === "reset") {
+        config.userNick = "";
+        saveConfig(config);
+        info('User label reset to "user".');
+      } else {
+        const nick = rest.replace(/\s+/g, " ").trim();
+        if (!nick) {
+          info("Usage: /nick <name> | /nick reset");
+          return;
+        }
+        config.userNick = nick;
+        saveConfig(config);
+        const clipped = displayWidth(nick) > 8 ? " (shown clipped to 8 cells)" : "";
+        info(`User label set to "${nick}".${clipped}`);
+      }
+      bumpTranscript();
+      drawNow();
+      return;
+    }
 
     case "shellmode":
       if (!rest) {

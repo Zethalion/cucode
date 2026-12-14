@@ -87,7 +87,7 @@ expires. Anything the row cannot show whole — multi-line command output like
 `/help` or `/status`, or a line wider than the terminal — is written to the
 chat transcript instead, where it can actually be read and stays in history.
 Turn results worth keeping (compaction outcomes, session titles) go to the
-transcript as `info ›` entries too.
+transcript as `info` entries too.
 
 The token speed is measured while the model streams a reply: token samples go to
 a worker thread (`src/speedworker.ts`) that computes the rate and posts back

@@ -235,14 +235,36 @@ const ENTRY_COLOR: Record<EntryKind, string> = {
   info: "\x1b[36m",
 };
 
+/** Every speaker label occupies this many cells before the " › " marker. */
+const SPEAKER_WIDTH = 8;
+
+/**
+ * Build a speaker label: the name clipped or padded to exactly
+ * SPEAKER_WIDTH cells, then the " › " marker. Keeps the transcript's
+ * first column aligned no matter who speaks.
+ */
+export function speakerLabel(name: string): string {
+  const clean = (name.trim() || "user").replace(/\s+/g, " ");
+  const cell =
+    displayWidth(clean) > SPEAKER_WIDTH
+      ? truncatePlain(clean, SPEAKER_WIDTH)
+      : clean.padEnd(SPEAKER_WIDTH);
+  return `${cell} › `;
+}
+
 const ENTRY_LABEL: Record<EntryKind, string> = {
-  user: "you › ",
-  assistant: "ds › ",
-  reasoning: "think › ",
-  tool: "tool › ",
-  error: "err › ",
-  info: "info › ",
+  user: speakerLabel("user"),
+  assistant: speakerLabel("cucode"),
+  reasoning: speakerLabel("think"),
+  tool: speakerLabel("tool"),
+  error: speakerLabel("err"),
+  info: speakerLabel("info"),
 };
+
+/** Label for an entry; the user row carries the /nick display name. */
+function entryLabel(kind: EntryKind, config: Config): string {
+  return kind === "user" ? speakerLabel(config.userNick || "user") : ENTRY_LABEL[kind];
+}
 
 export function truncatePlain(text: string, width: number): string {
   if (width <= 0) return "";
@@ -879,7 +901,7 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
 
   const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   if (!cleaned.trim()) return [];
-  const label = ENTRY_LABEL[entry.kind] ?? "";
+  const label = entryLabel(entry.kind, config);
   const color = ENTRY_COLOR[entry.kind] ?? "";
   const contentWidth = Math.max(8, width - label.length);
   const styledLines = renderMarkdown(cleaned, color, contentWidth);
