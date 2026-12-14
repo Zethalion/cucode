@@ -54,6 +54,33 @@ read" block in the prompt; they do not crash the turn.
 
 `@` parsing is word-boundary based, so paths with spaces should be quoted.
 
+## Image previews
+
+`@`-references and `read_file` results for image files (`.png`, `.jpg`,
+`.jpeg`, `.gif`, `.webp`) are shown differently: the model receives a short
+text note (it cannot see pixels), while **you** get the picture rendered in
+the chat. Cucode asks the terminal at startup whether it paints real pixels
+(the kitty graphics protocol — answered by Windows Terminal 1.22+, kitty,
+WezTerm, ghostty, Konsole); when it does, previews are sent as actual screen
+pixels. Otherwise they fall back to truecolor half-block glyphs, which work
+in any terminal. Force one or the other with `CUCODE_IMAGE_PROTOCOL=kitty`
+or `=blocks`.
+
+| Action | Result |
+| ------ | ------ |
+| Click the thumbnail | opens a larger centered preview popup |
+| `+` / `-` in the popup | zoom in / out (re-reads the source region, so detail appears) |
+| `↑` `↓` `←` `→` | pan around while zoomed |
+| `0` | reset to fit |
+| `o` | open the file in the OS default viewer (full resolution) |
+| `ESC` / click | close the popup |
+
+Zoom works by cropping the **source** to 1/zoom around the view center and
+re-decoding that crop at the same display size (up to 32×) — each cell now
+shows fewer source pixels, which is what reveals detail. Even so, a terminal
+shows only a few thousand pixels, so recognition of real photos usually
+still wants the `o` escape hatch into the system viewer.
+
 ## The `@` match popup
 
 Typing `@` opens a text-based popup in the terminal listing files that match the

@@ -7,9 +7,13 @@
   "scripts": {
     "start": "bun run src/main.ts",
     "dev": "bun --watch src/main.ts",
-    "test": "bun test"
+    "test": "bun test --path-ignore-patterns \"tmp/**\"",
+    "typecheck": "tsc --noEmit"
   },
   "bin": {
     "cucode": "src/main.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5"
   }
 }

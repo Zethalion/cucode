@@ -45,9 +45,9 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("Explain @README.md\r");
+proc.terminal!.write("Explain @README.md\r");
 await new Promise((resolve) => setTimeout(resolve, 2000));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -55,7 +55,11 @@ const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const user = (lastBody?.messages ?? []).find((m: any) => m.role === "user")?.content ?? "";
 
 console.log("--- checks ---");
-console.log("attachment recorded:", clean.includes("Attached @README.md"));
+// The @ match may resolve to README.md or docs/README.md depending on the
+// workspace, so accept any "Attached @...README.md" note.
+console.log("attachment recorded:", /Attached @\S*README\.md/.test(clean));
 console.log("prompt has attachment block:", user.includes("Attached files:"));
 console.log("prompt includes README content:", user.includes("# cucode"));
 console.log("model reply shown:", clean.includes("File attached."));
+
+export {};
