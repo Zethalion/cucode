@@ -1,0 +1,85 @@
+// Overwrite cursor smoke: Insert toggles the mode end-to-end. Insert mode
+// must show the native bright-white block cursor (DECSCUSR + OSC 12);
+// overwrite mode hides it, paints a blinking ▒ checkerboard over the input,
+// and typing replaces the character under the cursor.
+export {};
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+const PORT = 43284;
+const server = Bun.serve({ port: PORT, fetch: () => new Response("no", { status: 404 }) });
+
+const workspace = mkdtempSync(join(tmpdir(), "cucode-overwrite-ws-"));
+const profile = mkdtempSync(join(tmpdir(), "cucode-overwrite-profile-"));
+let output = "";
+const proc = Bun.spawn(["bun", join(process.cwd(), "src", "main.ts")], {
+  cwd: workspace,
+  env: {
+    ...process.env,
+    USERPROFILE: profile,
+    CUCODE_PROVIDER_URL: `http://127.0.0.1:${PORT}/v1`,
+    CUCODE_MODEL: "mock",
+  },
+  terminal: { cols: 100, rows: 30, data: (_t, d) => { output += d.toString(); } },
+  stdout: "ignore",
+  stderr: "ignore",
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const results: string[] = [];
+const check = (name: string, pass: boolean) => {
+  results.push(`${pass ? "✓" : "✗"} ${name}`);
+  if (!pass) process.exitCode = 1;
+};
+const plain = () => output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+
+await wait(1200);
+
+check("insert mode sets bright white block cursor", output.includes("\x1b[1 q") && output.includes("\x1b]12;#FFFFFF"));
+
+proc.terminal!.write("abc");
+await wait(300);
+
+proc.terminal!.write("\x1b[2~"); // Insert -> overwrite
+await wait(400);
+check("insert key toggles overwrite", plain().includes("Overwrite:"));
+check("overwrite hides the terminal cursor", output.includes("\x1b[?25l"));
+check("checkerboard block painted", plain().includes("abc▒"));
+
+// Ctrl-Left jumps to the start of the word "abc"; typing X there must
+// replace the "a" (Home would scroll the transcript instead).
+proc.terminal!.write("\x1b[1;5D");
+await wait(200);
+proc.terminal!.write("X");
+await wait(300);
+// The "b" hides behind the blinking ▒ marker, so accept either phase.
+check(
+  "typing replaces the char under the cursor",
+  /❯ X[▒b]c/.test(plain()),
+);
+
+const beforeRestore = output.length;
+proc.terminal!.write("\x1b[2~"); // Insert -> back to insert mode
+await wait(400);
+check("second toggle restores insert", plain().includes("Insert:"));
+// ConPTY re-encodes ?25h, so assert on the DECSCUSR shape we emit with it.
+check("block cursor restored", output.slice(beforeRestore).includes("\x1b[1 q"));
+
+// The input box still holds "Xbc" — clear it (Ctrl-Right + backspaces) so
+// /quit is a command, not a chat prompt.
+proc.terminal!.write("\x1b[1;5C");
+await wait(200);
+proc.terminal!.write("\x7f\x7f\x7f");
+await wait(200);
+proc.terminal!.write("/quit\r");
+await proc.exited;
+server.stop();
+
+check("quit restores the default cursor", output.includes("\x1b[0 q"));
+
+for (const line of results) console.log(line);
+console.log(`\n${results.filter((r) => r.startsWith("✓")).length}/${results.length} checks passed`);
+
+rmSync(profile, { recursive: true, force: true });
+rmSync(workspace, { recursive: true, force: true });

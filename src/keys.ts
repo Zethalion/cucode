@@ -7,6 +7,7 @@ export type Key =
   | { kind: "tab" }
   | { kind: "backspace" }
   | { kind: "delete" }
+  | { kind: "insert" }
   | { kind: "ctrl-c" }
   | { kind: "ctrl-d" }
   | { kind: "up" }
@@ -80,6 +81,9 @@ export function decodeKeys(text: string): Key[] {
           else if (final === "B") keys.push({ kind: "down" });
           else if (final === "C") keys.push({ kind: ctrl ? "ctrl-right" : "right" });
           else if (final === "D") keys.push({ kind: ctrl ? "ctrl-left" : "left" });
+          else if (final === "~" && (params === "2" || params.startsWith("2;"))) {
+            keys.push({ kind: "insert" });
+          }
           else if (final === "~" && params === "3") keys.push({ kind: "delete" });
           else if (final === "~" && params === "5") keys.push({ kind: "pageup" });
           else if (final === "~" && params === "6") keys.push({ kind: "pagedown" });

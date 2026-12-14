@@ -220,6 +220,8 @@ interface AppState {
   speed: number | null;
   streaming: boolean;
   scrollOffset: number;
+  /** Insert/overwrite typing mode, toggled with the Insert key. */
+  overwrite: boolean;
   queue: string[];
   input: string;
   cursor: number;
@@ -351,6 +353,7 @@ function createState(name?: string): AppState {
     speed: null,
     streaming: false,
     scrollOffset: 0,
+    overwrite: false,
     queue: [],
     input: "",
     cursor: 0,
@@ -390,6 +393,12 @@ let activeTab = 0;
 // First visible tab when the header strip overflows the terminal width;
 // the ◀/▶ arrows move it. Pure view state, shared by all tabs.
 let tabScroll = 0;
+// Blink phase of the emulated overwrite cursor (the real terminal cursor
+// is hidden in that mode, so the ▒ block blinks on a timer instead).
+let cursorBlinkOn = true;
+// Last cursor style written to the terminal, so drawNow only re-emits the
+// DECSCUSR/OSC sequences when the mode actually flips.
+let lastCursorStyle = "";
 let state: AppState = tabs[activeTab];
 
 setMemorySource(state.session.name);
@@ -1446,6 +1455,8 @@ function drawNow(): void {
     menu: state.menu,
     speed: state.speed,
     usedTokens: state.tokensUsed,
+    overwrite: state.overwrite,
+    cursorBlinkOn,
     streaming: state.streaming,
     activeJobs: shellJobs.size,
     scrollOffset: state.scrollOffset,
@@ -1542,6 +1553,25 @@ function drawNow(): void {
     if (chunks.length) process.stdout.write(chunks.join(""));
   }
 
+  // Terminal cursor shape: a bright white blinking block for normal
+  // (insert) typing. In overwrite mode the input box draws its own ▒
+  // checkerboard block, so the real cursor hides; popups that steal the
+  // cursor bring it back.
+  const inputFocused =
+    !state.menu &&
+    !state.sessionPopup &&
+    !state.memoryPopup &&
+    !state.confirm &&
+    !state.imagePopup;
+  const wantCursor = state.overwrite && inputFocused ? "ovr" : "ins";
+  if (wantCursor !== lastCursorStyle) {
+    lastCursorStyle = wantCursor;
+    process.stdout.write(
+      wantCursor === "ovr"
+        ? "\x1b[?25l"
+        : "\x1b[?25h\x1b[1 q\x1b]12;#FFFFFF\x07",
+    );
+  }
   process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
   maybeEvict();
 }
@@ -2499,7 +2529,8 @@ function cleanup(): void {
 
   process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l");
   graphicsCleanup();
-  process.stdout.write("\x1b[?25h");
+  // Show the cursor again and hand its shape/color back to the terminal.
+  process.stdout.write("\x1b[?25h\x1b[0 q\x1b]112\x07");
   if (useAltScreen) {
     process.stdout.write("\x1b[?1049l");
     dumpTranscript();
@@ -3224,6 +3255,17 @@ function handleKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "insert") {
+    // Insert/overwrite toggle, classic-editor style: the cursor changes
+    // shape (drawn by renderInputBox + the terminal cursor style in drawNow)
+    // and typing replaces instead of shifting text right.
+    state.overwrite = !state.overwrite;
+    cursorBlinkOn = true;
+    info(state.overwrite ? "Overwrite: typing replaces the character under the cursor." : "Insert: typing inserts before the cursor.");
+    drawNow();
+    return;
+  }
+
   if (key.kind === "delete") {
     if (state.cursor < state.input.length) {
       const to = nextCluster(state.input, state.cursor);
@@ -3247,7 +3289,13 @@ function handleKey(key: Key): void {
   }
 
   if (key.kind === "char") {
-    state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(state.cursor);
+    if (state.overwrite && state.cursor < state.input.length) {
+      // Overwrite: drop the cluster under the cursor, then write over it.
+      const to = nextCluster(state.input, state.cursor);
+      state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(to);
+    } else {
+      state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(state.cursor);
+    }
     state.cursor += key.ch.length;
     refreshFilePopup(key.ch === "@");
     drawInputOnly();
@@ -5254,6 +5302,17 @@ function start(): void {
     if (state.streaming || state.compacting || shellJobs.size > 0) drawNow();
   }, 150);
   spinnerTick.unref?.();
+
+  // Overwrite-mode cursor blink: the real terminal cursor is hidden, so the
+  // ▒ block in the input box toggles on a classic 500ms half-period. The
+  // render diff turns each flip into a single-row update.
+  const cursorBlinkTick = setInterval(() => {
+    if (!state.overwrite) return;
+    if (state.menu || state.sessionPopup || state.memoryPopup || state.confirm || state.imagePopup) return;
+    cursorBlinkOn = !cursorBlinkOn;
+    drawNow();
+  }, 500);
+  cursorBlinkTick.unref?.();
 
   process.stdout.on("resize", requestRender);
   process.on("exit", cleanup);

@@ -209,6 +209,10 @@ export interface ScreenState {
   transcript?: TranscriptRender;
   /** Transient notice (e.g. "Copied 42 characters") shown on the status row. */
   statusNote?: string | null;
+  /** Overwrite mode (Insert key): the input cursor renders as a ▒ block. */
+  overwrite?: boolean;
+  /** Blink phase of the emulated overwrite cursor (false = cell hidden). */
+  cursorBlinkOn?: boolean;
   /** Expanded image preview shown on top of the chat; any click or Esc closes it. */
   imagePopup?: { path: string; crop?: ImageCrop | null; zoom?: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
@@ -1746,6 +1750,7 @@ export function renderInputBox(
   cols: number,
   rows: number,
   prompt = "❯ ",
+  overwriteCursor = false,
 ): { lines: string[]; cursorRow: number; cursorCol: number } {
   const width = Math.max(20, cols);
   const prefixWidth = displayWidth(prompt);
@@ -1816,12 +1821,39 @@ export function renderInputBox(
   const relativeCursorRow = visualIndex - startLine;
 
   const lines: string[] = [];
+  // Overwrite mode draws the cursor itself: the terminal cursor is hidden
+  // and the cell under it shows a dithered checkerboard block (▒) over the
+  // character that typing would replace — full size, blinking in step with
+  // the caller's blink phase.
+  const cursorCell = relativeCursorCol - 1 - prefixWidth;
 
   for (let lineIndex = startLine; lineIndex < startLine + visibleRows; lineIndex += 1) {
     const chunk = visualLines[lineIndex] ?? "";
     const prefix = lineIndex === 0 ? prompt : " ".repeat(prefixWidth);
-    const text = prefix + chunk;
-    const padding = Math.max(0, width - prefixWidth - displayWidth(chunk));
+    let text = prefix + chunk;
+    let plainWidth = prefixWidth + displayWidth(chunk);
+    if (overwriteCursor && lineIndex === visualIndex) {
+      let rep: { start: number; end: number; width: number } | null = null;
+      let acc = 0;
+      for (const cluster of graphemeClusters(chunk)) {
+        if (acc >= cursorCell) {
+          rep = { start: cluster.start, end: cluster.start + cluster.text.length, width: clusterWidth(cluster.text) };
+          break;
+        }
+        acc += clusterWidth(cluster.text);
+      }
+      if (rep) {
+        const before = chunk.slice(0, rep.start);
+        const after = chunk.slice(rep.end);
+        text = `${prefix}${before}\x1b[97m${"▒".repeat(rep.width)}${INPUT_FG}${after}`;
+        plainWidth = prefixWidth + displayWidth(before) + rep.width + displayWidth(after);
+      } else {
+        // Cursor at end of line: the block lands on the first padding cell.
+        text = `${prefix}${chunk}\x1b[97m▒${INPUT_FG}`;
+        plainWidth = prefixWidth + displayWidth(chunk) + 1;
+      }
+    }
+    const padding = Math.max(0, width - plainWidth);
     lines.push(
       `${INPUT_BG}${INPUT_FG}${text}${" ".repeat(padding)}${RESET}`,
     );
@@ -2060,7 +2092,14 @@ export function renderScreen(state: ScreenState): {
         rows,
         "",
       )
-    : renderInputBox(state.input, state.cursor, cols, rows);
+    : renderInputBox(
+        state.input,
+        state.cursor,
+        cols,
+        rows,
+        "❯ ",
+        !state.confirm && !!(state.overwrite && state.cursorBlinkOn !== false),
+      );
 
   // Queued messages sit just above the input box; shift-↑ moves them back
   // for editing (see handleKey). The transcript gives up those rows.

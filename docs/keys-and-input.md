@@ -20,12 +20,27 @@
 | `Ctrl-←` / `Ctrl-→` | jump to the previous / next word |
 | `Backspace` | delete the character before the cursor and update `@` matches |
 | `Delete` | delete the character after the cursor and update `@` matches |
+| `Insert` | toggle insert / overwrite typing (see "Cursor modes" below) |
 | `↑` / `↓` | in the `@` popup: choose a file; otherwise recall prompt history |
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter` | save the config menu |
 | Left mouse click | expand or collapse a collapsed file-read box |
 | Header tab click | switch to that session tab (a subtask tab jumps to its owning session) |
 | Header `×` click | close a session tab, or kill a running shell subtask |
+
+## Cursor modes
+
+`Insert` toggles how the cursor looks and how typing edits the input line:
+
+- **Insert (default)**: the terminal cursor is a full bright-white blinking
+  block; typing shifts the text right.
+- **Overwrite**: typing replaces the character under the cursor. The block
+  is drawn by cucode itself as a full-size dithered checkerboard (`▒`) over
+  that character, blinking on a 500 ms cadence — the real terminal cursor
+  hides while the input box has focus and returns (as the white block)
+  whenever a popup or menu takes it.
+
+The mode is per session tab, starts as insert, and needs no config.
 
 ## The input box
 
