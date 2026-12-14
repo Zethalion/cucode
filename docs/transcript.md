@@ -64,6 +64,11 @@ The last terminal row always shows:
 <tok/s>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|spinner>
 ```
 
+Both readouts are live while a turn streams: `tok/s` is computed off-thread
+from token samples (about ten updates a second, `—` until the first tokens
+arrive), and `ctx` grows with the generated answer on top of the request
+size, snapping to the provider's exact usage figure when the turn ends.
+
 While a turn is streaming, compaction is running, or background shell jobs are
 still going, the mode slot shows an animated yellow braille spinner
 (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, one frame per 120 ms) with `streaming`, `working`, or a

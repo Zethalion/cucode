@@ -228,6 +228,13 @@ interface AppState {
   abort: AbortController | null;
   firstTokenAt: number | null;
   outputTokens: number;
+  /**
+   * Context estimate of the messages sent with the current request, taken
+   * right before each streamChat call. While streaming the status bar shows
+   * promptTokens + outputTokens, so the ctx readout grows with the answer
+   * instead of freezing until the turn's usage arrives.
+   */
+  promptTokens: number;
   /** Bumped whenever `entries` mutates; keys the memoized transcript render. */
   entriesRev: number;
   /** Count of logged entries evicted from the in-memory window (paging floor). */
@@ -348,6 +355,7 @@ function createState(name?: string): AppState {
     abort: null,
     firstTokenAt: null,
     outputTokens: 0,
+    promptTokens: 0,
     entriesRev: 0,
     pagedBase: 0,
     compacting: false,
@@ -4360,7 +4368,7 @@ async function runTurn(st: AppState = state): Promise<void> {
   st.escPending = false;
   st.firstTokenAt = null;
   st.outputTokens = 0;
-  st.speed = 0;
+  st.speed = null;
   speedTarget = st;
   startSpeedWorker();
 
@@ -4425,6 +4433,11 @@ async function runTurn(st: AppState = state): Promise<void> {
         tools: TOOL_DEFINITIONS.length,
       });
 
+      // Snapshot the request size so the status bar's ctx readout can grow
+      // live with the streamed answer (prompt + generated tokens) instead of
+      // freezing until the turn's usage report lands.
+      st.promptTokens = estimateContextTokens(st.messages);
+      st.tokensUsed = st.promptTokens;
       const result = await streamChat({
         config,
         messages: st.messages,
@@ -4433,6 +4446,7 @@ async function runTurn(st: AppState = state): Promise<void> {
         onContent: (chunk) => {
           assistantEntry.text += chunk;
           st.outputTokens += estimateTokens(chunk);
+          st.tokensUsed = st.promptTokens + st.outputTokens;
           if (st.firstTokenAt === null) st.firstTokenAt = performance.now();
           postSpeedSample(false, st);
           bumpTranscript();
@@ -4440,6 +4454,12 @@ async function runTurn(st: AppState = state): Promise<void> {
         },
         onReasoning: (chunk) => {
           reasoningEntry.text += chunk;
+          // Reasoning tokens are generated too: count them for the live ctx
+          // figure and the interim tok/s samples.
+          st.outputTokens += estimateTokens(chunk);
+          st.tokensUsed = st.promptTokens + st.outputTokens;
+          if (st.firstTokenAt === null) st.firstTokenAt = performance.now();
+          postSpeedSample(false, st);
           bumpTranscript();
           requestRender();
         },
