@@ -72,6 +72,14 @@ export type MenuFieldKey =
   | "debugChannels"
   | "ambiguousWide"
   | "mouseCapture"
+  | "maxSteps"
+  | "maxToolCalls"
+  | "maxRepeatedCalls"
+  | "contextReserve"
+  | "maxToolOutputChars"
+  | "maxRetries"
+  | "showReasoning"
+  | "allowOutsideWorkspace"
   | "about";
 
 export interface MenuField {
@@ -80,6 +88,12 @@ export interface MenuField {
   value: string;
   /** Info-only row (About panel): typing does not change it. */
   readonly?: boolean;
+  /**
+   * Clickable switch: the value is one of these choices, and Space or a
+   * click cycles to the next one (the first entry renders as the "on"
+   * state). Replaces free-text editing for booleans and small enums.
+   */
+  cycle?: string[];
 }
 
 export interface MenuGroup {
@@ -1104,7 +1118,9 @@ function renderMenu(
   const group = menu.groups[groupIndex];
   const fields = group ? group.fields : [];
 
-  const width = Math.max(24, Math.min(cols - 4, 64));
+  // A generous popup window: up to 100 columns wide when the terminal
+  // allows, centered. The old 64-column strip felt like a form list.
+  const width = Math.max(24, Math.min(cols - 6, 100));
   const left = Math.max(0, Math.floor((cols - width) / 2));
   const inner = width - 2;
 
@@ -1131,9 +1147,11 @@ function renderMenu(
   const barFor = (thumb: boolean): string =>
     showBar ? `${thumb ? "\x1b[97m█" : "\x1b[90m│"}${RESET} ` : "";
 
+  // Rows may carry inline styling (switch widgets), so clipping and
+  // padding measure visible cells, not raw string length.
   const row = (text: string, color: string, rowInView = -1, thumb = false): string => {
-    const clipped = truncatePlain(text, textWidth);
-    const pad = Math.max(0, textWidth - displayWidth(clipped));
+    const clipped = fitVisible(text, textWidth);
+    const pad = Math.max(0, textWidth - visibleLength(clipped));
     const bar = rowInView >= 0 ? barFor(thumb) : showBar ? `\x1b[90m│${RESET} ` : "";
     return `${padLeft}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}${bar}\x1b[36m│${RESET}${padRight}`;
   };
@@ -1181,16 +1199,26 @@ function renderMenu(
     let value = field.value;
     if (!selected && field.key === "apiKey" && value) value = "********";
 
-    const prefix = selected ? "▸ " : "  ";
+    // Switch fields render as a pill: filled dot + value when the first
+    // choice is active, hollow dot otherwise. Click / Space cycles it.
+    let valueText = value;
+    if (field.cycle) {
+      const on = field.value === field.cycle[0];
+      valueText = `${on ? "\x1b[92m●" : "\x1b[38;5;244m○"}\x1b[0m ${on ? "\x1b[92m" : "\x1b[38;5;244m"}${field.value}${RESET}`;
+    }
+
+    // Read-only rows carry no selection marker: nothing here is editable.
+    const prefix = selected && !field.readonly ? "▸ " : "  ";
     const label = field.label.padEnd(MENU_LABEL_WIDTH);
-    const caret = selected ? "▏" : "";
-    const text = `${prefix}${label} ${value}${caret}`;
+    const caret = selected && !field.readonly && !field.cycle ? "▏" : "";
+    const text = `${prefix}${label} ${valueText}${caret}`;
     const rowInView = i - start;
-    lines.push(row(text, selected ? "\x1b[35;1m" : "\x1b[90m", rowInView, rowInView >= thumbTop && rowInView < thumbTop + thumbLen));
+    const color = field.readonly ? "\x1b[90m" : selected ? "\x1b[35;1m" : "\x1b[90m";
+    lines.push(row(text, color, rowInView, rowInView >= thumbTop && rowInView < thumbTop + thumbLen));
     regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: left + width, group: groupIndex, field: i });
-    if (selected) {
+    if (selected && !field.readonly) {
       cursorRow = lines.length - 1;
-      cursorCol = Math.min(left + width - 2, left + 3 + displayWidth(prefix) + MENU_LABEL_WIDTH + 1 + displayWidth(value));
+      cursorCol = Math.min(left + width - 2, left + 3 + displayWidth(prefix) + MENU_LABEL_WIDTH + 1 + visibleLength(valueText));
     }
   }
 
@@ -1625,7 +1653,7 @@ export function renderScreen(state: ScreenState): {
     }
     while (lines.length < rows - 2) lines.push("");
     lines.push(
-      `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · Enter save · Esc close", cols)}${RESET}`,
+      `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · Space / click switches options · Enter save · Esc close", cols)}${RESET}`,
     );
     lines.push(renderStatus(state, cols));
 

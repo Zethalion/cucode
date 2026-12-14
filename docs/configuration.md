@@ -3,26 +3,35 @@
 ## The config menu
 
 `ESC` (when idle), `/config`, or a click on the `cucode` wordmark at the top
-left opens the config menu (click the wordmark again to close it). `Tab` /
-`↑` / `↓` move between fields, `Enter` saves, `ESC` discards. Editable fields:
+left opens the config menu (click the wordmark again to close it): a centered
+popup window, up to 100 columns wide. `Tab` / `↑` / `↓` move between fields,
+`←` / `→` switch submenus, `Enter` saves, `ESC` discards.
 
-- Provider URL
-- API key (optional)
-- Model
-- Max context
-- Reasoning in context (`include` / `exclude`)
-- Shell mode (`auto` / `confirm`)
-- Compact trigger percentage
-- Compact keep tokens
-- Compact instructions
-- Memory inject (`on` / `off`)
-- Memory chars (injection budget)
+Boolean and choice settings are **clickable switches** — a `●`/`○` pill shows
+the current state, and `Space` or a click on the row flips it (the change is
+kept on `Enter`, like every other edit). The remaining fields are edited as
+text. Submenus and their fields:
 
-The last submenu, **About**, is read-only: it shows the package version, the
-git commit the source was launched from, the project page
-(https://github.com/Zethalion/cucode), and the release check — cucode asks
-GitHub for the latest release once at startup and reports `up to date`,
-`NEW <tag>` when a newer release exists, or `check failed` when offline.
+- **Connection**: Provider URL, API key (optional), Model
+- **Context**: Max context, Reasoning in context (`include` / `exclude`),
+  Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
+  Mouse capture (`on` / `off`)
+- **Compaction**: Compact trigger percentage, Compact keep tokens,
+  Compact instructions
+- **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget)
+- **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
+- **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
+  Tool chars (max tool output), API retries, Show thinking
+  (`show` / `hide`), Outside ws (files outside the workspace, `on` / `off`)
+
+The last submenu, **About**, is read-only (no selection marker, typing does
+nothing): it shows the package version, the git commit the source was
+launched from, the project page (https://github.com/Zethalion/cucode), and
+the release check — cucode asks GitHub for the latest release once at
+startup and reports `up to date`, `NEW <tag>` when a newer release exists,
+`no releases published yet` when the project has none, or `check failed`
+when the request itself fails. A failed check is retried next time the menu
+opens.
 
 Values are validated on save: the provider URL and model must be non-empty, max
 context and compact keep must be positive integers, the trigger must be 1–100,

@@ -1639,7 +1639,7 @@ function chatNote(text: string, st: AppState = state): void {
 
 // Release-update state for the About panel: checked once at startup, then
 // refreshed whenever the menu opens while a check is not already running.
-let updateCheck: { status: "checking" | "current" | "newer" | "failed" } = {
+let updateCheck: { status: "checking" | "current" | "newer" | "none" | "failed" } = {
   status: "checking",
 };
 let updateLatest = "";
@@ -1652,6 +1652,8 @@ function updateText(): string {
       return `up to date (v${updateLatest || appVersion()})`;
     case "newer":
       return `NEW v${updateLatest} (you have v${appVersion()})`;
+    case "none":
+      return "no releases published yet";
     case "failed":
       return "check failed (offline?)";
   }
@@ -1659,11 +1661,14 @@ function updateText(): string {
 
 function startUpdateCheck(): void {
   updateCheck = { status: "checking" };
-  void fetchLatestRelease().then((tag) => {
-    if (!tag) {
+  void fetchLatestRelease().then((result) => {
+    if (result.status === "none") {
+      // Reachable but nothing published: a fact, not a failure.
+      updateCheck = { status: "none" };
+    } else if (result.status === "error") {
       updateCheck = { status: "failed" };
     } else {
-      updateLatest = tag.replace(/^v/, "");
+      updateLatest = result.tag.replace(/^v/, "");
       updateCheck = { status: isNewer(updateLatest, appVersion()) ? "newer" : "current" };
     }
     // A menu left open while the answer arrives shows it right away.
@@ -1695,17 +1700,25 @@ function openMenu(): void {
             key: "reasoningInContext",
             label: "Reasoning ctx",
             value: config.reasoningInContext ? "include" : "exclude",
+            cycle: ["include", "exclude"],
           },
-          { key: "shellMode", label: "Shell mode", value: config.shellMode },
+          {
+            key: "shellMode",
+            label: "Shell mode",
+            value: config.shellMode,
+            cycle: ["auto", "confirm"],
+          },
           {
             key: "ambiguousWide",
             label: "Wide ambiguous",
             value: config.ambiguousWide ? "on" : "off",
+            cycle: ["on", "off"],
           },
           {
             key: "mouseCapture",
             label: "Mouse capture",
             value: config.mouseCapture ? "on" : "off",
+            cycle: ["on", "off"],
           },
         ],
       },
@@ -1736,6 +1749,7 @@ function openMenu(): void {
             key: "memoryEnabled",
             label: "Memory inject",
             value: config.memoryEnabled ? "on" : "off",
+            cycle: ["on", "off"],
           },
           {
             key: "memoryMaxChars",
@@ -1751,11 +1765,35 @@ function openMenu(): void {
             key: "debugEnabled",
             label: "Debug log",
             value: config.debugEnabled ? "on" : "off",
+            cycle: ["on", "off"],
           },
           {
             key: "debugChannels",
             label: "Debug chans",
             value: config.debugChannels.join(", "),
+          },
+        ],
+      },
+      {
+        name: "Agent",
+        fields: [
+          { key: "maxSteps", label: "Max steps", value: String(config.maxSteps) },
+          { key: "maxToolCalls", label: "Max tool calls", value: String(config.maxToolCalls) },
+          { key: "maxRepeatedCalls", label: "Max repeat", value: String(config.maxRepeatedCalls) },
+          { key: "contextReserve", label: "Ctx reserve", value: String(config.contextReserve) },
+          { key: "maxToolOutputChars", label: "Tool chars", value: String(config.maxToolOutputChars) },
+          { key: "maxRetries", label: "API retries", value: String(config.maxRetries) },
+          {
+            key: "showReasoning",
+            label: "Show thinking",
+            value: config.showReasoning ? "show" : "hide",
+            cycle: ["show", "hide"],
+          },
+          {
+            key: "allowOutsideWorkspace",
+            label: "Outside ws",
+            value: config.allowOutsideWorkspace ? "on" : "off",
+            cycle: ["on", "off"],
           },
         ],
       },
@@ -1781,6 +1819,13 @@ function currentField(): MenuField | undefined {
   if (!menu) return undefined;
   const group = menu.groups[menu.groupIndex];
   return group?.fields[menu.index];
+}
+
+/** Advance a switch field to its next choice (wraps around). */
+function cycleMenuField(field: MenuField): void {
+  if (!field.cycle?.length) return;
+  const at = field.cycle.indexOf(field.value);
+  field.value = field.cycle[(at + 1) % field.cycle.length];
 }
 
 function saveMenu(): void {
@@ -1892,6 +1937,37 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  // Agent limits: positive integers (retries may also be 0).
+  const agentInts: [MenuField["key"], string, number, number][] = [
+    ["maxSteps", "Max steps", 1, Infinity],
+    ["maxToolCalls", "Max tool calls", 1, Infinity],
+    ["maxRepeatedCalls", "Max repeat", 1, Infinity],
+    ["contextReserve", "Ctx reserve", 1, Infinity],
+    ["maxToolOutputChars", "Tool chars", 1, Infinity],
+    ["maxRetries", "API retries", 0, Infinity],
+  ];
+  const agentValues = new Map<MenuField["key"], number>();
+  for (const [key, label, min] of agentInts) {
+    const n = Number(get(key).trim());
+    if (!Number.isInteger(n) || n < min) {
+      menu.notice = `${label} must be an integer >= ${min}.`;
+      drawNow();
+      return;
+    }
+    agentValues.set(key, n);
+  }
+  const thinkValue = get("showReasoning").trim().toLowerCase();
+  if (thinkValue !== "show" && thinkValue !== "hide") {
+    menu.notice = "Show thinking must be 'show' or 'hide'.";
+    drawNow();
+    return;
+  }
+  const outsideValue = get("allowOutsideWorkspace").trim().toLowerCase();
+  if (outsideValue !== "on" && outsideValue !== "off") {
+    menu.notice = "Outside ws must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
 
   config.providerUrl = providerUrl;
   config.model = model;
@@ -1908,6 +1984,14 @@ function saveMenu(): void {
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
   config.mouseCapture = mouseValue === "on";
+  config.maxSteps = agentValues.get("maxSteps")!;
+  config.maxToolCalls = agentValues.get("maxToolCalls")!;
+  config.maxRepeatedCalls = agentValues.get("maxRepeatedCalls")!;
+  config.contextReserve = agentValues.get("contextReserve")!;
+  config.maxToolOutputChars = agentValues.get("maxToolOutputChars")!;
+  config.maxRetries = agentValues.get("maxRetries")!;
+  config.showReasoning = thinkValue === "show";
+  config.allowOutsideWorkspace = outsideValue === "on";
   saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
@@ -1980,6 +2064,19 @@ function handleMenuKey(key: Key): void {
 
   if (field.readonly) {
     menu.notice = "Read-only info.";
+    drawNow();
+    return;
+  }
+
+  // Switch fields: Space (or a click on the row) cycles the choice; the
+  // value is never free text, so other typing must not corrupt it.
+  if (field.cycle) {
+    if (key.kind === "char" && key.ch === " ") {
+      cycleMenuField(field);
+      menu.notice = "";
+    } else {
+      menu.notice = "Space or click switches this option.";
+    }
     drawNow();
     return;
   }
@@ -2263,6 +2360,10 @@ function handleMouse(key: {
     if (region.menuField !== undefined && region.menuField >= 0) {
       menu.groupIndex = region.menuGroup;
       menu.index = region.menuField;
+      // A click on a switch row flips it immediately (still needs Enter to
+      // save, like every other edit).
+      const clicked = menu.groups[region.menuGroup]?.fields[region.menuField];
+      if (clicked?.cycle) cycleMenuField(clicked);
     } else {
       if (menu.groupIndex === region.menuGroup) return;
       menu.groupIndex = region.menuGroup;

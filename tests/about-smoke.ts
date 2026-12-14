@@ -55,7 +55,7 @@ try {
   check("wordmark click opened the menu", output.includes("[Connection]"));
 
   // Walk to the About tab (last group) with the right arrow.
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 6; i += 1) {
     proc.terminal!.write("\x1b[C");
     await wait(120);
   }
