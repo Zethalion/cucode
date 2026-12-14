@@ -24,6 +24,16 @@ text. Submenus and their fields:
   Tool chars (max tool output), API retries, Show thinking
   (`show` / `hide`), Outside ws (files outside the workspace, `on` / `off`)
 
+**Max context is detected from the provider.** At startup — and again
+whenever the provider URL changes (`/url` or a saved menu edit) — cucode
+asks the server for the context window its model was actually loaded
+with: local llama.cpp-style servers answer on `GET /props` (`n_ctx`,
+`total_n_ctx`, …) or `GET /slots`. When an answer arrives it replaces
+`maxContext` in the config file and prints `Context size detected from
+provider: <n> tokens.`. Providers that expose nothing (hosted APIs
+without `/props`, offline) leave the configured value untouched, and
+`/maxctx <n>` still sets it by hand until the next probe.
+
 The last submenu, **About**, is read-only (no selection marker, typing does
 nothing): it shows the package version, the git commit the source was
 launched from, the project page (https://github.com/Zethalion/cucode), and

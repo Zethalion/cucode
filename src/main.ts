@@ -9,6 +9,7 @@ import {
   GITHUB_URL,
   isNewer,
 } from "./about";
+import { detectContextSize } from "./provider";
 import {
   IMAGE_THUMB_H,
   IMAGE_THUMB_W,
@@ -1659,6 +1660,30 @@ function updateText(): string {
   }
 }
 
+/**
+ * Ask the provider what context window the model was actually loaded with
+ * and adopt it as maxContext. Silent when the server does not expose it
+ * (remote APIs, offline): the configured value stays as-is.
+ */
+function startContextDetection(): void {
+  const probedUrl = config.providerUrl;
+  void detectContextSize(probedUrl).then((size) => {
+    // The URL may have moved on while the probe was in flight.
+    if (!size || config.providerUrl !== probedUrl) return;
+    if (size === config.maxContext) return;
+    config.maxContext = size;
+    saveConfig(config);
+    state.tokensUsed = estimateContextTokens(state.messages);
+    // A menu left open shows the detected number instead of the old one.
+    const field = state.menu?.groups
+      .flatMap((g) => g.fields)
+      .find((f) => f.key === "maxContext");
+    if (field) field.value = String(size);
+    info(`Context size detected from provider: ${size} tokens.`);
+    drawNow();
+  });
+}
+
 function startUpdateCheck(): void {
   updateCheck = { status: "checking" };
   void fetchLatestRelease().then((result) => {
@@ -1969,6 +1994,7 @@ function saveMenu(): void {
     return;
   }
 
+  const providerChanged = config.providerUrl !== providerUrl;
   config.providerUrl = providerUrl;
   config.model = model;
   config.apiKey = apiKey;
@@ -2000,6 +2026,8 @@ function saveMenu(): void {
 
   state.menu = null;
   info(`Config saved to ${CONFIG_FILE}`);
+  // A new provider may run a different context window: re-probe it.
+  if (providerChanged) startContextDetection();
 }
 
 function handleMenuKey(key: Key): void {
@@ -3103,6 +3131,7 @@ function handleSlash(line: string): void {
         config.providerUrl = rest;
         saveConfig(config);
         info(`Provider URL set to ${config.providerUrl}`);
+        startContextDetection();
       }
       return;
 
@@ -4766,6 +4795,7 @@ function start(): void {
   attachInput();
   startGraphicsProbe();
   startUpdateCheck();
+  startContextDetection();
   drawNow();
 
   // Animated status spinner: while a turn is streaming or background shell
