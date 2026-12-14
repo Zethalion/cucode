@@ -10,7 +10,8 @@
 | `ESC` | close the `@` popup; while streaming press twice to interrupt the reply; otherwise open / close the config menu |
 | Click `cucode` (top left) | open the config menu; click again to close it |
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
-| `Home` / `End` | jump to the top / bottom of the transcript |
+| `Home` / `End` | jump the input caret to the start / end of the input box |
+| `Ctrl-Home` / `Ctrl-End` | jump to the top / bottom of the chat transcript |
 | Mouse wheel | scroll the transcript up / down |
 | Scrollbar click | jump the transcript view to the clicked position |
 | `Ctrl-R` | recover the last queued message into the input line |

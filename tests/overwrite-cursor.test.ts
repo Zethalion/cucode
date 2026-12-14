@@ -4,6 +4,24 @@ import { renderInputBox } from "../src/ui";
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
+describe("home/end keys", () => {
+  test("plain home/end decode without ctrl", () => {
+    expect(decodeKeys("\x1b[H")).toEqual([{ kind: "home" }]);
+    expect(decodeKeys("\x1b[F")).toEqual([{ kind: "end" }]);
+    expect(decodeKeys("\x1b[1~")).toEqual([{ kind: "home" }]);
+    expect(decodeKeys("\x1b[4~")).toEqual([{ kind: "end" }]);
+  });
+
+  test("ctrl home/end decode as the scroll variants", () => {
+    // Windows Terminal style:
+    expect(decodeKeys("\x1b[1;5H")).toEqual([{ kind: "ctrl-home" }]);
+    expect(decodeKeys("\x1b[1;5F")).toEqual([{ kind: "ctrl-end" }]);
+    // xterm style:
+    expect(decodeKeys("\x1b[1;5~")).toEqual([{ kind: "ctrl-home" }]);
+    expect(decodeKeys("\x1b[4;5~")).toEqual([{ kind: "ctrl-end" }]);
+  });
+});
+
 describe("insert key", () => {
   test("CSI 2~ decodes as insert", () => {
     expect(decodeKeys("\x1b[2~")).toEqual([{ kind: "insert" }]);

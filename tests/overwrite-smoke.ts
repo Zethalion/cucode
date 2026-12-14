@@ -66,11 +66,21 @@ check("second toggle restores insert", plain().includes("Insert:"));
 // ConPTY re-encodes ?25h, so assert on the DECSCUSR shape we emit with it.
 check("block cursor restored", output.slice(beforeRestore).includes("\x1b[1 q"));
 
-// The input box still holds "Xbc" — clear it (Ctrl-Right + backspaces) so
-// /quit is a command, not a chat prompt.
-proc.terminal!.write("\x1b[1;5C");
+// Home/End drive the input caret now (Ctrl+Home/End scroll the chat):
+// jump left, type Z, jump right, type Q -> "ZXbcQ".
+proc.terminal!.write("\x1b[H");
 await wait(200);
-proc.terminal!.write("\x7f\x7f\x7f");
+proc.terminal!.write("Z");
+await wait(200);
+proc.terminal!.write("\x1b[F");
+await wait(200);
+proc.terminal!.write("Q");
+await wait(250);
+check("home/end move the input caret", plain().includes("❯ ZXbcQ"));
+
+// Clear the input (backspaces from the end) so /quit is a command, not a
+// chat prompt.
+proc.terminal!.write("\x7f\x7f\x7f\x7f\x7f");
 await wait(200);
 proc.terminal!.write("/quit\r");
 await proc.exited;

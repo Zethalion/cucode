@@ -3565,12 +3565,28 @@ function handleKey(key: Key): void {
     return;
   }
 
+  // Home/End drive the input caret; Ctrl+Home/End scroll the chat to its
+  // ends (the session's beginning / newest message).
   if (key.kind === "home") {
-    scrollUp(Number.MAX_SAFE_INTEGER);
+    state.cursor = 0;
+    refreshFilePopup(false);
+    drawInputOnly();
     return;
   }
 
   if (key.kind === "end") {
+    state.cursor = state.input.length;
+    refreshFilePopup(false);
+    drawInputOnly();
+    return;
+  }
+
+  if (key.kind === "ctrl-home") {
+    scrollUp(Number.MAX_SAFE_INTEGER);
+    return;
+  }
+
+  if (key.kind === "ctrl-end") {
     state.scrollOffset = 0;
     drawNow();
     return;

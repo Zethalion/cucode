@@ -20,6 +20,8 @@ export type Key =
   | { kind: "pagedown" }
   | { kind: "home" }
   | { kind: "end" }
+  | { kind: "ctrl-home" }
+  | { kind: "ctrl-end" }
   | { kind: "ctrl-r" }
   | { kind: "paste"; text: string }
   | {
@@ -89,8 +91,12 @@ export function decodeKeys(text: string): Key[] {
           else if (final === "~" && params === "6") keys.push({ kind: "pagedown" });
           else if (final === "~" && params === "1") keys.push({ kind: "home" });
           else if (final === "~" && params === "4") keys.push({ kind: "end" });
-          else if (final === "H") keys.push({ kind: "home" });
-          else if (final === "F") keys.push({ kind: "end" });
+          // Ctrl variants (xterm sends CSI 1;5~/4;5~, Windows Terminal sends
+          // CSI 1;5H/1;5F): scroll the chat instead of moving the input caret.
+          else if (final === "~" && params.startsWith("1;")) keys.push({ kind: "ctrl-home" });
+          else if (final === "~" && params.startsWith("4;")) keys.push({ kind: "ctrl-end" });
+          else if (final === "H") keys.push({ kind: ctrl ? "ctrl-home" : "home" });
+          else if (final === "F") keys.push({ kind: ctrl ? "ctrl-end" : "end" });
           else if (final === "M" || final === "m") {
             const parts = params.replace(/^</, "").split(";").map((value) => Number(value));
             const raw = Number.isFinite(parts[0]) ? parts[0] : -1;

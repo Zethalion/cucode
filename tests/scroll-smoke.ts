@@ -50,7 +50,7 @@ await wait(200);
 const pageUpShown = statusLine(output.slice(baseline)).includes("↑");
 
 const baseline2 = output.length;
-proc.terminal!.write("\x1b[4~");
+proc.terminal!.write("\x1b[1;5F"); // Ctrl+End: chat bottom (End alone moves the input caret)
 await wait(200);
 const endShown = !statusLine(output.slice(baseline2)).includes("↑");
 
@@ -60,12 +60,12 @@ const barAfterPageUp = /[│█]/.test(output.slice(baseline, baseline2));
 const barAfterEnd = /[│█]/.test(output.slice(baseline2));
 
 const baseline3 = output.length;
-proc.terminal!.write("\x1b[1~");
+proc.terminal!.write("\x1b[1;5H"); // Ctrl+Home: chat top
 await wait(200);
 const homeShown = statusLine(output.slice(baseline3)).includes("↑");
 
 const baseline4 = output.length;
-proc.terminal!.write("\x1b[4~");
+proc.terminal!.write("\x1b[1;5F"); // Ctrl+End: bottom again
 await wait(200);
 const endAgainShown = !statusLine(output.slice(baseline4)).includes("↑");
 
