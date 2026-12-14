@@ -935,6 +935,9 @@ async function compactNow(): Promise<void> {
 }
 
 let rawMode = false;
+// Held stdin tail when a bracketed paste (ESC[200~ ... ESC[201~) straddles
+// chunk boundaries; re-fed with the next chunk before decoding.
+let pasteFrag = "";
 let useAltScreen = Boolean((process.stdout as any).isTTY);
 let cleaned = false;
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1153,6 +1156,13 @@ function finishGraphicsProbe(): void {
   graphicsProbe = null;
   if (res.cellW > 0 && res.cellH > 0) setCellPixels(res.cellW, res.cellH);
   if (!graphicsForced) applyGraphicsMode(decideMode(res));
+  actionCall("graphics", {
+    mode: imageMode(),
+    forced: graphicsForced,
+    kitty: res.kitty,
+    sixel: res.sixel,
+    cell: res.cellW > 0 ? `${res.cellW}x${res.cellH}` : null,
+  });
   if (buf) for (const key of decodeKeys(buf)) handleKey(key);
   drawNow();
 }
@@ -1751,7 +1761,7 @@ function cleanup(): void {
     }
   }
 
-  process.stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+  process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l");
   graphicsCleanup();
   process.stdout.write("\x1b[?25h");
   if (useAltScreen) {
@@ -2377,6 +2387,18 @@ function handleKey(key: Key): void {
       state.input = state.input.slice(0, state.cursor) + state.input.slice(to);
     }
     refreshFilePopup(false);
+    drawInputOnly();
+    return;
+  }
+
+  if (key.kind === "paste") {
+    // Insert the block literally; a trailing newline from the clipboard is
+    // dropped so the user still decides when to submit.
+    const pasted = key.text.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    if (!pasted) return;
+    state.input = state.input.slice(0, state.cursor) + pasted + state.input.slice(state.cursor);
+    state.cursor += pasted.length;
+    refreshFilePopup(pasted.includes("@"));
     drawInputOnly();
     return;
   }
@@ -4033,6 +4055,11 @@ function attachInput(): void {
       rawMode = false;
     }
 
+    // Bracketed paste: the terminal wraps pastes in ESC[200~/ESC[201~ so
+    // pasted newlines insert instead of submitting, and multi-line pastes
+    // land in the input box as one block.
+    if (rawMode) process.stdout.write("\x1b[?2004h");
+
     stdin.resume();
     stdin.on("data", (buffer: Buffer) => {
       let text = Buffer.isBuffer(buffer) ? buffer.toString("utf8") : String(buffer);
@@ -4049,6 +4076,18 @@ function attachInput(): void {
           finishGraphicsProbe();
         }
         return;
+      }
+
+      // Bracketed paste: a paste can straddle stdin chunk boundaries, so an
+      // unterminated ESC[200~ tail is held and re-fed with the next chunk.
+      if (pasteFrag) {
+        text = pasteFrag + text;
+        pasteFrag = "";
+      }
+      const pStart = text.lastIndexOf("\x1b[200~");
+      if (pStart !== -1 && text.indexOf("\x1b[201~", pStart) === -1) {
+        pasteFrag = text.slice(pStart);
+        text = text.slice(0, pStart);
       }
 
       for (const key of decodeKeys(text)) handleKey(key);

@@ -20,6 +20,7 @@ export type Key =
   | { kind: "home" }
   | { kind: "end" }
   | { kind: "ctrl-r" }
+  | { kind: "paste"; text: string }
   | {
       kind: "mouse";
       button: number;
@@ -40,6 +41,15 @@ export function decodeKeys(text: string): Key[] {
 
     if (ch === "\x1b") {
       const next = text[i + 1];
+      if (next === "[" && text.startsWith("[200~", i + 1)) {
+        // Bracketed paste: everything up to ESC[201~ is literal text.
+        const end = text.indexOf("\x1b[201~", i + 6);
+        if (end !== -1) {
+          keys.push({ kind: "paste", text: text.slice(i + 6, end) });
+          i = end + 6;
+          continue;
+        }
+      }
       if (next === "M" && i + 4 < text.length) {
         const raw = text.charCodeAt(i + 2) - 32;
         const button = raw & ~32;

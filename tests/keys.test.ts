@@ -25,3 +25,26 @@ describe("decodeKeys modifiers", () => {
     expect(decodeKeys("\x1b[1;2C")).toEqual([{ kind: "right" }]);
   });
 });
+
+describe("decodeKeys bracketed paste", () => {
+  test("a complete paste decodes as one literal key", () => {
+    expect(decodeKeys("\x1b[200~line1\r\nline2\x1b[201~")).toEqual([
+      { kind: "paste", text: "line1\r\nline2" },
+    ]);
+  });
+
+  test("keys around the paste keep their meaning", () => {
+    expect(decodeKeys("a\x1b[200~x\x1b[201~\x1b[A")).toEqual([
+      { kind: "char", ch: "a" },
+      { kind: "paste", text: "x" },
+      { kind: "up" },
+    ]);
+  });
+
+  test("an unterminated paste marker is not swallowed as a paste", () => {
+    // main.ts buffers the tail and re-feeds it with the next chunk; decodeKeys
+    // alone must not turn the dangling marker into a paste key.
+    const keys = decodeKeys("\x1b[200~abc");
+    expect(keys.some((k) => k.kind === "paste")).toBe(false);
+  });
+});
