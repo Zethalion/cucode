@@ -1,4 +1,5 @@
 import { stripDSML } from "./dsml";
+import type { MemoryRow } from "./memory";
 import { redactSecrets } from "./redact";
 import { highlightCodeLine, langForPath } from "./highlight";
 import { charWidth, clusterWidth, displayWidth, graphemeClusters, stripControls } from "./text";
@@ -41,6 +42,10 @@ export interface ClickRegion {
   menuField?: number;
   /** Resume-picker hit region: index of the session row this region selects. */
   sessionIndex?: number;
+  /** Memory-manager hit region: index of the record row this region selects. */
+  memoryIndex?: number;
+  /** Memory-manager hit region: button action to run. */
+  memoryAction?: "new" | "edit" | "del" | "pin" | "close";
   /** Header tab strip: index of the session tab this region switches to. */
   tabIndex?: number;
   /** Header tab strip: shell job id (the × on a subtask tab kills it). */
@@ -80,6 +85,7 @@ export type MenuFieldKey =
   | "maxRetries"
   | "showReasoning"
   | "allowOutsideWorkspace"
+  | "memoryManage"
   | "about";
 
 export interface MenuField {
@@ -96,6 +102,8 @@ export interface MenuField {
   cycle?: string[];
   /** One-paragraph explanation shown in the popup's hint strip. */
   hint?: string;
+  /** Button row: Space or a click runs this instead of editing a value. */
+  action?: "memory";
 }
 
 export interface MenuGroup {
@@ -149,6 +157,30 @@ export interface SessionPopupState {
   index: number;
 }
 
+/**
+ * Memory manager popup (over the config menu): browse, create, edit and
+ * delete the records behind the remember/recall tools and /memory. The
+ * three modes share one constant-size box so nothing jumps between them.
+ */
+export interface MemoryManagerState {
+  mode: "list" | "view" | "edit";
+  /** Snapshot of listMemories(); refreshed after every mutation. */
+  records: MemoryRow[];
+  /** Selected row in the list (also the record shown in view mode). */
+  index: number;
+  /** Transient feedback (saved / deleted / validation), replaces the hint. */
+  notice: string;
+  /** Record being edited; null while composing a new one. */
+  editId: number | null;
+  editKind: string;
+  editTitle: string;
+  editContent: string;
+  editTags: string;
+  editPinned: boolean;
+  /** Focused edit field: 0 kind, 1 title, 2 content, 3 tags. */
+  editField: number;
+}
+
 export interface ScreenState {
   cols: number;
   rows: number;
@@ -181,6 +213,11 @@ export interface ScreenState {
   imagePopup?: { path: string; crop?: ImageCrop | null; zoom?: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup?: SessionPopupState | null;
+  /**
+   * Memory manager popup: layered over the config menu (which stays open
+   * behind it), browsing / creating / editing / deleting memory records.
+   */
+  memoryPopup?: MemoryManagerState | null;
   /** Header tab strip: open sessions + running shell subtasks. */
   tabs?: TabInfo[];
   /** First visible tab when the strip overflows the width. */
@@ -1275,6 +1312,190 @@ function renderMenu(
   return { lines, cursorCol, cursorRow, regions };
 }
 
+/** A clickable row inside the memory popup: a record row or a button. */
+interface MemoryRegion {
+  row: number;
+  xStart: number;
+  xEnd: number;
+  index?: number;
+  action?: "new" | "edit" | "del" | "pin" | "close";
+}
+
+/**
+ * Render the memory manager popup: a constant-size box whose body swaps
+ * between the record list (scrolled, with an inline scrollbar), the full
+ * view of one record, and the edit form. Below the body a button row and
+ * a two-row hint strip stay put in every mode.
+ */
+function renderMemoryManager(
+  mm: MemoryManagerState,
+  cols: number,
+  rows: number,
+): { lines: string[]; regions: MemoryRegion[]; cursorCol: number; cursorRow: number } {
+  const width = Math.max(24, Math.min(cols - 6, 100));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const inner = width - 2;
+  // top border, separator, body, separator, buttons, 2 hint rows, bottom.
+  const bodyRows = Math.max(4, rows - 3 - 2 - 7);
+
+  const n = mm.records.length;
+  const showBar = mm.mode === "list" && n > bodyRows;
+  const textWidth = Math.max(8, inner - 1 - (showBar ? 2 : 0));
+  const thumbLen = showBar ? Math.max(1, Math.round((bodyRows / n) * bodyRows)) : 0;
+  const start = showBar
+    ? Math.max(0, Math.min(mm.index - Math.floor(bodyRows / 2), n - bodyRows))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((start / Math.max(1, n - bodyRows)) * (bodyRows - thumbLen))
+    : 0;
+
+  const padLeft = " ".repeat(left);
+  const padRight = " ".repeat(Math.max(0, cols - left - width));
+  const barFor = (thumb: boolean): string =>
+    showBar ? `${thumb ? "\x1b[97m█" : "\x1b[90m│"}${RESET} ` : "";
+
+  const row = (text: string, color: string, bar = ""): string => {
+    const clipped = fitVisible(text, textWidth);
+    const pad = Math.max(0, textWidth - visibleLength(clipped));
+    return `${padLeft}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}${bar}\x1b[36m│${RESET}${padRight}`;
+  };
+  const fullRow = (l: string, m: string, r: string): string =>
+    `${padLeft}\x1b[36m${l}${m.repeat(inner)}${r}${RESET}${padRight}`;
+
+  const lines: string[] = [];
+  const regions: MemoryRegion[] = [];
+  let cursorCol = left + 3;
+  let cursorRow = 0;
+
+  // Title border.
+  const title =
+    mm.mode === "edit"
+      ? ` memory — ${mm.editId === null ? "new record" : `edit #${mm.editId}`} `
+      : ` memory records (${n}) `;
+  lines.push(
+    `${padLeft}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padRight}`,
+  );
+  lines.push(fullRow("├", "─", "┤"));
+
+  if (mm.mode === "list") {
+    for (let i = 0; i < bodyRows; i += 1) {
+      const rec = mm.records[start + i];
+      const bar = barFor(i >= thumbTop && i < thumbTop + thumbLen);
+      if (!rec) {
+        lines.push(
+          row(i === 0 && n === 0 ? "no memories yet — press n to create one" : "", "\x1b[90m", bar),
+        );
+        continue;
+      }
+      const selected = start + i === mm.index;
+      const label = rec.title || rec.content.replace(/\s+/g, " ");
+      const text = `${selected ? "▸" : " "} #${String(rec.id).padStart(3)} \x1b[90m${rec.kind.padEnd(10)}${RESET}${rec.pinned ? " \x1b[33m●\x1b[0m" : "  "} ${label}`;
+      lines.push(row(text, selected ? "\x1b[35;1m" : "\x1b[37m", bar));
+      regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: left + width, index: start + i });
+    }
+  } else if (mm.mode === "view") {
+    const rec = mm.records[mm.index];
+    if (rec) {
+      const meta = `#${rec.id} · ${rec.kind}${rec.pinned ? " · pinned" : ""}${rec.tags ? ` · ${rec.tags}` : ""} · updated ${rec.updated.slice(0, 16)}${rec.source ? ` · from ${rec.source}` : ""}`;
+      lines.push(row(meta, "\x1b[36m"));
+      const contentLines = wrapPlain(rec.content, textWidth);
+      const room = bodyRows - 1;
+      for (let i = 0; i < room; i += 1) {
+        const overflow = contentLines.length - room;
+        const text =
+          i === room - 1 && overflow > 0
+            ? `${contentLines[i] ?? ""} … (+${overflow} more lines)`
+            : contentLines[i] ?? "";
+        lines.push(row(text, "\x1b[37m"));
+      }
+    } else {
+      for (let i = 0; i < bodyRows; i += 1) lines.push(row("", "\x1b[90m"));
+    }
+  } else {
+    // Edit form: kind / title / tags lines, then the content area.
+    const fieldLine = (idx: number, label: string, value: string, caret: boolean): void => {
+      const focused = mm.editField === idx;
+      const text = `${focused ? "▸ " : "  "}${label.padEnd(7)} ${value}${caret && focused ? "▏" : ""}`;
+      lines.push(row(text, focused ? "\x1b[35;1m" : "\x1b[90m"));
+      if (focused && caret) {
+        cursorRow = lines.length - 1;
+        cursorCol = Math.min(left + width - 2, left + 3 + 2 + 7 + 1 + displayWidth(value));
+      }
+    };
+    const pinMark = mm.editPinned
+      ? "  \x1b[33m● pinned\x1b[0m"
+      : "  \x1b[90m○ pinned\x1b[0m";
+    fieldLine(0, "kind", `${mm.editKind}${pinMark}${mm.editField === 0 ? "   \x1b[90m←→ switch · p toggle\x1b[0m" : ""}`, false);
+    fieldLine(1, "title", mm.editTitle, true);
+    fieldLine(3, "tags", mm.editTags, true);
+    const contentRows = Math.max(1, bodyRows - 3);
+    const contentLines = wrapPlain(mm.editContent || " ", textWidth);
+    const cStart = Math.max(0, contentLines.length - contentRows);
+    for (let i = 0; i < contentRows; i += 1) {
+      const text = contentLines[cStart + i] ?? "";
+      const focused = mm.editField === 2;
+      lines.push(row(i === 0 ? `content ${text}` : text, focused ? "\x1b[35;1m" : "\x1b[90m"));
+      if (focused && cStart + i === contentLines.length - 1) {
+        cursorRow = lines.length - 1;
+        cursorCol = Math.min(
+          left + width - 2,
+          left + 3 + (i === 0 ? 8 : 0) + displayWidth(text) + 1,
+        );
+      }
+    }
+  }
+
+  // Separator + button row.
+  lines.push(fullRow("├", "─", "┤"));
+  const buttons: { label: string; action?: MemoryRegion["action"] }[] =
+    mm.mode === "edit"
+      ? [
+          { label: "[Tab] field" },
+          { label: "[←→] kind" },
+          { label: "[p] pin" },
+          { label: "[Enter] save" },
+          { label: "[Esc] cancel" },
+        ]
+      : [
+          { label: "[n] new", action: "new" },
+          { label: "[e] edit", action: "edit" },
+          { label: "[d] delete", action: "del" },
+          { label: "[p] pin", action: "pin" },
+          { label: mm.mode === "view" ? "[Esc] back" : "[Esc] close", action: "close" },
+        ];
+  {
+    const plain = buttons.map((b) => b.label).join("   ");
+    const segs = buttons
+      .map((b) => `\x1b[36;1m${b.label}${RESET}`)
+      .join(`\x1b[90m   ${RESET}`);
+    const pad = Math.max(0, textWidth - displayWidth(plain));
+    lines.push(`${padLeft}\x1b[36m│${RESET} ${segs}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padRight}`);
+    let x = left + 3;
+    for (const b of buttons) {
+      if (b.action) {
+        regions.push({ row: lines.length - 1, xStart: x, xEnd: x + displayWidth(b.label) - 1, action: b.action });
+      }
+      x += displayWidth(b.label) + 3;
+    }
+  }
+
+  // Two-row hint strip: a preview of the selection in list mode, the key
+  // map in the other modes; a notice (red) temporarily replaces it.
+  const hintText = mm.notice
+    ? `! ${mm.notice}`
+    : mm.mode === "list"
+      ? mm.records[mm.index]?.content ?? ""
+      : mm.mode === "view"
+        ? "e edit · d delete · p pin · Esc back to the list"
+        : "Tab moves between fields · ←→ cycles kind · p toggles pin (on the kind row) · Enter saves · Esc discards";
+  const hintColor = mm.notice ? "\x1b[31m" : "\x1b[90m";
+  const hintLines = wrapPlain(hintText, textWidth).slice(0, 2);
+  for (let h = 0; h < 2; h += 1) lines.push(row(hintLines[h] ?? "", hintColor));
+
+  lines.push(fullRow("└", "─", "┘"));
+  return { lines, regions, cursorCol, cursorRow };
+}
+
 /**
  * Render the resume-session picker as a centered popup window: a titled box
  * listing recent sessions (newest first), scrolled with an inline scrollbar
@@ -1683,6 +1904,41 @@ export function renderScreen(state: ScreenState): {
     headerAction: r.action,
   }));
   const lines: string[] = [header.line];
+
+  // The memory manager layers over the config menu: while it is open the
+  // menu state is kept but hidden, and the manager owns keys and clicks.
+  if (state.memoryPopup) {
+    const mm = renderMemoryManager(state.memoryPopup, cols, rows);
+    const area = Math.max(1, rows - 3);
+    const top = Math.max(0, Math.floor((area - mm.lines.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
+    for (const line of mm.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+
+    const clickRegions: ClickRegion[] = [];
+    for (const region of mm.regions) {
+      const screenRow = 1 + top + region.row + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      clickRegions.push({
+        start: screenRow,
+        end: screenRow,
+        entryIndex: -1,
+        xStart: region.xStart,
+        xEnd: region.xEnd,
+        memoryIndex: region.index,
+        memoryAction: region.action,
+      });
+    }
+
+    lines.push(
+      `\x1b[90m${truncatePlain("↑↓ select · Enter view · n new · e edit · d delete · p pin · Esc close", cols)}${RESET}`,
+    );
+    lines.push(renderStatus(state, cols));
+    const cursorRow = Math.min(rows - 2, 1 + top + mm.cursorRow + 1);
+    return { lines, cursorRow, cursorCol: mm.cursorCol, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
+  }
 
   if (state.menu?.open) {
     const menu = renderMenu(state.menu, cols, rows);

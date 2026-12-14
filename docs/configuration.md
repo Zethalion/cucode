@@ -21,7 +21,8 @@ text. Submenus and their fields:
   Mouse capture (`on` / `off`)
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
   Compact instructions
-- **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget)
+- **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget),
+  Records (`manage…` opens the memory manager popup — see docs/memory.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Show thinking

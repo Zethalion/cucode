@@ -93,6 +93,7 @@ import {
   deleteMemory,
   getMemory,
   listMemories,
+  type MemoryRow,
   memoryEvents,
   memoryPaths,
   memoryStats,
@@ -123,6 +124,7 @@ import {
   type FilePopupState,
   type MenuField,
   type MenuState,
+  type MemoryManagerState,
   type ScrollbarInfo,
   type ScreenSelection,
   type SessionPopupState,
@@ -228,6 +230,8 @@ interface AppState {
   abort: AbortController | null;
   firstTokenAt: number | null;
   outputTokens: number;
+  /** Memory manager popup (per-tab); null when closed. */
+  memoryPopup: MemoryManagerState | null;
   /**
    * Context estimate of the messages sent with the current request, taken
    * right before each streamChat call. While streaming the status bar shows
@@ -356,6 +360,7 @@ function createState(name?: string): AppState {
     firstTokenAt: null,
     outputTokens: 0,
     promptTokens: 0,
+    memoryPopup: null,
     entriesRev: 0,
     pagedBase: 0,
     compacting: false,
@@ -1448,6 +1453,7 @@ function drawNow(): void {
     tabs: headerTabs(),
     tabScroll,
     sessionPopup: state.sessionPopup,
+    memoryPopup: state.memoryPopup,
   });
 
   clickRegions = screen.clickRegions;
@@ -1818,6 +1824,13 @@ function openMenu(): void {
             value: String(config.memoryMaxChars),
             hint: "Character budget for the injected memory block. Oldest unpinned memories are dropped first when it overflows.",
           },
+          {
+            key: "memoryManage",
+            label: "Records",
+            value: "manage…",
+            action: "memory",
+            hint: "Open the memory manager: browse, view, create, edit and delete the records that get injected into the prompt. Space or a click opens it; Esc returns here.",
+          },
         ],
       },
       {
@@ -1946,6 +1959,237 @@ function cycleMenuField(field: MenuField): void {
   if (!field.cycle?.length) return;
   const at = field.cycle.indexOf(field.value);
   field.value = field.cycle[(at + 1) % field.cycle.length];
+}
+
+// ---------------------------------------------------------------- memory manager
+
+function openMemoryManager(): void {
+  state.memoryPopup = {
+    mode: "list",
+    records: listMemories(),
+    index: 0,
+    notice: "",
+    editId: null,
+    editKind: "note",
+    editTitle: "",
+    editContent: "",
+    editTags: "",
+    editPinned: false,
+    editField: 2,
+  };
+  drawNow();
+}
+
+function closeMemoryManager(): void {
+  state.memoryPopup = null;
+  drawNow();
+}
+
+/** Reload the record snapshot after a mutation and clamp the selection. */
+function memoryRefresh(mm: MemoryManagerState, focusId?: number): void {
+  mm.records = listMemories();
+  if (focusId !== undefined) {
+    const at = mm.records.findIndex((r) => r.id === focusId);
+    if (at >= 0) mm.index = at;
+  }
+  if (mm.index >= mm.records.length) mm.index = Math.max(0, mm.records.length - 1);
+}
+
+function memoryStartEdit(mm: MemoryManagerState, rec: MemoryRow | null): void {
+  mm.editId = rec ? rec.id : null;
+  mm.editKind = rec?.kind ?? "note";
+  mm.editTitle = rec?.title ?? "";
+  mm.editContent = rec?.content ?? "";
+  mm.editTags = rec?.tags ?? "";
+  mm.editPinned = rec ? rec.pinned === 1 : false;
+  mm.editField = rec ? 1 : 2; // new records focus the (required) content
+  mm.mode = "edit";
+  mm.notice = "";
+  drawNow();
+}
+
+function memorySaveEdit(mm: MemoryManagerState): void {
+  const content = mm.editContent.trim();
+  if (!content) {
+    mm.notice = "Content is required — Tab to the content field.";
+    drawNow();
+    return;
+  }
+  try {
+    let savedId: number;
+    if (mm.editId === null) {
+      const rec = addMemory({
+        content,
+        kind: mm.editKind,
+        title: mm.editTitle.trim(),
+        tags: mm.editTags,
+        pin: mm.editPinned,
+      });
+      savedId = rec.id;
+      mm.notice = `Created #${savedId}.`;
+    } else {
+      updateMemory(mm.editId, {
+        kind: mm.editKind,
+        title: mm.editTitle.trim(),
+        content,
+        tags: mm.editTags,
+        pinned: mm.editPinned ? 1 : 0,
+      });
+      savedId = mm.editId;
+      mm.notice = `Updated #${savedId}.`;
+    }
+    mm.mode = "list";
+    memoryRefresh(mm, savedId);
+    // The injected block changed; the next request must see it.
+    applySystemPrompt();
+  } catch (err) {
+    mm.notice = err instanceof Error ? err.message : String(err);
+  }
+  drawNow();
+}
+
+function memoryDelete(mm: MemoryManagerState): void {
+  const rec = mm.records[mm.index];
+  if (!rec) return;
+  deleteMemory(rec.id);
+  mm.notice = `Deleted #${rec.id}.`;
+  mm.mode = "list";
+  memoryRefresh(mm);
+  applySystemPrompt();
+  drawNow();
+}
+
+function memoryPin(mm: MemoryManagerState): void {
+  const rec = mm.records[mm.index];
+  if (!rec) return;
+  setPinned(rec.id, rec.pinned !== 1);
+  mm.notice = rec.pinned === 1 ? `Unpinned #${rec.id}.` : `Pinned #${rec.id}.`;
+  memoryRefresh(mm, rec.id);
+  applySystemPrompt();
+  drawNow();
+}
+
+function runMemoryAction(action: "new" | "edit" | "del" | "pin" | "close"): void {
+  const mm = state.memoryPopup;
+  if (!mm) return;
+  switch (action) {
+    case "new":
+      memoryStartEdit(mm, null);
+      break;
+    case "edit": {
+      const rec = mm.records[mm.index];
+      if (rec) memoryStartEdit(mm, rec);
+      break;
+    }
+    case "del":
+      memoryDelete(mm);
+      break;
+    case "pin":
+      memoryPin(mm);
+      break;
+    case "close":
+      if (mm.mode === "view") {
+        mm.mode = "list";
+        drawNow();
+      } else {
+        closeMemoryManager();
+      }
+      break;
+  }
+}
+
+function handleMemoryKey(key: Key): void {
+  const mm = state.memoryPopup;
+  if (!mm) return;
+
+  if (key.kind === "esc") {
+    if (mm.mode === "edit") {
+      mm.mode = "list";
+      mm.notice = "Edits discarded.";
+      drawNow();
+    } else if (mm.mode === "view") {
+      mm.mode = "list";
+      drawNow();
+    } else {
+      closeMemoryManager();
+    }
+    return;
+  }
+
+  if (mm.mode === "edit") {
+    if (key.kind === "tab") {
+      mm.editField = (mm.editField + 1) % 4;
+      mm.notice = "";
+      drawNow();
+      return;
+    }
+    if (key.kind === "enter" || key.kind === "shift-enter") {
+      memorySaveEdit(mm);
+      return;
+    }
+    if (key.kind === "left" || key.kind === "right") {
+      const kinds: readonly string[] = MEMORY_KINDS;
+      const at = Math.max(0, kinds.indexOf(mm.editKind));
+      mm.editKind = kinds[(at + (key.kind === "right" ? 1 : kinds.length - 1)) % kinds.length];
+      drawNow();
+      return;
+    }
+    if (key.kind === "backspace") {
+      if (mm.editField === 1) mm.editTitle = mm.editTitle.slice(0, -1);
+      else if (mm.editField === 2) mm.editContent = mm.editContent.slice(0, -1);
+      else if (mm.editField === 3) mm.editTags = mm.editTags.slice(0, -1);
+      drawNow();
+      return;
+    }
+    if (key.kind === "char") {
+      if (mm.editField === 0) {
+        // Kind row: p toggles the pin; typing does not edit it.
+        if (key.ch === "p") {
+          mm.editPinned = !mm.editPinned;
+          drawNow();
+        }
+      } else if (mm.editField === 1) {
+        mm.editTitle += key.ch;
+        drawNow();
+      } else if (mm.editField === 2) {
+        mm.editContent += key.ch;
+        drawNow();
+      } else {
+        mm.editTags += key.ch;
+        drawNow();
+      }
+    }
+    return;
+  }
+
+  // List and view modes.
+  const n = mm.records.length;
+  if (key.kind === "up" && n > 0) {
+    mm.index = (mm.index - 1 + n) % n;
+    mm.notice = "";
+    drawNow();
+    return;
+  }
+  if (key.kind === "down" && n > 0) {
+    mm.index = (mm.index + 1) % n;
+    mm.notice = "";
+    drawNow();
+    return;
+  }
+  if (key.kind === "enter") {
+    if (mm.mode === "list" && mm.records[mm.index]) mm.mode = "view";
+    else mm.mode = "list";
+    drawNow();
+    return;
+  }
+  if (key.kind !== "char") return;
+  const ch = key.ch.toLowerCase();
+  if (ch === "n") memoryStartEdit(mm, null);
+  else if (ch === "e") {
+    const rec = mm.records[mm.index];
+    if (rec) memoryStartEdit(mm, rec);
+  } else if (ch === "d") memoryDelete(mm);
+  else if (ch === "p") memoryPin(mm);
 }
 
 function saveMenu(): void {
@@ -2191,6 +2435,16 @@ function handleMenuKey(key: Key): void {
     return;
   }
 
+  // Button fields (the memory manager row): Space runs the action.
+  if (field.action === "memory") {
+    if (key.kind === "char" && key.ch === " ") openMemoryManager();
+    else {
+      menu.notice = "Space or click opens the memory manager.";
+      drawNow();
+    }
+    return;
+  }
+
   // Switch fields: Space (or a click on the row) cycles the choice; the
   // value is never free text, so other typing must not corrupt it.
   if (field.cycle) {
@@ -2428,8 +2682,11 @@ function handleMouse(key: {
     if (region) {
       if (region.headerAction === "config") {
         // The wordmark toggles the config menu; closing this way discards
-        // unsaved edits, same as Esc.
-        if (state.menu) {
+        // unsaved edits, same as Esc. With the memory manager on top, the
+        // wordmark closes the manager first.
+        if (state.memoryPopup) {
+          closeMemoryManager();
+        } else if (state.menu) {
           state.menu = null;
           info("Config menu closed. Changes discarded.");
           drawNow();
@@ -2450,6 +2707,43 @@ function handleMouse(key: {
       } else if (region.ownerIndex !== undefined) {
         switchTab(region.ownerIndex);
       }
+    }
+    return;
+  }
+
+  // The memory manager owns the mouse while open: clicks pick records and
+  // buttons, the wheel moves the list selection.
+  if (state.memoryPopup) {
+    const mm = state.memoryPopup;
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      if (mm.records.length) {
+        const step = key.button === 64 ? -1 : 1;
+        mm.index = (mm.index + step + mm.records.length) % mm.records.length;
+        mm.notice = "";
+        drawNow();
+      }
+      return;
+    }
+    if (key.button !== 0) return;
+    const region = clickRegions.find(
+      (candidate) =>
+        key.y >= candidate.start &&
+        key.y <= candidate.end &&
+        (candidate.xStart === undefined ||
+          (key.x >= candidate.xStart &&
+            (candidate.xEnd === undefined || key.x <= candidate.xEnd))),
+    );
+    if (!region) return;
+    if (region.memoryAction) {
+      runMemoryAction(region.memoryAction);
+      return;
+    }
+    if (region.memoryIndex !== undefined && mm.mode === "list") {
+      // First click selects, a second click on the same row opens it.
+      if (region.memoryIndex === mm.index) mm.mode = "view";
+      else mm.index = region.memoryIndex;
+      mm.notice = "";
+      drawNow();
     }
     return;
   }
@@ -2487,6 +2781,7 @@ function handleMouse(key: {
       // save, like every other edit).
       const clicked = menu.groups[region.menuGroup]?.fields[region.menuField];
       if (clicked?.cycle) cycleMenuField(clicked);
+      else if (clicked?.action === "memory") openMemoryManager();
     } else {
       if (menu.groupIndex === region.menuGroup) return;
       menu.groupIndex = region.menuGroup;
@@ -2731,6 +3026,13 @@ function handleKey(key: Key): void {
       escHintShown = true;
       setStatusNote("Press ESC again to interrupt.", 0);
     }
+    return;
+  }
+
+  // The memory manager owns the keyboard while open (it sits on top of the
+  // config menu, which stays parked behind it).
+  if (state.memoryPopup) {
+    handleMemoryKey(key);
     return;
   }
 
@@ -3715,6 +4017,7 @@ function handleSlash(line: string): void {
         [
           "Usage: /memory [command]",
           "  (none)                summary and paths",
+          "  manage                open the memory manager popup",
           "  list [kind]           list memories (newest/pinned first)",
           "  show <id>             show one memory with its history",
           '  add "<text>" [--kind=note|preference|decision|fact|reference] [--title=] [--tags=a,b] [--pin]',
@@ -3727,6 +4030,11 @@ function handleSlash(line: string): void {
           "  on | off              include memory in the system prompt",
           "  limit <chars>         injection budget",
         ].join("\n");
+
+      if (sub === "manage") {
+        openMemoryManager();
+        return;
+      }
 
       if (!sub) {
         const paths = memoryPaths();

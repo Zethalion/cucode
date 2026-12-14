@@ -52,6 +52,7 @@ conversation is summarized away.
 
 ```text
 /memory                       summary, paths, and usage
+/memory manage                open the memory manager popup (see below)
 /memory list [kind]           list memories (pinned first, then newest)
 /memory show <id>             one memory plus its change history
 /memory add "<text>" [--kind=note|preference|decision|fact|reference] [--title=…] [--tags=a,b] [--pin]
@@ -69,6 +70,29 @@ conversation is summarized away.
 ```
 
 Quoted arguments keep their spaces: `--title="My title"` stores `My title`.
+
+## The memory manager
+
+`/memory manage` — or the config menu's **Memory → Records** row (Space or a
+click on `manage…`) — opens a popup window over the chat for browsing and
+editing the store without leaving the TUI:
+
+- **List**: every record, pinned first then newest, with kind, title and a
+  one-line preview. `↑`/`↓` or the wheel move, `Enter` or a second click on
+  the selected row opens it.
+- **View**: the full record — content, kind, tags, source, pin state, and
+  its change history. `Esc` returns to the list.
+- **Edit / new**: a small form (kind, title, content, tags, pin). `Tab`
+  moves between fields, `←`/`→` cycles the kind, `p` toggles pin, `Enter`
+  saves, `Esc` discards. Content is required.
+- Any mode: `n` new record, `e` edit the selection, `d` delete it, `p`
+  pin/unpin. The button row at the bottom of the popup is clickable, and so
+  are the record rows.
+
+Saves and deletes go straight to the database (audit rows included) and
+re-render the injected memory block immediately, so the next request already
+sees them. `Esc` from the list closes the manager and lands back on the
+config menu if you came from there.
 
 ## Model tools
 
