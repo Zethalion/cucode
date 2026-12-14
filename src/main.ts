@@ -3479,6 +3479,10 @@ function handleKey(key: Key): void {
   // budget, so detail actually appears — the terminal cannot add it.
   if (state.imagePopup) {
     const p = state.imagePopup;
+    if (key.kind === "char" && key.ch === "s") {
+      sendPopupViewToModel();
+      return;
+    }
     if (key.kind === "char" && key.ch === "o") {
       openImageExternally(p.path);
       return;
@@ -4953,6 +4957,48 @@ function adjustPopupView(zoom: number, cx?: number, cy?: number): void {
   p.crop = p.zoom > 1 ? { x: view.x, y: view.y, w: view.w, h: view.h } : null;
   if (p.crop) void loadImage(p.path, pw, ph, p.crop).then(() => drawNow());
   drawNow();
+}
+
+/**
+ * Send the image popup's current view to the model: the crop on screen is
+ * re-encoded at full vision resolution and arrives as a fresh user message
+ * with the picture attached — the model's magnifying glass, so zooming in
+ * the TUI helps it too, not just the user.
+ */
+function sendPopupViewToModel(): void {
+  const p = state.imagePopup;
+  if (!p) return;
+  const st = state;
+  if (st.streaming) {
+    info("The model is busy — send the view again when the turn ends.");
+    return;
+  }
+  if (!config.imageVision) {
+    info("Image vision is off — enable it in the config menu to share views.");
+    return;
+  }
+  const { pw, ph } = popupBudget();
+  const full = peekImage(p.path, pw, ph);
+  const zoomPct = Math.round(p.zoom * 100);
+  const crop = p.crop;
+  const where = crop
+    ? `a ${crop.w}x${crop.h}px crop at (${crop.x},${crop.y}) of ${full ? `${full.origW}x${full.origH}` : "the full image"}, zoom ${zoomPct}%`
+    : `the full picture, zoom ${zoomPct}%`;
+  const text = `[image detail: ${p.path} — ${where} of the same file. The picture is attached: describe the details visible in this region.]`;
+  void loadVisionImage(p.path, 1024, crop ?? null)
+    .then((url) => {
+      if (!url) {
+        info("Could not encode this view for the model.");
+        return;
+      }
+      addEntry({ kind: "user", text: `detail view: ${p.path} · ${where}` }, st);
+      st.messages.push({ role: "user", content: text, images: [url] });
+      st.tokensUsed = estimateContextTokens(st.messages);
+      saveCurrentSession(st);
+      drawNow();
+      void runTurn(st);
+    })
+    .catch(() => info("Could not encode this view for the model."));
 }
 
 /** Open a file with the OS default handler (full-resolution image viewing). */

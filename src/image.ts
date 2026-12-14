@@ -208,21 +208,25 @@ export function imageKnown(path: string, maxW: number, maxH: number, crop?: Imag
 // null value = encode attempted and failed (prevents retry storms).
 const visionCache = new Map<string, string | null>();
 
-function buildVisionScript(path: string, maxSide: number): string {
+function buildVisionScript(path: string, maxSide: number, crop?: ImageCrop | null): string {
   const p = path.replace(/'/g, "''");
+  const src = crop
+    ? `$srcX = ${crop.x}; $srcY = ${crop.y}; $srcW = ${crop.w}; $srcH = ${crop.h}`
+    : "$srcX = 0; $srcY = 0; $srcW = $w; $srcH = $h";
   return `Add-Type -AssemblyName System.Drawing
 try {
   $img = [System.Drawing.Image]::FromFile('${p}')
   $w = $img.Width; $h = $img.Height
-  $scale = ${maxSide} / [Math]::Max($w, $h)
+  ${src}
+  $scale = ${maxSide} / [Math]::Max($srcW, $srcH)
   if ($scale -gt 1) { $scale = 1 }
-  $tw = [Math]::Max(1, [int][Math]::Round($w * $scale))
-  $th = [Math]::Max(1, [int][Math]::Round($h * $scale))
+  $tw = [Math]::Max(1, [int][Math]::Round($srcW * $scale))
+  $th = [Math]::Max(1, [int][Math]::Round($srcH * $scale))
   $bmp = New-Object System.Drawing.Bitmap $tw, $th, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
   $g.Clear([System.Drawing.Color]::Black)
-  $g.DrawImage($img, 0, 0, $tw, $th)
+  $g.DrawImage($img, (New-Object System.Drawing.Rectangle 0, 0, $tw, $th), [single]$srcX, [single]$srcY, [single]$srcW, [single]$srcH, [System.Drawing.GraphicsUnit]::Pixel)
   $g.Dispose()
   $ms = New-Object System.IO.MemoryStream
   $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
@@ -234,9 +238,9 @@ try {
 }`;
 }
 
-async function visionEncode(path: string, maxSide: number): Promise<string | null> {
+async function visionEncode(path: string, maxSide: number, crop?: ImageCrop | null): Promise<string | null> {
   for (const exe of ["pwsh", "powershell.exe"]) {
-    const out = await runShell(exe, buildVisionScript(path, maxSide));
+    const out = await runShell(exe, buildVisionScript(path, maxSide, crop));
     if (!out) continue;
     const b64 = out.replace(/\s+/g, "");
     if (!b64 || b64.startsWith("ERROR") || b64.length < 16) continue;
@@ -246,12 +250,16 @@ async function visionEncode(path: string, maxSide: number): Promise<string | nul
 }
 
 /**
- * Scale + JPEG-encode an image for the model's vision tower, returned as an
- * OpenAI `image_url` data URL. Separate from the RGBA cache: the provider
- * wants an encoded file, not raw pixels. Transparent areas composite on
- * black, like the terminal preview.
+ * Scale + JPEG-encode an image (or a source-pixel crop of it) for the
+ * model's vision tower, returned as an OpenAI `image_url` data URL. Separate
+ * from the RGBA cache: the provider wants an encoded file, not raw pixels.
+ * Transparent areas composite on black, like the terminal preview.
  */
-export async function loadVisionImage(path: string, maxSide = 1024): Promise<string | null> {
+export async function loadVisionImage(
+  path: string,
+  maxSide = 1024,
+  crop?: ImageCrop | null,
+): Promise<string | null> {
   let stamp = "";
   try {
     const st = statSync(path);
@@ -259,11 +267,12 @@ export async function loadVisionImage(path: string, maxSide = 1024): Promise<str
   } catch {
     return null;
   }
-  const key = `${path}|${stamp}|v${maxSide}`;
+  const c = crop ? `|${crop.x},${crop.y},${crop.w},${crop.h}` : "";
+  const key = `${path}|${stamp}|v${maxSide}${c}`;
   const hit = visionCache.get(key);
   if (hit !== undefined) return hit;
   try {
-    const url = await visionEncode(path, maxSide);
+    const url = await visionEncode(path, maxSide, crop);
     visionCache.set(key, url);
     return url;
   } catch {

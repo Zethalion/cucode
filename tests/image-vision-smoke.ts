@@ -84,6 +84,7 @@ async function runScenario(vision: boolean, imgPath: string) {
     },
   });
 
+  let output = "";
   const proc = Bun.spawn(["bun", "src/main.ts"], {
     cwd: process.cwd(),
     env: {
@@ -95,18 +96,60 @@ async function runScenario(vision: boolean, imgPath: string) {
       CUCODE_ALLOW_OUTSIDE_WORKSPACE: "1",
       CUCODE_IMAGE_VISION: vision ? "on" : "off",
     },
-    terminal: { cols: 100, rows: 30, data() {} },
+    terminal: {
+      cols: 100,
+      rows: 30,
+      data(_term, data) {
+        output += data.toString();
+      },
+    },
   });
 
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   await wait(600); // startup + graphics probe
   proc.terminal!.write("look at the image\r");
   await wait(6000); // two model calls + pwsh decode + vision encode
+
+  if (vision) {
+    // The screen is painted row by row with \x1b[<row>;1H markers (no
+    // newlines), so read a row's latest content by its addressing marker.
+    const lastRowText = (row: number): string => {
+      const re = new RegExp(`\\x1b\\[${row};1H`, "g");
+      let m: RegExpExecArray | null;
+      let last = "";
+      while ((m = re.exec(output))) {
+        const rest = output.slice(m.index + m[0].length);
+        const next = /\x1b\[\d+;1H/.exec(rest);
+        last = (next ? rest.slice(0, next.index) : rest).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+      }
+      return last;
+    };
+    // The box border carries the file name (pure ASCII; the "·" separators
+    // are multi-byte and can split across terminal data chunks).
+    let boxTop = 0;
+    for (let r = 2; r <= 30; r += 1) {
+      if (lastRowText(r).includes("vision-test.png")) {
+        boxTop = r;
+        break;
+      }
+    }
+    if (boxTop > 0) {
+      proc.terminal!.write(`\x1b[<0;10;${boxTop + 1}M\x1b[<0;10;${boxTop + 1}m`); // content row
+      await wait(1500); // popup opens; full-fit decode lands (pwsh startup dominates)
+      proc.terminal!.write("+"); // zoom 150%: a real crop appears
+      await wait(1500); // crop decode
+      proc.terminal!.write("s"); // send this view to the model
+      await wait(9000); // vision encode of the crop + third model call
+    }
+  }
+
   proc.terminal!.write("/quit\r");
-  await wait(500);
-  proc.kill();
+  await Promise.race([proc.exited, wait(3000)]); // let it release the profile dir
+  try {
+    proc.kill();
+  } catch {}
   server.stop();
-  rmSync(profile, { recursive: true, force: true });
+  rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   return chatRequests;
 }
 
@@ -137,3 +180,14 @@ console.log("tool result asks for vision analysis:", typeof textPart === "string
 console.log("image_url part attached:", !!imagePart?.image_url?.url?.startsWith("data:image/jpeg;base64,"));
 console.log("off: summary still present:", typeof offMsg?.content === "string" && offMsg.content.includes("1x1 PNG"));
 console.log("off: no image attached:", offMsg && !Array.isArray(offMsg.content));
+
+// The popup "s" key: a third request whose user message carries the zoomed
+// crop as an image_url part.
+const sentMsg = on.at(-1)?.messages?.find(
+  (m: any) => m.role === "user" && Array.isArray(m.content) &&
+    m.content.some((p: any) => p.type === "text" && p.text.includes("image detail")),
+);
+console.log("popup send: third request exists:", on.length >= 3);
+console.log("popup send: crop view attached as image_url:", !!sentMsg?.content?.some(
+  (p: any) => p.type === "image_url" && p.image_url?.url?.startsWith("data:image/jpeg;base64,"),
+));

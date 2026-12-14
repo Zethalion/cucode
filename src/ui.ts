@@ -2056,8 +2056,8 @@ function renderImagePopup(
   }
   // Footers truncate from the tail, so lead with the state-dependent hint.
   const footer = zoomed
-    ? `arrows pan · +/-/0 zoom${pct} · o open · Esc / click to close`
-    : "o open · Esc / click to close";
+    ? `arrows pan · +/-/0 zoom${pct} · s send view · o open · Esc / click to close`
+    : "s send view · o open · Esc / click to close";
   lines.push(fileBoxBottomBorder(footer, boxWidth));
   return lines;
 }
