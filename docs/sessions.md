@@ -102,7 +102,9 @@ of the current session and drops the queue; the snapshot on disk is overwritten.
 ## Tabs
 
 The header row shows one tab per open session plus one per running background
-shell job (a subtask). Click a tab body to switch to it; click its `×` to
+shell job (a subtask). Each tab shows up to 18 characters of its session name;
+when the strip cannot fit every tab, the trailing ones collapse into a `+N`
+marker. Click a tab body to switch to it; click its `×` to
 close it (a subtask's `×` kills the process instead). Closing a session tab
 saves its snapshot and leaves it resumable; it never kills anything. A tab
 whose turn is streaming shows the spinner as its mark; a tab waiting on a
@@ -117,10 +119,13 @@ instead of guessing.
 Sessions **auto-name themselves**: the moment the first prompt is submitted,
 the timestamp name is replaced by a short title cut from the prompt (whitespace
 and code fences collapsed, trimmed to a word boundary at 48 characters), so the
-resume picker shows something meaningful right away. After the first reply
-completes, a small background model call refines that into a 2–6 word title
-(quotes and trailing punctuation stripped, capped at 60 characters). A manual
+resume picker shows something meaningful right away. After each reply
+completes, a small background model call regenerates the title from the most
+recent conversation — the last 20 exchanges, newest kept when the excerpt is
+capped — into a 2–6 word title (quotes and trailing punctuation stripped,
+capped at 60 characters), so the tab keeps tracking what the session is about.
+A manual
 `/session name <name>` — or an explicit `/new <name>` — wins permanently: it
 stops further renaming, and a rename that lands while the model title is in
-flight beats it too. If the titling call fails, the prompt-cut name simply
+flight beats it too. If the titling call fails, the previous name simply
 stays. Every rename is recorded in the session log as `session_autotitle`.

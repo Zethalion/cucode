@@ -125,6 +125,38 @@ export function heuristicTitle(text: string, max = 48): string {
   return (space > max / 2 ? head.slice(0, space) : head).trim();
 }
 
+/**
+ * Render the tail of a conversation for the auto-title model call: the last
+ * `maxExchanges` user/assistant exchanges, oldest first, each message folded
+ * to one line and clipped, total size capped. The title is generated from
+ * what the session is about right now, not just its opening prompt; when
+ * the cap bites, the NEWEST exchanges are the ones kept.
+ */
+export function titleExcerpt(messages: ChatMessage[], maxExchanges = 20): string {
+  const turns = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  // An exchange starts at a user message; keep the last `maxExchanges` ones.
+  const starts: number[] = [];
+  for (let i = 0; i < turns.length; i += 1) {
+    if (turns[i].role === "user") starts.push(i);
+  }
+  const from = starts.length > maxExchanges ? starts[starts.length - maxExchanges] : 0;
+  const parts: string[] = [];
+  let budget = 4000;
+  for (let i = turns.length - 1; i >= from && budget > 0; i -= 1) {
+    const m = turns[i];
+    const text = String(m.content ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, m.role === "user" ? 220 : 160);
+    if (!text) continue;
+    const line = `${m.role}: ${text}`;
+    if (line.length + 1 > budget) break;
+    parts.unshift(line);
+    budget -= line.length + 1;
+  }
+  return parts.join("\n");
+}
+
 export function saveSession(record: SessionRecord): void {
   ensureSessionDir();
   writeFileSync(

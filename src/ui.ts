@@ -922,12 +922,13 @@ export interface HeaderRegion {
 export function renderHeaderTabs(tabs: TabInfo[], cols: number): { line: string; regions: HeaderRegion[] } {
   const prefix = "cucode ";
   const budget = Math.max(0, cols - prefix.length);
-  // Shrink labels until the strip fits; drop trailing tabs if it still doesn't.
-  let labelMax = 20;
+  // Every tab shows up to 18 characters of its name. When the strip cannot
+  // fit them all at that width, trailing tabs are dropped (the +N marker)
+  // rather than squeezing the labels below the readable threshold.
+  const labelMax = 18;
   let shown = tabs;
   const width = (t: TabInfo) => Math.min(displayWidth(t.label), labelMax) + 5;
   const total = (list: TabInfo[]) => list.reduce((s, t) => s + width(t) + 1, 0);
-  while (total(tabs) > budget && labelMax > 4) labelMax -= 2;
   if (total(tabs) > budget) {
     let acc = 0;
     shown = [];

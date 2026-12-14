@@ -59,6 +59,7 @@ import {
   sessionFilePath,
   sessionLogLines,
   sessionLogPath,
+  titleExcerpt,
   type SessionMeta,
   type SessionRecord,
 } from "./session";
@@ -233,6 +234,10 @@ interface AppState {
   evictFloor: number;
   /** Session auto-naming state: "default" = generated name, "manual" = renamed. */
   titleState: TitleState;
+  /** A model auto-title request is in flight for this tab. */
+  titlePending: boolean;
+  /** User exchanges the current auto-title was generated from (retry guard). */
+  titleAtExchanges: number;
 }
 
 let config: Config = loadConfig();
@@ -340,6 +345,8 @@ function createState(name?: string): AppState {
     pendingShell: [],
     evictFloor: 0,
     titleState: name?.trim() ? "manual" : "default",
+    titlePending: false,
+    titleAtExchanges: 0,
   };
   st.tokensUsed = estimateContextTokens(st.messages);
   return st;
@@ -464,16 +471,19 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
  * rename or session switch while the call is in flight wins.
  */
 function refineSessionTitle(st: AppState = state): void {
-  if (st.titleState !== "heuristic") return;
-  st.titleState = "model";
+  // Auto-titling keeps running while the session is unnamed by the user: the
+  // title is regenerated from the most recent exchanges at every turn end,
+  // so the tab tracks what the session is about right now. /session name
+  // (manual) stops it for good.
+  if (st.titleState === "manual" || st.titleState === "default") return;
+  if (st.titlePending) return;
+  const exchanges = st.messages.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0);
+  if (exchanges === 0 || exchanges === st.titleAtExchanges) return;
+  st.titlePending = true;
 
   const sessionId = st.session.id;
   const expectedName = st.session.name;
-  const firstUser = st.messages.find((m) => m.role === "user");
-  if (!firstUser) return;
-  let lastAssistant: ChatMessage | undefined;
-  for (const m of st.messages) if (m.role === "assistant") lastAssistant = m;
-
+  const excerpt = titleExcerpt(st.messages, 20);
   void (async () => {
     try {
       const result = await streamChat({
@@ -488,8 +498,7 @@ function refineSessionTitle(st: AppState = state): void {
           {
             role: "user",
             content:
-              `First prompt:\n${String(firstUser.content).slice(0, 600)}\n\n` +
-              `Assistant reply:\n${String(lastAssistant?.content ?? "").slice(0, 400)}`,
+              `Recent conversation (oldest first, newest last):\n${excerpt}`,
           },
         ],
         tools: [],
@@ -505,13 +514,16 @@ function refineSessionTitle(st: AppState = state): void {
       if (st.session.id !== sessionId || st.session.name !== expectedName) return;
       st.session.name = title;
       st.titleState = "model";
+      st.titleAtExchanges = exchanges;
       if (st === state) setMemorySource(title);
       saveCurrentSession(st);
       logAction("session_autotitle", { source: "model", title });
       debugCall(config, "session", "autotitle", { source: "model", title });
       drawNow();
     } catch {
-      // Keep the heuristic title; auto-naming already improved on the timestamp.
+      // Keep the previous title; the next turn-end retries.
+    } finally {
+      st.titlePending = false;
     }
   })();
 }
