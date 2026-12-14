@@ -99,4 +99,33 @@ describe("shell approval gate (auto mode)", () => {
     expect(isDangerousCommand("rm -rf tmp/x src/y", PROT)).toBe(true);
     expect(isDangerousCommand("bun run test && rm -rf src/x", PROT)).toBe(true);
   });
+
+  test("heredoc bodies are content, not commands", () => {
+    // The real-world false positive: writing a debug script whose body
+    // mentions p.kill()/rmSync must not arm the gate.
+    const heredoc = [
+      "cat > tmp/dbg.ts <<'EOF'",
+      "server.stop(true); rmSync(ws, { recursive: true, force: true });",
+      "try { p.kill(); } catch {}",
+      "EOF",
+      "timeout 30 bun tmp/dbg.ts 2>&1 | tail -6",
+    ].join("\n");
+    expect(isDangerousCommand(heredoc, PROT)).toBe(false);
+    // A real destructive command after the heredoc still confirms.
+    expect(isDangerousCommand(heredoc + "\nrm -rf C:\\Users\\me\\docs", PROT)).toBe(true);
+    // Quoted text that merely looks like a marker must not hide a real rm.
+    expect(isDangerousCommand('echo "use <<EOF syntax" && rm -rf /home/me/stuff', PROT)).toBe(true);
+  });
+
+  test("verb words must be command words, not flag/member fragments", () => {
+    expect(isDangerousCommand("git log --format=oneline -5", PROT)).toBe(false);
+    expect(isDangerousCommand("bun build src/app.ts --format=esm --outfile dist/app.js", PROT)).toBe(false);
+    expect(isDangerousCommand("try { p.kill(); } catch {}", PROT)).toBe(false);
+    expect(isDangerousCommand("docker run --rm -it alpine sh", PROT)).toBe(false);
+    expect(isDangerousCommand("rmSync(ws, { recursive: true, force: true });", PROT)).toBe(false);
+    // Real commands still arm.
+    expect(isDangerousCommand("format D:", PROT)).toBe(true);
+    expect(isDangerousCommand("kill 8028", PROT)).toBe(true);
+    expect(isDangerousCommand("Remove-Item C:\\Apps\\stuff -Recurse", PROT)).toBe(true);
+  });
 });

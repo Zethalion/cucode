@@ -59,20 +59,77 @@ export function shellCommand(shell: ShellChoice, command: string): string[] {
 // commands that are genuinely destructive or irreversible; everything else
 // runs without asking. Kill commands are fine as long as they do not target
 // a protected process (cucode itself, or the local inference server).
+// Verb words must be command words, not fragments: (?<![\w.\-]) rejects
+// --format=esm, p.kill(), fs.rmSync-style member/flag text.
 const ALWAYS_DANGEROUS = [
-  /\b(?:format|mkfs)\b/i,
-  /\b(?:shutdown|Restart-Computer|poweroff)\b/i,
+  /(?<![\w.\-])(?:format|mkfs)\b/i,
+  /(?<![\w.\-])(?:shutdown|Restart-Computer|poweroff)\b/i,
   /\bgit\s+reset\s+--hard\b/i,
 ];
 
 // Only the recursive flag counts: plain `rm -f file` is a normal delete.
 const RECURSIVE_DELETE_RE = [
-  /\brm\s+(?:-\S+\s+)*-\w*r\w*\b/i,
-  /\b(?:del|rd|rmdir)\s+.*\/s\b/i,
-  /\bRemove-Item\b.*-Recurse\b/i,
+  /(?<![\w.\-])rm\s+(?:-\S+\s+)*-\w*r\w*\b/i,
+  /(?<![\w.\-])(?:del|rd|rmdir)\s+.*\/s\b/i,
+  /(?<![\w.\-])Remove-Item\b.*-Recurse\b/i,
 ];
 
-export const KILL_VERB_RE = /\b(?:taskkill|pkill|kill|Stop-Process|Stop-Service)\b/i;
+export const KILL_VERB_RE = /(?<![\w.\-])(?:taskkill|pkill|kill|Stop-Process|Stop-Service)\b/i;
+
+// Heredoc bodies are file content, not commands: writing a script that
+// mentions p.kill() or rm -rf via `cat > x <<EOF` must not arm the gate.
+// (Trade-off: a destructive command piped *into* an interpreter this way is
+// also invisible - same accepted weakness as quoted `bash -c "..."` bodies.)
+function stripHeredocs(command: string): string {
+  if (!command.includes("<<")) return command;
+  const lines = command.split("\n");
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const at = heredocMarkerStart(lines[i]);
+    if (at < 0) {
+      kept.push(lines[i]);
+      continue;
+    }
+    kept.push(lines[i].slice(0, at));
+    const m = /<<-?[ \t]*(?:(['"])([^'"]+)\1|(\w+))/.exec(lines[i].slice(at));
+    const word = m ? (m[2] ?? m[3]) : "";
+    let end = lines.length; // unterminated: the rest of the command is content
+    if (word) {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() === word) {
+          end = j;
+          break;
+        }
+      }
+    }
+    i = end;
+  }
+  return kept.join("\n");
+}
+
+// Index of a heredoc marker (`<<WORD`, `<<'WORD'`, `<<-WORD`) that is not
+// inside a quoted string on that line, or -1. `<<<` (herestring) is skipped.
+function heredocMarkerStart(line: string): number {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (
+      ch === "<" &&
+      line[i + 1] === "<" &&
+      line[i + 2] !== "<" &&
+      line[i + 2] !== "&" &&
+      /<<-?[ \t]*(?:(['"])([^'"]+)\1|(\w+))/.test(line.slice(i))
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
 
 // Paths under a tmp/temp directory are throwaway by convention; deleting
 // those recursively is harmless and must not prompt.
@@ -183,21 +240,23 @@ function killTargetsProtected(command: string, prot: ProtectedTargets): boolean 
 }
 
 export function isDangerousCommand(command: string, prot?: ProtectedTargets): boolean {
+  // Heredoc bodies are content, not commands; blank them before any scan.
+  const scanned = stripHeredocs(command);
   // Quoted arguments are data, not verbs: grepping for "kill" or "rm -rf"
   // must not read as a destructive command. The verb patterns match with
   // quoted strings blanked (backslash-escaped quotes inside "..." included,
   // so a commit message like -m "grep \"kill()\" gone" strips whole); path/
-  // PID/name extraction still sees the full command, so a quoted target
-  // (taskkill /IM "bun.exe") stays conservative.
-  const verbs = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+  // PID/name extraction still sees the (heredoc-stripped) command, so a
+  // quoted target (taskkill /IM "bun.exe") stays conservative.
+  const verbs = scanned.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
   if (ALWAYS_DANGEROUS.some((pattern) => pattern.test(verbs))) return true;
   if (RECURSIVE_DELETE_RE.some((pattern) => pattern.test(verbs))) {
-    const paths = deletePathArgs(command);
+    const paths = deletePathArgs(scanned);
     if (paths.length === 0 || !paths.every((path) => TEMP_PATH_RE.test(path))) return true;
   }
   if (KILL_VERB_RE.test(verbs)) {
     if (!prot) return true; // no protection info: stay conservative
-    return killTargetsProtected(command, prot);
+    return killTargetsProtected(scanned, prot);
   }
   return false;
 }
