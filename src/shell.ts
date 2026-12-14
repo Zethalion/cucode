@@ -83,6 +83,92 @@ function truncate(text: string, limit: number): string {
   return text.slice(0, head) + marker + text.slice(text.length - tail);
 }
 
+/**
+ * A shell command as a backgroundable job. `finished` resolves with the
+ * formatted output whenever the process ends; `extendTimeout` re-arms the
+ * kill timer (used when a command outlives the foreground grace and moves
+ * to the background).
+ */
+export interface ShellJob {
+  id: number;
+  command: string;
+  done: boolean;
+  result: string;
+  finished: Promise<string>;
+  extendTimeout(ms: number): void;
+}
+
+let nextJobId = 1;
+
+export function startShell(
+  command: string,
+  shell: ShellChoice,
+  cwd: string,
+  timeoutMs = 30_000,
+  maxOutputChars = 8_000,
+): ShellJob {
+  const proc = Bun.spawn(shellCommand(shell, command), {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(
+    () => {
+      try {
+        proc.kill();
+      } catch {
+        // already gone
+      }
+    },
+    Math.min(Math.max(timeoutMs, 1_000), 120_000),
+  );
+
+  const job: ShellJob = {
+    id: nextJobId++,
+    command,
+    done: false,
+    result: "",
+    finished: null as unknown as Promise<string>,
+    extendTimeout(ms: number) {
+      if (job.done || !timer) return;
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => {
+          try {
+            proc.kill();
+          } catch {
+            // already gone
+          }
+        },
+        Math.max(ms, 1_000),
+      );
+    },
+  };
+
+  job.finished = Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]).then(([stdout, stderr, exitCode]) => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    const stdoutText = stdout.replace(/\r\n/g, "\n").trim();
+    const stderrText = stderr.replace(/\r\n/g, "\n").trim();
+
+    const parts: string[] = [];
+    if (stdoutText) parts.push(stdoutText);
+    if (stderrText) parts.push(`stderr:\n${stderrText}`);
+    if (!parts.length) parts.push("(no output)");
+
+    job.result = `exit ${exitCode}\n${truncate(parts.join("\n"), maxOutputChars)}`;
+    job.done = true;
+    return job.result;
+  });
+
+  return job;
+}
+
 export async function runShell(
   command: string,
   shell: ShellChoice,
@@ -90,26 +176,5 @@ export async function runShell(
   timeoutMs = 30_000,
   maxOutputChars = 8_000,
 ): Promise<string> {
-  const proc = Bun.spawn(shellCommand(shell, command), {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: Math.min(Math.max(timeoutMs, 1_000), 120_000),
-  });
-
-  const [stdout, stderr, exitCode] = await Promise.all([
-    proc.stdout.text(),
-    proc.stderr.text(),
-    proc.exited,
-  ]);
-
-  const stdoutText = stdout.replace(/\r\n/g, "\n").trim();
-  const stderrText = stderr.replace(/\r\n/g, "\n").trim();
-
-  const parts: string[] = [];
-  if (stdoutText) parts.push(stdoutText);
-  if (stderrText) parts.push(`stderr:\n${stderrText}`);
-  if (!parts.length) parts.push("(no output)");
-
-  return `exit ${exitCode}\n${truncate(parts.join("\n"), maxOutputChars)}`;
+  return startShell(command, shell, cwd, timeoutMs, maxOutputChars).finished;
 }

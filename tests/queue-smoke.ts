@@ -1,3 +1,7 @@
+// Queue behavior smoke: while a turn streams, added messages combine into
+// ONE queued message, a strip above the input box keeps it visible, and
+// shift-↑ moves it back into the input box for editing (and it re-queues as
+// one message, delivered to the provider as a single prompt).
 const encoder = new TextEncoder();
 const PORT = 43201;
 
@@ -27,6 +31,8 @@ function delayedSse(lines: string[], delayMs: number): Response {
   });
 }
 
+const lastUserTexts: string[] = [];
+
 const server = Bun.serve({
   port: PORT,
   async fetch(req) {
@@ -35,15 +41,19 @@ const server = Bun.serve({
     const messages = body.messages ?? [];
     const lastUser = messages.filter((m: any) => m.role === "user").pop();
     const text = lastUser?.content ?? "";
+    lastUserTexts.push(String(text));
 
     if (text.includes("first")) {
-      return delayedSse([
-        'data: {"choices":[{"index":0,"delta":{"content":"first reply"}}]}',
-        "\n",
-        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}',
-        "\n",
-        "data: [DONE]\n",
-      ], 800);
+      return delayedSse(
+        [
+          'data: {"choices":[{"index":0,"delta":{"content":"first reply"}}]}',
+          "\n",
+          'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}',
+          "\n",
+          "data: [DONE]\n",
+        ],
+        800,
+      );
     }
 
     return sse([
@@ -75,18 +85,46 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("first\r");
-await new Promise((resolve) => setTimeout(resolve, 100));
-proc.terminal.write("second\r");
-await new Promise((resolve) => setTimeout(resolve, 1500));
-proc.terminal.write("/quit\r");
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+proc.terminal!.write("first\r"); // streaming until ~800ms
+await wait(150);
+proc.terminal!.write("second\r"); // queued
+await wait(150);
+proc.terminal!.write("third\r"); // merged into the same queued message
+await wait(200);
+proc.terminal!.write("\x1b[1;2A"); // shift-↑: move it back to the input box
+await wait(200);
+proc.terminal!.write("\r"); // re-queue the merged message (still streaming)
+await wait(1500); // first reply lands, merged prompt is sent as one message
+proc.terminal!.write("/quit\r");
 
 await proc.exited;
 server.stop();
 
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-console.log(clean);
 console.log("--- checks ---");
-console.log("queued message shown:", clean.includes("Queued message"));
-console.log("second prompt sent:", clean.includes("second reply"));
-console.log("queue status shown:", clean.includes("queue "));
+// Notices are deliberately short so they trail the readout instead of hiding
+// the queue count; these strings must track the wording in main.ts.
+const queuedNotice = clean.includes("Queued (1 pending)");
+const mergedNotice = clean.includes("Added to queue");
+const stripShown = clean.includes("queued") && clean.includes("shift-\u2191 to edit");
+const recovered = clean.includes("Recovered queued message");
+const deliveredAsOne = lastUserTexts.some(
+  (t) => t.includes("second") && t.includes("third") && t.includes("\n"),
+);
+const secondReply = clean.includes("second reply");
+
+console.log("queued notice:", queuedNotice);
+console.log("merge notice:", mergedNotice);
+console.log("queue strip above input:", stripShown);
+console.log("shift-up recovered message:", recovered);
+console.log("delivered as one combined prompt:", deliveredAsOne);
+console.log("combined prompt answered:", secondReply);
+
+export {};
+process.exit(
+  queuedNotice && mergedNotice && stripShown && recovered && deliveredAsOne && secondReply
+    ? 0
+    : 1,
+);

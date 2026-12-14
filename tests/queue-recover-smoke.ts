@@ -63,15 +63,15 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("first\r");
+proc.terminal!.write("first\r");
 await new Promise((resolve) => setTimeout(resolve, 100));
-proc.terminal.write("second\r");
+proc.terminal!.write("second\r");
 await new Promise((resolve) => setTimeout(resolve, 100));
-proc.terminal.write("\x12"); // Ctrl-R recover
+proc.terminal!.write("\x12"); // Ctrl-R recover
 await new Promise((resolve) => setTimeout(resolve, 700));
-proc.terminal.write("\r"); // submit recovered message
+proc.terminal!.write("\r"); // submit recovered message
 await new Promise((resolve) => setTimeout(resolve, 1500));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 
 await proc.exited;
 server.stop();
@@ -82,3 +82,5 @@ console.log("--- checks ---");
 console.log("recovered message shown:", clean.includes("Recovered queued message"));
 console.log("recovered prompt submitted:", clean.includes("second reply"));
 console.log("queue status shown:", clean.includes("queue 1"));
+
+export {};
