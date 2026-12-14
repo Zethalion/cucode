@@ -2,11 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-// End-to-end guard for in-app text selection: with mouse capture on, a press-
-// drag-release (left OR right button) over transcript rows must highlight
-// (inverse video) and copy to the clipboard; a plain right click re-copies the
-// standing selection. The confirmation appears on the status row, not in the
-// chat transcript, and expires after ~4s.
+// End-to-end guard for in-app text selection: with mouse capture on, a left
+// press-drag-release over transcript rows highlights (inverse video) and only
+// SELECTS - no clipboard copy. The right button copies: a plain right click
+// copies the standing selection (which also proves the left drag left it
+// standing), and a right drag selects+copies in one go. The confirmation
+// appears on the status row, not in the chat transcript, and expires after ~4s.
 const encoder = new TextEncoder();
 const PORT = 43229;
 
@@ -69,7 +70,7 @@ proc.terminal!.write("say the letters\r");
 await wait(2500);
 drawnSince();
 
-// 1) LMB press-drag-release copies and highlights.
+// 1) LMB press-drag-release highlights and selects WITHOUT copying.
 proc.terminal!.write("\x1b[<0;5;5M");
 await wait(120);
 proc.terminal!.write("\x1b[<32;30;6M");
@@ -77,17 +78,17 @@ await wait(120);
 const highlightShown = output.includes("\x1b[7m");
 proc.terminal!.write("\x1b[<0;30;6m");
 await wait(400);
-const lmbCopied = drawnSince().includes("Copied");
+const lmbCopied = drawnSince().includes("Copied"); // must be false: LMB selects only
+
+// 2) Plain RMB click copies the standing selection from step 1.
+proc.terminal!.write("\x1b[<2;10;6M\x1b[<2;10;6m");
+await wait(400);
+const rmbRecopied = drawnSince().includes("Copied");
 
 // The status note must expire and the plain status row return.
 await wait(4300);
 const expired = drawnSince();
 const noteExpired = expired.includes("tok/s") && !expired.includes("Copied");
-
-// 2) Plain RMB click re-copies the standing selection.
-proc.terminal!.write("\x1b[<2;10;6M\x1b[<2;10;6m");
-await wait(400);
-const rmbRecopied = drawnSince().includes("Copied");
 
 await wait(4300);
 drawnSince();
@@ -112,9 +113,9 @@ server.stop();
 
 console.log("--- checks ---");
 console.log("inverse-video highlight drawn:", highlightShown);
-console.log("LMB drag copied:", lmbCopied);
+console.log("LMB drag did NOT copy:", !lmbCopied);
+console.log("RMB click copied standing selection:", rmbRecopied);
 console.log("status note expired:", noteExpired);
-console.log("RMB click re-copied:", rmbRecopied);
 console.log("RMB drag copied:", rmbDragCopied);
 console.log("no copy notice inside transcript:", !noticeInTranscript);
 
@@ -122,9 +123,9 @@ rmSync(workspace, { recursive: true, force: true });
 rmSync(profile, { recursive: true, force: true });
 process.exit(
   highlightShown &&
-    lmbCopied &&
-    noteExpired &&
+    !lmbCopied &&
     rmbRecopied &&
+    noteExpired &&
     rmbDragCopied &&
     !noticeInTranscript
     ? 0

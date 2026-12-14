@@ -214,10 +214,11 @@ function applyMouseCapture(): void {
 }
 
 // In-app text selection: LMB or RMB press arms a drag; dragging highlights the
-// rectangle (inverse video) and releasing copies it to the clipboard. A plain
-// left click (no drag) runs the normal click action; a plain right click
-// re-copies the standing selection. This keeps select+copy working even while
-// mouse capture is on.
+// rectangle (inverse video). Releasing the left button only selects - the
+// highlight stands until the next click. The right button (drag or plain
+// click on a standing selection) copies it to the clipboard. A plain left
+// click (no drag) runs the normal click action. This keeps select+copy
+// working even while mouse capture is on.
 let selection: ScreenSelection | null = null;
 let selecting = false;
 let selectionDragged = false;
@@ -944,6 +945,7 @@ let renderTimer: ReturnType<typeof setTimeout> | null = null;
 let lastLines: string[] = [];
 let lastRows = 0;
 let lastCols = 0;
+let lastSixelJobs: { row: number; id: number }[] = [];
 let lastTranscriptLength = 0;
 let clickRegions: ClickRegion[] = [];
 let scrollbarInfo: ScrollbarInfo | null = null;
@@ -1285,32 +1287,60 @@ function drawNow(): void {
     ? applySelection(screenLines, selection, c)
     : screenLines;
 
-  if (imageMode() !== "blocks") {
+  if (imageMode() === "kitty") {
     // Images float above the cells, so every frame clears and repaints them:
     // row diffs would strand placements when the transcript scrolls. Kitty
-    // expands its markers inline; sixel paints after the text so printed
-    // spaces can never overwrite the image.
-    const sixelJobs: { row: number; id: number }[] = [];
-    const chunks = [imageMode() === "kitty" ? KITTY_DELETE_VIEWPORT : "", "\x1b[H\x1b[2J"];
+    // expands its markers inline.
+    const chunks = [KITTY_DELETE_VIEWPORT, "\x1b[H\x1b[2J"];
     for (let i = 0; i < lines.length; i += 1) {
-      const line =
-        imageMode() === "kitty"
-          ? expandKittyMarkers(lines[i])
-          : collectSixelMarkers(lines[i], i + 1, sixelJobs);
-      chunks.push(rowUpdate(i + 1, line));
-    }
-    for (const job of sixelJobs) {
-      const p = sixelData(job.id);
-      if (p) {
-        for (let b = 0; b < p.bands.length; b += 1) {
-          chunks.push(`\x1b[${job.row + b * p.bandRows};2H${p.bands[b]}`);
-        }
-      }
+      chunks.push(rowUpdate(i + 1, expandKittyMarkers(lines[i])));
     }
     process.stdout.write(chunks.join(""));
     lastLines = lines;
     lastRows = r;
     lastCols = c;
+  } else if (imageMode() === "sixel") {
+    // Sixel paints after the frame text so printed spaces can never
+    // overwrite the image. Unlike kitty this can run incrementally: a row
+    // update only erases the image where it intersects a placement, so
+    // keystrokes that touch other rows leave the picture alone (no
+    // flicker). The image is repainted only when a covered row changed or
+    // a new placement appeared.
+    const sixelJobs: { row: number; id: number }[] = [];
+    const stripped = lines.map((l, i) => collectSixelMarkers(l, i + 1, sixelJobs));
+    const chunks: string[] = [];
+    const paint = (job: { row: number; id: number }) => {
+      const p = sixelData(job.id);
+      if (!p) return;
+      for (let b = 0; b < p.bands.length; b += 1) {
+        chunks.push(`\x1b[${job.row + b * p.bandRows};2H${p.bands[b]}`);
+      }
+    };
+    if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
+      chunks.push("\x1b[H\x1b[2J");
+      for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, stripped[i]));
+      for (const job of sixelJobs) paint(job);
+    } else {
+      const changed: number[] = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i] !== lastLines[i]) changed.push(i);
+      }
+      if (changed.length) {
+        for (const i of changed) chunks.push(rowUpdate(i + 1, stripped[i]));
+        const lastIds = new Set(lastSixelJobs.map((j) => j.id));
+        for (const job of sixelJobs) {
+          const p = sixelData(job.id);
+          if (!p) continue;
+          const covered = changed.some((i) => i >= job.row - 1 && i < job.row - 1 + p.rows);
+          if (covered || !lastIds.has(job.id)) paint(job);
+        }
+      }
+    }
+    if (chunks.length) process.stdout.write(chunks.join(""));
+    lastLines = lines;
+    lastRows = r;
+    lastCols = c;
+    lastSixelJobs = sixelJobs;
   } else if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
     const chunks = ["\x1b[H\x1b[2J"];
     for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, lines[i]));
@@ -1904,21 +1934,22 @@ function handleMouse(key: {
   }
 
   if (!key.press) {
-    // Release: a drag copies; a plain left click runs the deferred action;
-    // a plain right click re-copies the standing selection.
+    // Release: a left drag leaves the selection standing (right-click
+    // copies it); a plain left click runs the deferred action; a right
+    // click copies the standing selection.
     if (selecting && (key.button === 0 || key.button === 2)) {
       const dragged = selectionDragged;
       selecting = false;
       selectionDragged = false;
       if (key.button === 0) {
-        if (dragged) {
-          copySelection();
-        } else {
+        if (!dragged) {
           selection = null;
           const click = pendingClick;
           pendingClick = null;
           if (click) handleTranscriptClick(click.x, click.y);
         }
+        // A left drag only selects: the highlight stands until the next
+        // click, and the right button is what copies.
       } else {
         rmbAnchor = null;
         if (selection) copySelection();
@@ -2628,7 +2659,7 @@ function handleSlash(line: string): void {
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB/RMB drag select, release copies, RMB click re-copies · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
+          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
         ].join("\n"),
       );
       return;

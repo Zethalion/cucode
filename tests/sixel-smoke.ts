@@ -72,6 +72,16 @@ const terminated = output.includes("\x1b\\");
 const boxKept = output.includes("image \u00b7");
 const noHalfBlocks = !output.includes("\u2580");
 
+// Flicker regression: typing a character while the image is on screen must
+// not clear the screen or repaint the sixel - only the touched rows update.
+const beforeKeystroke = output.length;
+proc.stdin.write("x");
+await new Promise((resolve) => setTimeout(resolve, 400));
+const keystrokeDelta = output.slice(beforeKeystroke);
+const noClearOnKeystroke = !keystrokeDelta.includes("\x1b[2J");
+const noRepaintOnKeystroke = !keystrokeDelta.includes("\x1bP");
+
+proc.stdin.write("\b"); // erase the test character again
 proc.stdin.write("/quit\n");
 await proc.exited;
 server.stop();
@@ -82,9 +92,12 @@ console.log("palette declares source color:", palette);
 console.log("DCS terminated:", terminated);
 console.log("box chrome kept:", boxKept);
 console.log("half-blocks not used:", noHalfBlocks);
+console.log("keystroke clears screen:", noClearOnKeystroke);
+console.log("keystroke repaints sixel:", noRepaintOnKeystroke);
 
 process.exit(
-  sixelPainted && palette && terminated && boxKept && noHalfBlocks ? 0 : 1,
+  sixelPainted && palette && terminated && boxKept && noHalfBlocks &&
+  noClearOnKeystroke && noRepaintOnKeystroke ? 0 : 1,
 );
 
 export {};
