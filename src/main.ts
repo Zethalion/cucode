@@ -105,6 +105,7 @@ import {
   fitTranscript,
   renderInputBox,
   renderScreen,
+  tabWindow,
   TabInfo,
   renderTranscriptDetailed,
   rowUpdate,
@@ -358,6 +359,9 @@ function createState(name?: string): AppState {
 // receiving their streams after a switch.
 const tabs: AppState[] = [createState()];
 let activeTab = 0;
+// First visible tab when the header strip overflows the terminal width;
+// the ◀/▶ arrows move it. Pure view state, shared by all tabs.
+let tabScroll = 0;
 let state: AppState = tabs[activeTab];
 
 setMemorySource(state.session.name);
@@ -591,6 +595,9 @@ function headerTabs(): TabInfo[] {
 function activateTab(i: number): void {
   activeTab = Math.min(i, tabs.length - 1);
   state = tabs[activeTab];
+  // Keep the active tab inside the (possibly scrolled) header window.
+  const win = tabWindow(headerTabs(), cols(), tabScroll);
+  if (activeTab < win.first || activeTab > win.last) tabScroll = activeTab;
   selection = null;
   pendingClick = null;
   setMemorySource(state.session.name);
@@ -1423,6 +1430,7 @@ function drawNow(): void {
     statusNote,
     imagePopup: state.imagePopup,
     tabs: headerTabs(),
+    tabScroll,
     sessionPopup: state.sessionPopup,
   });
 
@@ -2138,7 +2146,13 @@ function handleMouse(key: {
         (candidate.xEnd === undefined || key.x <= candidate.xEnd),
     );
     if (region) {
-      if (region.tabClose) {
+      if (region.headerAction === "new") {
+        startNewSession();
+      } else if (region.headerAction === "left" || region.headerAction === "right") {
+        const step = region.headerAction === "left" ? -1 : 1;
+        tabScroll = Math.min(Math.max(0, tabScroll + step), Math.max(0, tabs.length - 1));
+        drawNow();
+      } else if (region.tabClose) {
         if (region.jobId !== undefined) killShellJob(region.jobId);
         else if (region.tabIndex !== undefined) closeTab(region.tabIndex);
       } else if (region.tabIndex !== undefined) {

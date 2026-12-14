@@ -49,6 +49,8 @@ export interface ClickRegion {
   ownerIndex?: number;
   /** True when the region is the tab's × (close/kill), not its body. */
   tabClose?: boolean;
+  /** Header strip buttons: "+" new session, or ◀/▶ tab-scroll. */
+  headerAction?: "new" | "left" | "right";
   /** Optional inclusive 1-based column range; rows without these are full-width. */
   xStart?: number;
   xEnd?: number;
@@ -162,6 +164,8 @@ export interface ScreenState {
   sessionPopup?: SessionPopupState | null;
   /** Header tab strip: open sessions + running shell subtasks. */
   tabs?: TabInfo[];
+  /** First visible tab when the strip overflows the width. */
+  tabScroll?: number;
 }
 
 const RESET = "\x1b[0m";
@@ -909,42 +913,77 @@ export interface TabInfo {
 export interface HeaderRegion {
   xStart: number;
   xEnd: number;
-  tab: TabInfo;
+  tab?: TabInfo;
   close: boolean;
+  /** Non-tab buttons: the "+" new-session and the overflow scroll arrows. */
+  action?: "new" | "left" | "right";
+}
+
+/**
+ * Which tabs fit in the header strip starting at `scroll`. Shared by the
+ * renderer and by main.ts, which uses it to keep the active tab visible.
+ */
+export function tabWindow(
+  tabs: TabInfo[],
+  cols: number,
+  scroll: number,
+): { first: number; last: number; overflow: boolean } {
+  const prefix = "cucode ";
+  const budget = Math.max(0, cols - prefix.length);
+  const labelMax = 18;
+  const width = (t: TabInfo) => Math.min(displayWidth(t.label), labelMax) + 5;
+  const total = tabs.reduce((s, t) => s + width(t) + 1, 0);
+  // The "+" button always sits right of the tabs; when they do not all fit,
+  // two 3-column scroll arrows flank them too.
+  const overflow = total + 2 > budget;
+  const avail = Math.max(0, budget - 2 - (overflow ? 6 : 0));
+  // When everything fits the window is the whole strip, whatever the
+  // remembered scroll says (it only matters while overflowing).
+  const first = overflow
+    ? Math.min(Math.max(0, scroll), Math.max(0, tabs.length - 1))
+    : 0;
+  let acc = 0;
+  let last = first;
+  for (let i = first; i < tabs.length; i += 1) {
+    const w = width(tabs[i]) + 1;
+    if (i > first && acc + w > avail) break;
+    acc += w;
+    last = i;
+  }
+  return { first, last, overflow };
 }
 
 /**
  * The header line: "cucode" plus one tab per open session and per running
  * background shell job. Each tab is `mark label ×`; the body switches (or,
  * for a subtask, jumps to its owning session) and the × closes / kills.
+ * A bold "+" right of the tabs opens a new session. When the tabs do not
+ * all fit, 3-column ◀/▶ arrows (input-box background) scroll the strip.
  * Returns the clickable column ranges so the caller can route mouse presses.
  */
-export function renderHeaderTabs(tabs: TabInfo[], cols: number): { line: string; regions: HeaderRegion[] } {
+export function renderHeaderTabs(
+  tabs: TabInfo[],
+  cols: number,
+  scroll = 0,
+): { line: string; regions: HeaderRegion[] } {
   const prefix = "cucode ";
-  const budget = Math.max(0, cols - prefix.length);
-  // Every tab shows up to 18 characters of its name. When the strip cannot
-  // fit them all at that width, trailing tabs are dropped (the +N marker)
-  // rather than squeezing the labels below the readable threshold.
   const labelMax = 18;
-  let shown = tabs;
-  const width = (t: TabInfo) => Math.min(displayWidth(t.label), labelMax) + 5;
-  const total = (list: TabInfo[]) => list.reduce((s, t) => s + width(t) + 1, 0);
-  if (total(tabs) > budget) {
-    let acc = 0;
-    shown = [];
-    for (const t of tabs) {
-      const w = width(t) + 1;
-      if (acc + w > budget - 4) break;
-      acc += w;
-      shown.push(t);
-    }
-  }
-  const dropped = tabs.length - shown.length;
+  const { first, last, overflow } = tabWindow(tabs, cols, scroll);
+  const canLeft = overflow && first > 0;
+  const canRight = overflow && last < tabs.length - 1;
 
   const regions: HeaderRegion[] = [];
   let line = `\x1b[1;36m${prefix}${RESET}`;
   let x = prefix.length + 1;
-  for (const t of shown) {
+  const arrow = (glyph: string, enabled: boolean, action: "left" | "right") => {
+    // 3 columns wide, same background as the input box; dim when the arrow
+    // has nowhere to scroll.
+    line += `${INPUT_BG}${enabled ? INPUT_FG : "\x1b[38;5;244m"} ${glyph} ${RESET}`;
+    regions.push({ xStart: x, xEnd: x + 2, close: false, action });
+    x += 3;
+  };
+  if (overflow) arrow("◀", canLeft, "left");
+  for (const t of tabs.slice(first, last + 1)) {
     const label = truncatePlain(t.label, labelMax);
     const lw = displayWidth(label);
     const mark = t.waiting ? "!" : t.streaming ? spinnerFrame() : t.kind === "shell" ? "$" : "o";
@@ -957,7 +996,9 @@ export function renderHeaderTabs(tabs: TabInfo[], cols: number): { line: string;
     regions.push({ xStart: x + lw + 3, xEnd: x + lw + 3, tab: t, close: true });
     x += lw + 5;
   }
-  if (dropped > 0) line += `\x1b[90m+${dropped}${RESET}`;
+  if (overflow) arrow("▶", canRight, "right");
+  line += `\x1b[1m +${RESET}`;
+  regions.push({ xStart: x, xEnd: x + 1, close: false, action: "new" });
   return { line, regions };
 }
 
@@ -1533,17 +1574,18 @@ export function renderScreen(state: ScreenState): {
 } {
   const cols = Math.max(20, state.cols);
   const rows = Math.max(8, state.rows);
-  const header = renderHeaderTabs(state.tabs ?? [], cols);
+  const header = renderHeaderTabs(state.tabs ?? [], cols, state.tabScroll ?? 0);
   const headerRegions: ClickRegion[] = header.regions.map((r) => ({
     start: 1,
     end: 1,
     entryIndex: -1,
     xStart: r.xStart,
     xEnd: r.xEnd,
-    tabIndex: r.tab.kind === "session" ? r.tab.index : undefined,
-    jobId: r.tab.jobId,
-    ownerIndex: r.tab.owner,
+    tabIndex: r.tab?.kind === "session" ? r.tab.index : undefined,
+    jobId: r.tab?.jobId,
+    ownerIndex: r.tab?.owner,
     tabClose: r.close,
+    headerAction: r.action,
   }));
   const lines: string[] = [header.line];
 

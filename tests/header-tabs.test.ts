@@ -1,0 +1,72 @@
+import { describe, expect, test } from "bun:test";
+import { renderHeaderTabs, tabWindow, type TabInfo } from "../src/ui";
+
+const session = (label: string, index: number): TabInfo => ({
+  kind: "session",
+  label,
+  index,
+  active: false,
+  streaming: false,
+});
+
+describe("header tab strip", () => {
+  test("fits: no arrows, bold + button right of the tabs", () => {
+    const { line, regions } = renderHeaderTabs([session("first", 0), session("second", 1)], 100);
+    const actions = regions.map((r) => r.action).filter(Boolean);
+    expect(actions).toEqual(["new"]);
+    expect(line).toContain("\x1b[1m +");
+    expect(line).not.toContain("◀");
+    expect(line).not.toContain("▶");
+  });
+
+  test("a stale scroll offset is ignored once the strip fits again", () => {
+    // E.g. after closing tabs: everything fits, so all tabs show from 0.
+    const few = [session("alpha", 0), session("beta", 1)];
+    const win = tabWindow(few, 80, 5);
+    expect(win.first).toBe(0);
+    const { line } = renderHeaderTabs(few, 80, 5);
+    expect(line).toContain("alpha");
+    expect(line).toContain("beta");
+  });
+
+  test("overflow: 3-col arrows flank the tabs, input-box background", () => {
+    const many = Array.from({ length: 8 }, (_, i) => session(`session number ${i}`, i));
+    const { line, regions } = renderHeaderTabs(many, 80);
+    expect(line).toContain("◀");
+    expect(line).toContain("▶");
+    // Arrows carry the input box background (236) and are 3 columns wide.
+    const left = regions.find((r) => r.action === "left")!;
+    expect(left.xEnd - left.xStart).toBe(2);
+    expect(line).toContain("\x1b[48;5;236m");
+    // Left arrow is dim at scroll 0 (nowhere to scroll), right is bright.
+    expect(line).toMatch(/48;5;236m\x1b\[38;5;244m ◀/);
+    expect(line).toMatch(/48;5;236m\x1b\[97m ▶/);
+    // The strip never exceeds the width.
+    expect(line.replace(/\x1b\[[0-9;]*m/g, "").length).toBeLessThanOrEqual(80);
+  });
+
+  test("scrolling shifts the window and swaps the dimmed arrow", () => {
+    const many = Array.from({ length: 8 }, (_, i) => session(`session number ${i}`, i));
+    const at0 = renderHeaderTabs(many, 80, 0);
+    const at3 = renderHeaderTabs(many, 80, 3);
+    expect(at0.line).toContain("session number 0");
+    expect(at0.line).not.toContain("session number 7");
+    expect(at3.line).toContain("session number 3");
+    // Scrolled right: the left arrow lights up.
+    expect(at3.line).toMatch(/48;5;236m\x1b\[97m ◀/);
+  });
+
+  test("tabWindow keeps the first tab visible and reports overflow", () => {
+    const few = [session("a", 0), session("b", 1)];
+    expect(tabWindow(few, 80, 0)).toEqual({ first: 0, last: 1, overflow: false });
+    const many = Array.from({ length: 10 }, (_, i) => session(`tab ${i}`, i));
+    const win = tabWindow(many, 60, 0);
+    expect(win.overflow).toBe(true);
+    expect(win.first).toBe(0);
+    expect(win.last).toBeLessThan(many.length - 1);
+    // Scroll clamps to the last tab, which is then always shown alone.
+    const far = tabWindow(many, 60, 99);
+    expect(far.first).toBe(9);
+    expect(far.last).toBe(9);
+  });
+});
