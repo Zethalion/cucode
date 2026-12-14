@@ -2864,7 +2864,7 @@ function handleSlash(line: string): void {
           "Tab completes the current / command.",
           "Tabs: the header lists open sessions and running shell subtasks; click a tab to switch, click its × to close (kills the subtask).",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
+          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
         ].join("\n"),
       );
       return;

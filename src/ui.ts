@@ -1378,7 +1378,7 @@ export function suggestionPopupHeight(
 
 const INPUT_BG = "\x1b[48;5;236m";
 const INPUT_FG = "\x1b[97m";
-const INPUT_MAX_CONTENT_ROWS = 5;
+const INPUT_MAX_CONTENT_ROWS = 10;
 
 function normalizeInput(input: string): string {
   return input.replace(/\r\n/g, "\n").replace(/\r/g, "\n");

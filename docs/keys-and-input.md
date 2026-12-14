@@ -5,7 +5,7 @@
 | Key | Action |
 | --- | ------ |
 | `Enter` | send the current prompt; in the `@` popup, insert the selected file and send |
-| `Shift+Enter` | insert a newline into the input without submitting |
+| `Shift+Enter` | insert a newline into the input without submitting; the box grows one row per newline, up to 10 rows, then scrolls with the cursor |
 | Paste | multi-line pastes land in the input as one block (bracketed paste); press `Enter` to send |
 | `ESC` | close the `@` popup; while streaming press twice to interrupt the reply; otherwise open / close the config menu |
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
