@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
-import { readFileSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { appendFileSync, readFileSync } from "node:fs";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import {
   IMAGE_THUMB_H,
   IMAGE_THUMB_W,
@@ -122,6 +122,25 @@ import {
 import { decodeKeys, type Key } from "./keys";
 import { nextCluster, prevCluster, setAmbiguousWide, snapToCluster, stripControls } from "./text";
 
+// CUCODE_TRACE_STDOUT tees every stdout write (timestamped, JSON-escaped) to
+// a log file so a stray bell on a real terminal can be pinned to the exact
+// write that emitted it. "1" logs to ~/.cucode/stdout-trace.log; any other
+// value is taken as the file path.
+const TRACE_STDOUT = process.env.CUCODE_TRACE_STDOUT;
+if (TRACE_STDOUT) {
+  const tracePath =
+    TRACE_STDOUT === "1" ? join(dirname(CONFIG_FILE), "stdout-trace.log") : TRACE_STDOUT;
+  const realWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: unknown, ...rest: unknown[]): boolean => {
+    try {
+      appendFileSync(tracePath, `${new Date().toISOString()} ${JSON.stringify(String(chunk))}\n`);
+    } catch {
+      // a broken trace must never break output
+    }
+    return (realWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stdout.write;
+}
+
 const SLASH_COMMANDS = [
   "help",
   "quit",
@@ -206,8 +225,10 @@ interface AppState {
   compacting: boolean;
   /** First ESC of a double-ESC interrupt pressed in this tab. */
   escPending: boolean;
-  /** Which kind of entry went into the queue last (user messages merge). */
-  lastQueueSource: "user" | "shell";
+  /** Background shell results that landed mid-turn; injected at the next
+   *  step boundary. Kept out of the user queue so Shift+Up, the queue count,
+   *  and the queue strip only ever deal with the user's own messages. */
+  pendingShell: string[];
   /** Protects unlogged entries of the in-flight step from eviction. */
   evictFloor: number;
   /** Session auto-naming state: "default" = generated name, "manual" = renamed. */
@@ -316,7 +337,7 @@ function createState(name?: string): AppState {
     pagedBase: 0,
     compacting: false,
     escPending: false,
-    lastQueueSource: "user",
+    pendingShell: [],
     evictFloor: 0,
     titleState: name?.trim() ? "manual" : "default",
   };
@@ -506,7 +527,8 @@ function tabIsEmpty(st: AppState): boolean {
     st.messages.length <= 1 &&
     !st.streaming &&
     !st.compacting &&
-    st.queue.length === 0
+    st.queue.length === 0 &&
+    st.pendingShell.length === 0
   );
 }
 
@@ -1939,9 +1961,22 @@ function dumpTranscript(): void {
 function quit(code = 0): void {
   cleanup();
   // On Windows, stdout writes to a pseudo-terminal are asynchronous: exiting
-  // immediately truncates the transcript dump. Give the runtime a moment to
-  // flush before terminating.
-  setTimeout(() => process.exit(code), 150);
+  // immediately truncates the transcript dump. Wait for stdout to actually
+  // drain - a fixed delay once outlived a big dump, cutting an escape
+  // sequence mid-write and leaving the terminal parser hungry, so the next
+  // BEL (e.g. the shell prompt's title OSC) rang as a bell.
+  let done = false;
+  const exitNow = (): void => {
+    if (done) return;
+    done = true;
+    process.exit(code);
+  };
+  try {
+    process.stdout.write("", exitNow);
+  } catch {
+    exitNow();
+  }
+  setTimeout(exitNow, 2000).unref?.(); // safety net if the drain callback stalls
 }
 
 function previousWordStart(text: string, cursor: number): number {
@@ -2673,14 +2708,13 @@ function submit(): void {
     const prompt = line.trim();
     // All additions combine into ONE queued message: the model receives a
     // single follow-up prompt when the current turn finishes. Background
-    // shell results are separate entries (they are not the user's words).
-    const merged = state.queue.length > 0 && state.lastQueueSource === "user";
+    // shell results never enter this queue (they wait in pendingShell).
+    const merged = state.queue.length > 0;
     if (merged) {
       state.queue[state.queue.length - 1] += `\n${prompt}`;
     } else {
       state.queue.push(prompt);
     }
-    state.lastQueueSource = "user";
     state.history.push(prompt);
     state.historyIndex = state.history.length;
     state.input = "";
@@ -2810,6 +2844,7 @@ function handleSlash(line: string): void {
       state.speed = null;
       state.scrollOffset = 0;
       state.queue = [];
+      state.pendingShell = [];
       saveCurrentSession();
       logAction("session_clear", {
         id: state.session.id,
@@ -3100,7 +3135,9 @@ function handleSlash(line: string): void {
     case "queue":
       if (!rest) {
         if (state.queue.length === 0) {
-          info("Queue is empty.");
+          info(state.pendingShell.length
+            ? "Queue is empty (a background shell result waits for the next step)."
+            : "Queue is empty.");
         } else {
           info(`Queued messages:\n${state.queue.map((m, i) => `${i + 1}. ${m}`).join("\n")}`);
         }
@@ -3785,17 +3822,33 @@ const shellJobs = new Map<number, { job: ShellJob; owner: AppState }>();
  * The model sees them on the next API call rather than after the turn.
  * Returns true when something was injected.
  */
-function drainQueueIntoContext(st: AppState = state): boolean {
-  if (st.queue.length === 0) return false;
-  for (const message of st.queue.splice(0, st.queue.length)) {
-    addEntry({ kind: isShellNotice(message) ? "tool" : "user", text: message }, st);
+function drainQueueIntoContext(st: AppState = state, shellOnly = false): boolean {
+  let injected = false;
+  // Background shell results land first: they are context the model asked
+  // for, not the user's next instruction, and they arrived before anything
+  // currently in the user queue.
+  for (const message of st.pendingShell.splice(0, st.pendingShell.length)) {
+    addEntry({ kind: "tool", text: message }, st);
     st.messages.push({ role: "user", content: message });
-    logAction("queue_injected", { message: redactSecrets(message, config) });
+    logAction("queue_injected", { message: redactSecrets(message, config), source: "shell" });
     debugCall(config, "queue", "inject", {
       message: redactSecrets(message, config),
+      source: "shell",
     });
+    injected = true;
   }
-  st.lastQueueSource = "user";
+  if (!shellOnly) {
+    for (const message of st.queue.splice(0, st.queue.length)) {
+      addEntry({ kind: isShellNotice(message) ? "tool" : "user", text: message }, st);
+      st.messages.push({ role: "user", content: message });
+      logAction("queue_injected", { message: redactSecrets(message, config) });
+      debugCall(config, "queue", "inject", {
+        message: redactSecrets(message, config),
+      });
+      injected = true;
+    }
+  }
+  if (!injected) return false;
   st.suggestions = null;
   drawNow();
   return true;
@@ -3803,8 +3856,9 @@ function drainQueueIntoContext(st: AppState = state): boolean {
 
 /**
  * A shell command outlived the foreground grace: deliver its output when it
- * lands. While the app is busy the output joins the queue (and is therefore
- * injected at the next step boundary); when idle it starts a fresh turn.
+ * lands. While the app is busy the output waits in the tab's pending-shell
+ * list (injected into the context at the next step boundary, kept out of the
+ * user queue); when idle it starts a fresh turn.
  */
 /**
  * Apply a new zoom/center to the open image popup. The full-fit decode (always
@@ -3859,11 +3913,12 @@ function onShellBackgrounded(job: ShellJob, owner: AppState = state): void {
     }
     const text = `[shell ${job.id} finished: ${job.command}]\n${job.result}`;
     if (owner.streaming || owner.compacting) {
-      owner.queue.push(text);
-      owner.lastQueueSource = "shell";
-      logAction("queue_queued", {
+      // Not the user's words: park it out of the user queue and inject it
+      // into the context at the next step boundary instead.
+      owner.pendingShell.push(text);
+      logAction("shell_result_pending", {
         prompt: redactSecrets(text, config),
-        pending: owner.queue.length,
+        pending: owner.pendingShell.length,
         source: "shell",
       });
       drawNow();
@@ -4278,6 +4333,10 @@ async function runTurn(st: AppState = state): Promise<void> {
       messages: st.messages.length,
     });
     refineSessionTitle(st);
+    // A shell result that landed mid-turn but never reached a step boundary
+    // (interrupted/failed turn) still belongs in the context. The user queue
+    // is left for processQueue, which starts the follow-up turn.
+    if (st.pendingShell.length) drainQueueIntoContext(st, true);
     processQueue(st);
   }
 }
