@@ -1,7 +1,7 @@
 import { stripDSML } from "./dsml";
 import { redactSecrets } from "./redact";
 import { highlightCodeLine, langForPath } from "./highlight";
-import { charWidth, clusterWidth, displayWidth, graphemeClusters } from "./text";
+import { charWidth, clusterWidth, displayWidth, graphemeClusters, stripControls } from "./text";
 import { IMAGE_THUMB_H, IMAGE_THUMB_W, decodeKey, peekImage, renderHalfBlocks } from "./image";
 import type { ImageCrop } from "./image";
 import {
@@ -574,7 +574,7 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     return lines;
   }
 
-  const cleaned = redactSecrets(stripDSML(entry.text).text, config);
+  const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   const rawLines = cleaned.split(/\r?\n/);
   const collapsed = entry.collapsed ?? true;
   const name = entry.toolName ?? "read_file";
@@ -797,7 +797,7 @@ function renderMarkdown(text: string, base: string, width: number): string[] {
 function renderEntry(entry: Entry, width: number, config: Config): string[] {
   if (entry.fileRead) return renderFileReadEntry(entry, width, config);
 
-  const cleaned = redactSecrets(stripDSML(entry.text).text, config);
+  const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   if (!cleaned.trim()) return [];
   const label = ENTRY_LABEL[entry.kind] ?? "";
   const color = ENTRY_COLOR[entry.kind] ?? "";

@@ -1,6 +1,7 @@
 // Confirm-prompt selection smoke: the approval box shows the full command
 // (wrapped); an LMB drag over that row must leave a standing selection that
 // a plain RMB click copies ("Copied N characters" on the status row).
+export {};
 const encoder = new TextEncoder();
 const PORT = 43258;
 

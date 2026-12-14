@@ -84,8 +84,17 @@ const AMBIGUOUS = new RegExp(
 let ambiguousWide = false;
 
 /** Count East Asian Ambiguous characters as two columns (CJK terminals). */
-export function setAmbiguousWide(on: boolean): void {
-  ambiguousWide = on;
+/**
+ * Drop C0/C1 control characters (the ones that make terminals ring: BEL, or
+ * stray ESC/DCS openers) from text before it reaches the screen. Tab and
+ * newline stay; carriage returns fold away. Model and tool output is data,
+ * and a bell buried in it must not beep when the transcript is (re)drawn.
+ */
+export function stripControls(text: string): string {
+  return text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+}
+
+export function setAmbiguousWide(on: boolean): void {  ambiguousWide = on;
 }
 
 export function isAmbiguousWide(): boolean {

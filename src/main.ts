@@ -120,7 +120,7 @@ import {
   type TranscriptRender,
 } from "./ui";
 import { decodeKeys, type Key } from "./keys";
-import { nextCluster, prevCluster, setAmbiguousWide, snapToCluster } from "./text";
+import { nextCluster, prevCluster, setAmbiguousWide, snapToCluster, stripControls } from "./text";
 
 const SLASH_COMMANDS = [
   "help",
@@ -258,7 +258,7 @@ let escHintShown = false;
 
 function setStatusNote(text: string, ms = 4000): void {
   // The status row is a single line, so fold newlines and repeated spaces.
-  statusNote = text.replace(/\s+/g, " ").trim();
+  statusNote = stripControls(text).replace(/\s+/g, " ").trim();
   if (statusNoteTimer) {
     clearTimeout(statusNoteTimer);
     statusNoteTimer = null;
@@ -402,7 +402,7 @@ function saveCurrentSession(st: AppState = state): void {
 function restoreSession(record: SessionRecord, st: AppState = state): void {
   st.session = {
     id: record.id,
-    name: record.name,
+    name: stripControls(record.name),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -473,7 +473,7 @@ function refineSessionTitle(st: AppState = state): void {
         ],
         tools: [],
       });
-      const raw = (result.content || result.reasoning || "").trim();
+      const raw = stripControls(result.content || result.reasoning || "").trim();
       const title = raw
         .split(/\r?\n/)[0]
         .replace(/^["'`\s]+|["'`\s.]+$/g, "")
@@ -604,7 +604,7 @@ function openSessionPopup(sessions: SessionRecord[]): void {
     index: 0,
     items: sessions.slice(0, SESSION_PICKER_LIMIT).map((session) => ({
       id: session.id,
-      name: session.name,
+      name: stripControls(session.name),
       updated: formatSessionTime(session.updatedAt),
       model: session.model,
       // The stored system message is not a conversation turn.
@@ -2559,7 +2559,7 @@ function handleKey(key: Key): void {
   if (key.kind === "paste") {
     // Insert the block literally; a trailing newline from the clipboard is
     // dropped so the user still decides when to submit.
-    const pasted = key.text.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    const pasted = stripControls(key.text.replace(/\r\n?/g, "\n")).replace(/\n+$/, "");
     if (!pasted) return;
     state.input = state.input.slice(0, state.cursor) + pasted + state.input.slice(state.cursor);
     state.cursor += pasted.length;
@@ -3169,7 +3169,7 @@ function handleSlash(line: string): void {
         if (!arg) {
           info("Usage: /session name <name>");
         } else {
-          state.session.name = arg;
+          state.session.name = stripControls(arg);
           state.titleState = "manual";
           setMemorySource(arg);
           saveCurrentSession();
@@ -3758,7 +3758,7 @@ function submitPrompt(text: string, st: AppState = state): void {
   // title from the prompt so the resume picker shows something meaningful
   // right away; refineSessionTitle() polishes it after the first reply.
   if (st.titleState === "default" && !st.messages.some((m) => m.role === "user")) {
-    const title = heuristicTitle(text);
+    const title = stripControls(heuristicTitle(text));
     if (title) {
       st.session.name = title;
       st.titleState = "heuristic";
@@ -3945,7 +3945,7 @@ function protectedShellTargets(cfg: Config, command: string): { pids: Set<number
 
 function askConfirmation(st: AppState, prompt: string): Promise<boolean> {
   return new Promise((resolve) => {
-    st.confirm = { prompt, resolve };
+    st.confirm = { prompt: stripControls(prompt), resolve };
     drawNow();
   });
 }

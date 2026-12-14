@@ -8,6 +8,7 @@ import {
   prevCluster,
   setAmbiguousWide,
   snapToCluster,
+  stripControls,
 } from "../src/text";
 
 test("charWidth: narrow, wide, and zero-width characters", () => {
@@ -100,4 +101,11 @@ test("ambiguousWide knob doubles ambiguous characters", () => {
   }
   expect(charWidth("±")).toBe(1);
   expect(charWidth("…")).toBe(1);
+});
+
+test("stripControls removes bells and stray escapes but keeps tab and newline", () => {
+  expect(stripControls("done\x07!")).toBe("done!");
+  expect(stripControls("a\x00b\x1bc\x7fd")).toBe("abcd");
+  expect(stripControls("keep\ttab\nand\x0anewline")).toBe("keep\ttab\nand\nnewline");
+  expect(stripControls("no \r carriage")).toBe("no  carriage");
 });
