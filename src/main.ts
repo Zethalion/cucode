@@ -233,6 +233,14 @@ interface AppState {
   scrollOffset: number;
   /** Insert/overwrite typing mode, toggled with the Insert key. */
   overwrite: boolean;
+  /**
+   * Whether this tab's system prompt currently carries the cross-session
+   * memory block: true while fresh (before the first completed turn) and
+   * again after any compaction; false for the rest of a running session.
+   */
+  memoryInPrompt: boolean;
+  /** True once a compaction has rewritten this tab's conversation. */
+  compactedOnce: boolean;
   queue: string[];
   input: string;
   cursor: number;
@@ -369,6 +377,8 @@ function createState(name?: string): AppState {
     streaming: false,
     scrollOffset: 0,
     overwrite: false,
+    memoryInPrompt: true,
+    compactedOnce: false,
     queue: [],
     input: "",
     cursor: 0,
@@ -451,15 +461,30 @@ function logAction(event: string, data?: unknown): void {
  * The system prompt is the config prompt plus the cross-session memory block. Memory lives
  * in sqlite, so the prompt has to be rebuilt whenever the store or the config changes.
  */
-function systemPromptText(): string {
-  if (!config.memoryEnabled) return config.systemPrompt;
+/**
+ * The system prompt for one tab. The cross-session memory block is part of
+ * it only while the tab is "fresh" (no completed turn yet) or after a
+ * compaction rewrote the conversation: mid-session the facts are already
+ * in the context (or reachable through recall), so carrying the block in
+ * every request just burns tokens. Compaction summarizes them away, so it
+ * re-arms the injection.
+ */
+function systemPromptText(st: AppState = state): string {
+  if (!config.memoryEnabled || !st.memoryInPrompt) return config.systemPrompt;
   const block = renderMemoryBlock(config.memoryMaxChars);
   return block ? `${config.systemPrompt}\n\n${block}` : config.systemPrompt;
 }
 
-function applySystemPrompt(): void {
-  state.messages[0] = { role: "system", content: systemPromptText() };
-  state.tokensUsed = estimateContextTokens(state.messages);
+function applySystemPrompt(st: AppState = state): void {
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.tokensUsed = estimateContextTokens(st.messages);
+}
+
+/** Re-arm the memory injection after a compaction (manual or automatic). */
+function memoryReinjectAfterCompact(st: AppState): void {
+  st.compactedOnce = true;
+  st.memoryInPrompt = true;
+  applySystemPrompt(st);
 }
 
 /** Shared tail for every memory mutation: refresh the prompt, log it, tell the user. */
@@ -515,7 +540,7 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
-  st.messages[0] = { role: "system", content: systemPromptText() };
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
   if (st === state) setMemorySource(record.name);
   st.entries = record.entries;
   st.pagedBase = record.pagedBase ?? 0;
@@ -701,7 +726,7 @@ function closeTab(i: number): void {
 /** `/new`: a fresh session in a NEW tab; the other tabs stay open. */
 function startNewSession(name?: string): void {
   const st = createState(name);
-  st.messages = [{ role: "system", content: systemPromptText() }];
+  st.messages = [{ role: "system", content: systemPromptText(st) }];
   st.tokensUsed = estimateContextTokens(st.messages);
   clearSessionEntries(st.session.id);
   openTab(st);
@@ -1130,6 +1155,7 @@ async function compactNow(): Promise<void> {
 
   try {
     st.messages = await compactMessages(st.messages, config);
+    memoryReinjectAfterCompact(st);
     st.tokensUsed = estimateContextTokens(st.messages);
     logAction("compact_manual_end", {
       before,
@@ -3658,6 +3684,10 @@ function handleSlash(line: string): void {
       return;
 
     case "clear":
+      // A cleared session is fresh again: the memory block returns to the
+      // system prompt until its first turn completes.
+      state.memoryInPrompt = true;
+      state.compactedOnce = false;
       state.messages = [{ role: "system", content: systemPromptText() }];
       state.entries = [];
       state.pagedBase = 0;
@@ -4921,6 +4951,7 @@ async function runTurn(st: AppState = state): Promise<void> {
       if (estimateContextTokens(st.messages) > triggerTokens) {
         const before = estimateContextTokens(st.messages);
         st.messages = await compactMessages(st.messages, config);
+        memoryReinjectAfterCompact(st);
         st.tokensUsed = estimateContextTokens(st.messages);
         logAction("compact_triggered", {
           before,
@@ -5159,7 +5190,7 @@ async function runTurn(st: AppState = state): Promise<void> {
         });
         // A memory written mid-turn must reach the system prompt before the next step.
         if (call.function.name === "remember" && !output.startsWith("Tool error")) {
-          applySystemPrompt();
+          applySystemPrompt(st);
           logAction("memory_change", { change: "tool_remember" });
           debugCall(config, "memory", "tool_remember", {});
         }
@@ -5213,6 +5244,12 @@ async function runTurn(st: AppState = state): Promise<void> {
     st.escPending = false;
     st.abort = null;
     st.confirm = null;
+    // The session is no longer fresh: drop the memory block from the
+    // system prompt until a compaction summarizes the conversation away.
+    if (!st.compactedOnce && st.memoryInPrompt) {
+      st.memoryInPrompt = false;
+      applySystemPrompt(st);
+    }
     if (speedTarget === st) speedTarget = null;
     stopSpeedWorker();
     drawNow();

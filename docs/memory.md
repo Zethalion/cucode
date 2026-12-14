@@ -35,18 +35,25 @@ An unknown kind or empty content is rejected rather than silently stored.
 
 ## Injection into the system prompt
 
-At the start of every turn the store is rendered into the system prompt: pinned
-entries first, then most recently updated, capped by `memoryMaxChars` so the
-store can never crowd out the task. Entries that did not fit are reported as a
-count. The block is rebuilt:
+The memory block rides in the system prompt only when it earns its tokens:
 
-- at startup and on every memory mutation,
-- on `/reload`, `/clear`, `/new`, `/resume`, `/system`, and config-menu save,
-- immediately after a successful `remember` tool call, so the model sees a memory
-  it just wrote on the next step of the same turn.
+- **Fresh session start** — a new (or resumed, or `/clear`ed) session begins
+  with the block so the agent starts informed.
+- **After compaction** — once a compaction (manual `/compact` or automatic)
+  summarizes the conversation away, the block is re-injected and stays for
+  the rest of the session.
+- **Not in between** — after the first completed turn the block is dropped
+  from the system prompt: the facts are already in the live context, and the
+  model can always `recall` what it needs, so carrying the block through
+  every mid-session request would just burn tokens.
 
-Compaction always keeps `messages[0]`, so memory survives even when the
-conversation is summarized away.
+Pinned entries come first, then most recently updated, capped by
+`memoryMaxChars` so the store can never crowd out the task. Entries that did
+not fit are reported as a count. While the block is active it is rebuilt at
+startup, on every memory mutation, on `/reload` `/clear` `/new` `/resume`
+`/system` and config-menu save, and immediately after a successful `remember`
+tool call — so the model sees a memory it just wrote on the next step of the
+same turn.
 
 ## Commands
 

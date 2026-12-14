@@ -39,7 +39,7 @@ describe("tool-shell picker", () => {
     const segs = statusSegments(base);
     expect(region!.xStart).toBeGreaterThan(displayWidthOf(segs.speed));
     const statusLine = strip(screen.lines[screen.lines.length - 1]);
-    const at = statusLine.slice(region!.xStart - 1, region!.xEnd - 1);
+    const at = statusLine.slice(region!.xStart! - 1, region!.xEnd! - 1);
     expect(at).toBe(segs.shell); // the region covers exactly the shell word
   });
 
