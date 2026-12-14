@@ -950,7 +950,10 @@ export function renderHeaderTabs(tabs: TabInfo[], cols: number): { line: string;
     const mark = t.waiting ? "!" : t.streaming ? spinnerFrame() : t.kind === "shell" ? "$" : "o";
     const style = t.active ? "\x1b[7m" : "\x1b[90m";
     line += `${style}${mark} ${label} ×${RESET} `;
-    regions.push({ xStart: x, xEnd: x + lw + 1, tab: t, close: false });
+    // Body region covers the mark, the label, and the gap before the × so
+    // clicks near the close button still switch tabs; only the × column
+    // itself closes.
+    regions.push({ xStart: x, xEnd: x + lw + 2, tab: t, close: false });
     regions.push({ xStart: x + lw + 3, xEnd: x + lw + 3, tab: t, close: true });
     x += lw + 5;
   }
