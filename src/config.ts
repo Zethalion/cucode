@@ -29,6 +29,10 @@ export interface Config {
   debugChannels: string[];
   memoryEnabled: boolean;
   memoryMaxChars: number;
+  ambiguousWide: boolean;
+  /** When false, mouse reporting stays off so the terminal's native text
+   * selection and right-click copy keep working (clicks/scroll are lost). */
+  mouseCapture: boolean;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -68,9 +72,11 @@ const DEFAULTS: Config = {
   compactInstructions:
     "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
   debugEnabled: false,
-  debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn"],
+  debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn", "session"],
   memoryEnabled: true,
   memoryMaxChars: 4_000,
+  ambiguousWide: false,
+  mouseCapture: true,
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -136,10 +142,13 @@ export function loadConfig(): Config {
       if (typeof saved.debugEnabled === "boolean") config.debugEnabled = saved.debugEnabled;
       if (Array.isArray(saved.debugChannels)) {
         config.debugChannels = saved.debugChannels.filter(
-          (channel): channel is string => typeof channel === "string" && channel.trim(),
+          (channel): channel is string =>
+            typeof channel === "string" && channel.trim().length > 0,
         );
       }
       if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
+      if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
+      if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;
       if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
         config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
       }
@@ -196,6 +205,10 @@ export function loadConfig(): Config {
   }
   if (process.env.CUCODE_MEMORY !== undefined) {
     config.memoryEnabled = envBool("CUCODE_MEMORY", config.memoryEnabled);
+  }
+  if (process.env.CUCODE_AMBIGUOUS_WIDE !== undefined) {
+    config.ambiguousWide = envBool("CUCODE_AMBIGUOUS_WIDE", config.ambiguousWide);
+    config.mouseCapture = envBool("CUCODE_MOUSE", config.mouseCapture);
   }
   if (process.env.CUCODE_MEMORY_MAX_CHARS !== undefined) {
     const n = Number(process.env.CUCODE_MEMORY_MAX_CHARS);

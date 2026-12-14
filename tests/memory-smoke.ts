@@ -21,6 +21,16 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    // The session titler side-call must not pollute the request log under test.
+    if (String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"content":"titled"}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    }
     requests.push(body);
     const messages = body.messages ?? [];
     const hasTool = messages.some((m: any) => m.role === "tool");
@@ -77,22 +87,22 @@ function spawnSession() {
 
 // Session 1: write memory through the slash command and the remember tool.
 const first = spawnSession();
-first.proc.terminal.write('/memory add "Never restart the provider on 127.0.0.1:8080" --kind=fact --pin --tags=provider\r');
+first.proc.terminal!.write('/memory add "Never restart the provider on 127.0.0.1:8080" --kind=fact --pin --tags=provider\r');
 await wait(400);
-first.proc.terminal.write("/memory list\r");
+first.proc.terminal!.write("/memory list\r");
 await wait(300);
-first.proc.terminal.write("please remember this\r");
+first.proc.terminal!.write("please remember this\r");
 await wait(1500);
-first.proc.terminal.write("/quit\r");
+first.proc.terminal!.write("/quit\r");
 await first.proc.exited;
 
 // Session 2: a brand-new process and session must start with the same memory in context.
 const second = spawnSession();
-second.proc.terminal.write("second session prompt\r");
+second.proc.terminal!.write("second session prompt\r");
 await wait(1200);
-second.proc.terminal.write("/memory search provider\r");
+second.proc.terminal!.write("/memory search provider\r");
 await wait(300);
-second.proc.terminal.write("/quit\r");
+second.proc.terminal!.write("/quit\r");
 await second.proc.exited;
 // Session 3: exercise the rest of the command surface against the same store.
 const third = spawnSession();
@@ -114,10 +124,10 @@ for (const command of [
   "/memory on",
   "/status",
 ]) {
-  third.proc.terminal.write(`${command}\r`);
+  third.proc.terminal!.write(`${command}\r`);
   await wait(220);
 }
-third.proc.terminal.write("/quit\r");
+third.proc.terminal!.write("/quit\r");
 await third.proc.exited;
 server.stop();
 
@@ -136,7 +146,10 @@ console.log("memory db created:", existsSync(dbPath));
 console.log("slash add saved:", cleanFirst.includes("Saved memory #1"));
 console.log("slash list shows entry:", cleanFirst.includes("Never restart the provider"));
 console.log("injected into first session prompt:", systemOf(0).includes("Never restart the provider"));
-console.log("remember tool saved:", cleanFirst.includes("Saved memory #2"));
+// The remember tool's result is an internal (hidden) entry by design, so
+// verify it where it lands: the tool message of the follow-up request.
+const toolResultMsg = requests[1]?.messages?.find((m: any) => m.role === "tool")?.content ?? "";
+console.log("remember tool saved:", String(toolResultMsg).includes("Saved memory #2"));
 const afterTool = requests[1]?.messages?.find((m: any) => m.role === "system")?.content ?? "";
 console.log("tool memory injected mid-turn:", String(afterTool).includes("Tests run with bun test"));
 console.log("injected across sessions:", systemOf(requests.length - 1).includes("Never restart the provider"));

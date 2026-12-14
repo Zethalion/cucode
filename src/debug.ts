@@ -12,6 +12,7 @@ export const DEBUG_CHANNELS = [
   "turn",
   "config",
   "memory",
+  "session",
 ] as const;
 
 export type DebugChannel = (typeof DEBUG_CHANNELS)[number];

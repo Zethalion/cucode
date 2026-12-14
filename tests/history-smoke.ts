@@ -16,7 +16,11 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    lastBody = await req.json();
+    const body = await req.json();
+    // The session titler side-call must not masquerade as the prompt request.
+    if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+      lastBody = body;
+    }
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"reply"}}]}',
       "\n",
@@ -47,29 +51,29 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("first prompt\r");
+proc.terminal!.write("first prompt\r");
 await wait(1000);
-proc.terminal.write("second prompt\r");
+proc.terminal!.write("second prompt\r");
 await wait(1000);
 
 // Up twice: second prompt, then first prompt.
-proc.terminal.write("\x1b[A");
+proc.terminal!.write("\x1b[A");
 await wait(80);
-proc.terminal.write("\x1b[A");
+proc.terminal!.write("\x1b[A");
 await wait(80);
 
 // Down: next message in history.
-proc.terminal.write("\x1b[B");
+proc.terminal!.write("\x1b[B");
 await wait(80);
 
 // Up again: back to the first prompt.
-proc.terminal.write("\x1b[A");
+proc.terminal!.write("\x1b[A");
 await wait(80);
 
 // Edit the recalled line and submit it as a new prompt.
-proc.terminal.write(" edited\r");
+proc.terminal!.write(" edited\r");
 await wait(1000);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -80,3 +84,5 @@ const lastUser = userMessages[userMessages.length - 1]?.content ?? "";
 console.log("--- checks ---");
 console.log("history recalled and edited:", lastUser === "first prompt edited");
 console.log("new prompt submitted:", clean.includes("first prompt edited"));
+
+export {};

@@ -20,7 +20,11 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    lastBody = await req.json();
+    const body = await req.json();
+    // The session titler side-call must not masquerade as the prompt request.
+    if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+      lastBody = body;
+    }
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"session reply"}}]}',
       "\n",
@@ -59,19 +63,19 @@ function spawnSession() {
 }
 
 const first = spawnSession();
-first.proc.terminal.write("hello session\r");
+first.proc.terminal!.write("hello session\r");
 await wait(1200);
-first.proc.terminal.write("/session name session-test\r");
+first.proc.terminal!.write("/session name session-test\r");
 await wait(300);
-first.proc.terminal.write("/quit\r");
+first.proc.terminal!.write("/quit\r");
 await first.proc.exited;
 
 const second = spawnSession();
-second.proc.terminal.write("/resume session-test\r");
+second.proc.terminal!.write("/resume session-test\r");
 await wait(400);
-second.proc.terminal.write("follow up\r");
+second.proc.terminal!.write("follow up\r");
 await wait(1200);
-second.proc.terminal.write("/quit\r");
+second.proc.terminal!.write("/quit\r");
 await second.proc.exited;
 server.stop();
 

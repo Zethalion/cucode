@@ -16,7 +16,12 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    lastBody = await req.json();
+    const body = await req.json();
+    // Session auto-naming fires a small titler call after the first turn;
+    // it must not masquerade as the prompt request under test.
+    if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+      lastBody = body;
+    }
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"Edited prompt received."}}]}',
       "\n",
@@ -45,18 +50,18 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("hello world");
+proc.terminal!.write("hello world");
 await new Promise((resolve) => setTimeout(resolve, 150));
 
 // Ctrl+Left: move to the start of "world".
-proc.terminal.write("\x1b[1;5D");
+proc.terminal!.write("\x1b[1;5D");
 await new Promise((resolve) => setTimeout(resolve, 100));
 
-proc.terminal.write("brave ");
+proc.terminal!.write("brave ");
 await new Promise((resolve) => setTimeout(resolve, 100));
-proc.terminal.write("\r");
+proc.terminal!.write("\r");
 await new Promise((resolve) => setTimeout(resolve, 1200));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -66,3 +71,5 @@ const user = (lastBody?.messages ?? []).find((m: any) => m.role === "user")?.con
 console.log("--- checks ---");
 console.log("prompt edited with Ctrl+Left:", user === "hello brave world");
 console.log("reply shown:", clean.includes("Edited prompt received."));
+
+export {};

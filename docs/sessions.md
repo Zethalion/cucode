@@ -1,6 +1,8 @@
 # Sessions and session logs
 
-Each launch starts a new session with a UUID and a default timestamp name.
+Each launch starts a new session with a UUID; the timestamp name it is born
+with is replaced by an auto-generated title as soon as the first prompt
+arrives (see [Naming](#naming)).
 
 ## Snapshots
 
@@ -24,11 +26,33 @@ Session logs record prompts, attachments, tool activity, compaction, queue
 events, and saves — the same events as the global action log, scoped to one
 session. See [Logging](logging.md) for the global log.
 
+## Transcript window and paging
+
+```text
+~/.cucode/sessions/<id>.entries
+```
+
+The transcript is kept in memory as a bounded window of about **500 rendered
+lines**. Every entry is also appended, as one JSON line per entry, to the
+append-only `.entries` log — the full history of the session.
+
+- Once you are back at the live bottom, entries whose lines have scrolled far
+  above the viewport are dropped from memory (they stay in the log).
+- Scrolling up past the top of the window pages older entries back in from
+  the log, one ~500-line batch per scroll action; `End` returns to the live
+  bottom.
+- The rendered lines are cached per transcript change, so scrolling itself
+  re-renders nothing — it only re-slices the cached lines.
+- The exit dump and `/resume` see the **full** history: the snapshot stores
+  the current window plus a `pagedBase` count, and the log supplies the rest.
+- `/clear` and `/new` truncate the log; pre-windowing sessions are seeded
+  into it automatically on first resume.
+
 ## Commands
 
 ```text
 /sessions                 list saved sessions
-/resume [id|name|last]    resume a session; default is the latest
+/resume [id|name|last]    resume a session; no arg opens a picker popup
 /new [name]               start a new session
 /save                     save the current session
 /session                  show the current session
@@ -41,6 +65,29 @@ session. See [Logging](logging.md) for the global log.
 
 Resume refuses while a turn is streaming or compacting. It restores the saved
 messages, transcript, history, and queue, then saves the session again.
+
+On exit (`/quit`, Ctrl-C, Ctrl-D) cucode saves the session, leaves the
+transcript on screen, and prints a footer with the exact relaunch command:
+
+```text
+session saved · cucode --resume <id>
+```
+
+Passing that id as a command-line flag resumes at startup — `cucode --resume
+<id>` (or `--resume=<id>`, or the short form `-r`) is the launch-time
+equivalent of `/resume`. With no id at all, bare `cucode --resume` / `cucode
+-r` opens a picker popup over the chat listing the 20 most recently updated
+sessions — date, name, id prefix, turn count, and model — so you choose the
+one you mean instead of trusting "latest" (the sessions dir is shared across
+projects and smoke tests, so the newest snapshot is often a mock test
+session). Navigate it with ↑↓/PgUp/PgDn/Home/End, confirm the highlighted row
+with Enter (while the input line is empty), close with Esc, or click a row.
+Typing is never swallowed: characters land in the input line, and Enter then
+runs what you typed as a command instead of resuming — so `/quit` at the
+picker just quits. An ambiguous `/resume <prefix>` opens the same
+picker filtered to the matches. Unrecognized flags are reported at startup —
+with a *did you mean* hint when a known flag is one or two keystrokes away —
+and then ignored.
 
 The restored system message is **replaced** with a freshly built one, so a
 resumed session sees the current [cross-session memory](memory.md) store rather
@@ -55,3 +102,14 @@ the queue; the snapshot on disk is overwritten.
 Session names are free text and are used for lookup: `/resume` matches an exact
 id, an exact name, or a prefix of either. Ambiguous matches list the candidates
 instead of guessing.
+
+Sessions **auto-name themselves**: the moment the first prompt is submitted,
+the timestamp name is replaced by a short title cut from the prompt (whitespace
+and code fences collapsed, trimmed to a word boundary at 48 characters), so the
+resume picker shows something meaningful right away. After the first reply
+completes, a small background model call refines that into a 2–6 word title
+(quotes and trailing punctuation stripped, capped at 60 characters). A manual
+`/session name <name>` — or an explicit `/new <name>` — wins permanently: it
+stops further renaming, and a rename that lands while the model title is in
+flight beats it too. If the titling call fails, the prompt-cut name simply
+stays. Every rename is recorded in the session log as `session_autotitle`.

@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./api";
 import type { Entry } from "./ui";
+
+export type { Entry };
 
 export interface SessionMeta {
   id: string;
@@ -18,6 +20,8 @@ export interface SessionRecord extends SessionMeta {
   tokensUsed: number;
   messages: ChatMessage[];
   entries: Entry[];
+  /** Entries in the .entries log that predate the in-memory `entries` window. */
+  pagedBase?: number;
   history: string[];
   queue: string[];
 }
@@ -36,6 +40,58 @@ export function sessionLogPath(id: string): string {
   return join(SESSION_DIR, `${id}.log`);
 }
 
+/**
+ * Append-only transcript log: one Entry per JSON line. This is the full
+ * history; the in-memory window in the .json record may be trimmed, but
+ * scrolling back always reads from here.
+ */
+export function sessionEntriesPath(id: string): string {
+  return join(SESSION_DIR, `${id}.entries`);
+}
+
+export function appendSessionEntry(id: string, entry: Entry): void {
+  ensureSessionDir();
+  try {
+    appendFileSync(sessionEntriesPath(id), JSON.stringify(entry) + "\n", {
+      encoding: "utf8",
+    });
+  } catch {
+    // A broken log must never take down the TUI; paging degrades to the
+    // in-memory window instead.
+  }
+}
+
+export function seedSessionEntries(id: string, entries: Entry[]): void {
+  ensureSessionDir();
+  const body = entries.map((entry) => JSON.stringify(entry)).join("\n");
+  writeFileSync(sessionEntriesPath(id), body ? body + "\n" : "", { encoding: "utf8" });
+}
+
+export function clearSessionEntries(id: string): void {
+  if (existsSync(sessionEntriesPath(id))) {
+    writeFileSync(sessionEntriesPath(id), "", { encoding: "utf8" });
+  }
+}
+
+export function readSessionEntries(id: string): Entry[] {
+  const path = sessionEntriesPath(id);
+  if (!existsSync(path)) return [];
+  const out: Entry[] = [];
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as Entry;
+      if (parsed && typeof parsed === "object" && typeof parsed.text === "string" &&
+        typeof parsed.kind === "string") {
+        out.push(parsed);
+      }
+    } catch {
+      // Skip corrupt lines (e.g. a write interrupted mid-line).
+    }
+  }
+  return out;
+}
+
 export function createSession(name?: string): SessionMeta {
   const now = new Date().toISOString();
   const id = randomUUID();
@@ -46,6 +102,27 @@ export function createSession(name?: string): SessionMeta {
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/** True while a session still carries the generated timestamp name. */
+export function isDefaultSessionName(name: string): boolean {
+  return /^session \d{4}-\d{2}-\d{2}T/.test(name);
+}
+
+/**
+ * Cut a short readable title out of a prompt: strip code fences and excess
+ * whitespace, then trim to a word boundary. Used to auto-name sessions the
+ * moment their first prompt arrives, before a model refines it.
+ */
+export function heuristicTitle(text: string, max = 48): string {
+  const clean = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (clean.length <= max) return clean;
+  const head = clean.slice(0, max);
+  const space = head.lastIndexOf(" ");
+  return (space > max / 2 ? head.slice(0, space) : head).trim();
 }
 
 export function saveSession(record: SessionRecord): void {
@@ -79,6 +156,7 @@ export function readAllSessions(): SessionRecord[] {
         tokensUsed: typeof parsed.tokensUsed === "number" ? parsed.tokensUsed : 0,
         messages: parsed.messages,
         entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+        pagedBase: typeof parsed.pagedBase === "number" ? parsed.pagedBase : 0,
         history: Array.isArray(parsed.history) ? parsed.history : [],
         queue: Array.isArray(parsed.queue) ? parsed.queue : [],
       });

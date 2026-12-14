@@ -16,7 +16,11 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    lastBody = await req.json();
+    const body = await req.json();
+    // The session titler side-call must not masquerade as the prompt request.
+    if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+      lastBody = body;
+    }
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}',
       "\n",
@@ -47,23 +51,25 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("abc");
+proc.terminal!.write("abc");
 await wait(100);
 
 // Move cursor before "c".
-proc.terminal.write("\x1b[D");
+proc.terminal!.write("\x1b[D");
 await wait(80);
 
 // Delete the character to the right of the cursor.
-proc.terminal.write("\x1b[3~");
+proc.terminal!.write("\x1b[3~");
 await wait(100);
 
-proc.terminal.write("\r");
+proc.terminal!.write("\r");
 await wait(800);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
 const user = (lastBody?.messages ?? []).find((m: any) => m.role === "user")?.content ?? "";
 console.log("--- checks ---");
 console.log("Delete removed right-hand character:", user === "ab");
+
+export {};
