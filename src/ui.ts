@@ -94,6 +94,9 @@ export type MenuFieldKey =
   | "allowOutsideWorkspace"
   | "memoryManage"
   | "wheelScrollLines"
+  | "shell"
+  | "systemPrompt"
+  | "userNick"
   | "about";
 
 export interface MenuField {

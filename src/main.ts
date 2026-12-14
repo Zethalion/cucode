@@ -1891,7 +1891,13 @@ function openMenu(): void {
             label: "Max context",
             value: String(config.maxContext),
             numeric: { min: 1024, max: 10_000_000, step: 1024 },
-            hint: "Token budget of the model's context window. Normally detected from the provider automatically (/props); set it by hand only when detection finds nothing.",
+            hint: "Token budget of the model's context window. Normally detected from the provider automatically at startup and whenever the URL changes; set it by hand only when detection finds nothing.",
+          },
+          {
+            key: "systemPrompt",
+            label: "System prompt",
+            value: config.systemPrompt,
+            hint: "The instructions every session starts with (/system). Free text: Backspace and typing edit it, Enter saves, Esc discards. Memory is appended on top.",
           },
           {
             key: "reasoningInContext",
@@ -1906,6 +1912,13 @@ function openMenu(): void {
             value: config.shellMode,
             cycle: ["auto", "confirm"],
             hint: "auto: commands run without asking (risky ones still get a confirm prompt). confirm: every shell command needs your approval first.",
+          },
+          {
+            key: "shell",
+            label: "Shell",
+            value: config.shell,
+            cycle: ["bash", "pwsh"],
+            hint: "Which shell the shell tool runs commands in: bash (Git Bash) or pwsh (PowerShell). Space or a click switches; the wheel moves the selection.",
           },
           {
             key: "ambiguousWide",
@@ -1927,6 +1940,12 @@ function openMenu(): void {
             value: String(config.wheelScrollLines),
             numeric: { min: 1, max: 20 },
             hint: "Transcript lines one wheel notch scrolls, up or down (1-20). With this row selected the wheel itself sets the value.",
+          },
+          {
+            key: "userNick",
+            label: "User label",
+            value: config.userNick,
+            hint: "Your display name in the transcript (/nick). Empty keeps the default \"user\"; the label is drawn in a fixed 8-cell column, so long names clip.",
           },
         ],
       },
@@ -2410,6 +2429,20 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const shellValue = get("shell").trim().toLowerCase();
+  if (shellValue !== "bash" && shellValue !== "pwsh") {
+    menu.notice = "Shell must be 'bash' or 'pwsh'.";
+    drawNow();
+    return;
+  }
+  const systemPrompt = get("systemPrompt").trim();
+  if (!systemPrompt) {
+    menu.notice = "System prompt is required.";
+    drawNow();
+    return;
+  }
+  // Same normalization as /nick: single-spaced, empty means the default label.
+  const userNick = get("userNick").replace(/\s+/g, " ").trim();
   if (!Number.isInteger(compactTrigger) || compactTrigger < 1 || compactTrigger > 100) {
     menu.notice = "Compact trigger must be an integer from 1 to 100.";
     drawNow();
@@ -2524,6 +2557,9 @@ function saveMenu(): void {
   config.maxContext = maxContext;
   config.reasoningInContext = reasoningValue === "include";
   config.shellMode = shellModeValue;
+  config.shell = shellValue;
+  config.systemPrompt = systemPrompt;
+  config.userNick = userNick;
   config.compactTriggerPercent = compactTrigger;
   config.compactKeepTokens = compactKeep;
   config.compactInstructions = compactInstructions;
