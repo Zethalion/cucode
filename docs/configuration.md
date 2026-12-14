@@ -63,6 +63,11 @@ Settings are saved to:
 Every `/` command that changes a setting writes the file immediately. `/reload`
 re-reads it (plus the environment) while keeping the current session alive.
 
+The tool shell (`bash` / `pwsh`) can also be switched from the status bar:
+click the `bash (git)` / `pwsh` segment to open a small centered picker, choose
+with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss with
+`Esc` or a click outside. The choice is saved to `config.json` at once.
+
 ## Defaults
 
 | Setting | Default |

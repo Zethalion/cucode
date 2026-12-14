@@ -36,6 +36,10 @@ export interface ClickRegion {
   entryIndex: number;
   /** Set on the status row's tok/s segment: clicking toggles live/avg. */
   speedToggle?: boolean;
+  /** Set on the status row's shell segment: clicking opens the shell picker. */
+  shellPick?: boolean;
+  /** Set on a shell-picker option row: clicking selects that shell. */
+  shellPickOption?: number;
   /** Set when the region belongs to a suggestion popup row, not a transcript entry. */
   suggestionIndex?: number;
   /** Menu popup hit region: index of the submenu (group) this row belongs to. */
@@ -196,6 +200,8 @@ export interface ScreenState {
   speedLive?: number | null;
   /** Which figure the status bar shows; toggled by clicking the readout. */
   speedMode?: "avg" | "live";
+  /** Open tool-shell picker popup (from clicking the status shell segment). */
+  shellPick?: { index: number } | null;
   usedTokens: number;
   streaming: boolean;
   /** Background shell jobs still running; drives the animated status spinner. */
@@ -1194,10 +1200,56 @@ export function speedSegmentText(state: {
   return `${shown === null ? "—" : shown.toFixed(1)} tok/s ${live ? "live" : "avg"}`;
 }
 
+/** The plain status-row segments, shared with the click-region sizing. */
+export function statusSegments(state: ScreenState): {
+  speed: string;
+  ctx: string;
+  shell: string;
+} {
+  return {
+    speed: speedSegmentText(state),
+    ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
+    shell: state.config.shell === "bash" ? "bash (git)" : "pwsh",
+  };
+}
+
+/**
+ * The tool-shell picker: a small centered box offered when the status row's
+ * shell segment is clicked. Two options (Git Bash / PowerShell), arrows or
+ * clicks choose, Enter applies and saves, Esc cancels.
+ */
+export function renderShellPick(
+  index: number,
+  cols: number,
+): { lines: string[]; left: number; width: number } {
+  const width = Math.max(24, Math.min(50, cols - 4));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const padL = " ".repeat(left);
+  const padR = " ".repeat(Math.max(0, cols - left - width));
+  const inner = width - 2;
+  const row = (text: string, color: string): string => {
+    const clipped = fitVisible(text, inner);
+    const pad = Math.max(0, inner - visibleLength(clipped));
+    return `${padL}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
+  };
+  const title = " tool shell ";
+  const option = (i: number, name: string, hint: string): string =>
+    row(
+      `${index === i ? "▸ " : "  "}${name}\x1b[90m  ${hint}${RESET}`,
+      index === i ? "\x1b[35;1m" : "\x1b[97m",
+    );
+  const lines = [
+    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
+    option(0, "Git Bash", "bash (git)"),
+    option(1, "PowerShell", "pwsh"),
+    row(`\x1b[90m↑↓ select · 1/2 pick · Enter set · Esc close${RESET}`, "\x1b[90m"),
+    `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
+  ];
+  return { lines, left, width };
+}
+
 function renderStatus(state: ScreenState, cols: number): string {
-  const speed = speedSegmentText(state);
-  const ctx = `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`;
-  const shell = state.config.shell === "bash" ? "bash (git)" : "pwsh";
+  const { speed, ctx, shell } = statusSegments(state);
   // While a turn is streaming or background shell jobs are still running, the
   // mode slot shows an animated spinner (yellow) so activity is visible at a
   // glance even when the transcript is quiet.
@@ -2200,7 +2252,9 @@ export function renderScreen(state: ScreenState): {
         cols,
         rows,
         "❯ ",
-        !state.confirm && !!(state.overwrite && state.cursorBlinkOn !== false),
+        !state.confirm &&
+          !state.shellPick &&
+          !!(state.overwrite && state.cursorBlinkOn !== false),
       );
 
   // Queued messages sit just above the input box; shift-↑ moves them back
@@ -2209,10 +2263,15 @@ export function renderScreen(state: ScreenState): {
   // Background jobs of this tab get a live strip between the transcript and
   // the queue/input area; the spinner tick redraws it as output arrives.
   const jobLines = state.jobs?.length ? renderJobMonitor(state.jobs, cols) : [];
+  // The tool-shell picker (opened by clicking the status shell segment)
+  // sits directly above the input box; the transcript gives up those rows.
+  const pick = state.shellPick ? renderShellPick(state.shellPick.index, cols) : null;
+  const pickLines = pick ? pick.lines : [];
 
   const area = Math.max(
     0,
-    rows - 2 - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length,
+    rows - 2 - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length -
+      pickLines.length,
   );
   const transcriptDetails =
     state.transcript ?? fitTranscript(state.entries, cols, state.config, area);
@@ -2267,7 +2326,8 @@ export function renderScreen(state: ScreenState): {
     }
   }
 
-  const beforeInput = rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length;
+  const beforeInput =
+    rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length - pickLines.length;
   const popupStart = Math.max(lines.length, beforeInput - popupLines.length);
   while (lines.length < popupStart) lines.push("");
   if (suggestionPopup) {
@@ -2294,21 +2354,50 @@ export function renderScreen(state: ScreenState): {
   while (lines.length < beforeInput) lines.push("");
   for (const line of jobLines) lines.push(line);
   for (const line of queueLines) lines.push(line);
+  if (pick) {
+    const pickTop = lines.length; // 0-based row of the picker's top border
+    for (const line of pickLines) lines.push(line);
+    // Option rows are lines 1 and 2 of the box; clicking one picks it.
+    for (const [offset, option] of [
+      [1, 0],
+      [2, 1],
+    ] as const) {
+      clickRegions.push({
+        start: pickTop + offset + 1,
+        end: pickTop + offset + 1,
+        xStart: pick.left + 1,
+        xEnd: pick.left + pick.width,
+        entryIndex: -1,
+        shellPickOption: option,
+      });
+    }
+  }
 
   const inputStart = lines.length;
   for (const line of inputBox.lines) lines.push(line);
   lines.push(renderStatus(state, cols));
-  // The tok/s segment at the left of the status row is a toggle button.
+  // The tok/s segment at the left of the status row is a toggle button,
+  // and the shell segment opens the tool-shell picker.
   {
-    const seg = speedSegmentText(state);
+    const segs = statusSegments(state);
     const row = lines.length; // 1-based row of the status line just pushed
     clickRegions.push({
       start: row,
       end: row,
       xStart: 1,
-      xEnd: displayWidth(seg) + 1,
+      xEnd: displayWidth(segs.speed) + 1,
       entryIndex: -1,
       speedToggle: true,
+    });
+    const sep = displayWidth("  ·  ");
+    const shellStart = 1 + displayWidth(segs.speed) + sep + displayWidth(segs.ctx) + sep;
+    clickRegions.push({
+      start: row,
+      end: row,
+      xStart: shellStart,
+      xEnd: shellStart + displayWidth(segs.shell),
+      entryIndex: -1,
+      shellPick: true,
     });
   }
 

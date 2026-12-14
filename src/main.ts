@@ -418,6 +418,9 @@ let lastCursorStyle = "";
 // (comparable with the engine's number) or the recent-window live speed.
 // Clicking the tok/s segment flips it.
 let speedMode: "avg" | "live" = "avg";
+// Open tool-shell picker (index 0 = Git Bash, 1 = PowerShell), opened by
+// clicking the status row's shell segment. Global: config.shell is global.
+let shellPick: { index: number } | null = null;
 let state: AppState = tabs[activeTab];
 
 setMemorySource(state.session.name);
@@ -1483,6 +1486,7 @@ function drawNow(): void {
     usedTokens: state.tokensUsed,
     speedMode,
     speedLive: state.speedLive,
+    shellPick,
     overwrite: state.overwrite,
     cursorBlinkOn,
     streaming: state.streaming,
@@ -1598,7 +1602,8 @@ function drawNow(): void {
     !state.sessionPopup &&
     !state.memoryPopup &&
     !state.confirm &&
-    !state.imagePopup;
+    !state.imagePopup &&
+    !shellPick;
   const wantCursor = state.overwrite && inputFocused ? "ovr" : "ins";
   if (wantCursor !== lastCursorStyle) {
     lastCursorStyle = wantCursor;
@@ -2894,6 +2899,11 @@ function handleMouse(key: {
   // terminals report 66 for wheel down as well; button 3 is a release and
   // must not be treated as a wheel-down press.
   if (key.button === 64 || key.button === 65 || key.button === 66) {
+    if (shellPick) {
+      shellPick.index = (shellPick.index + 1) % 2;
+      drawNow();
+      return;
+    }
     selection = null;
     if (key.button === 64) {
       scrollUp(1);
@@ -2943,6 +2953,43 @@ function handleMouse(key: {
   pendingClick = { x: key.x, y: key.y };
 }
 
+/** Apply the picker's current/clicked choice and close it. */
+function applyShellChoice(index: number): void {
+  shellPick = null;
+  const shell = index === 0 ? "bash" : "pwsh";
+  if (config.shell !== shell) {
+    config.shell = shell;
+    saveConfig(config);
+    info(`Tool shell set to ${shell}.`);
+  }
+  drawNow();
+}
+
+function handleShellPickKey(key: Key): void {
+  if (!shellPick) return;
+  if (key.kind === "esc") {
+    shellPick = null;
+    drawNow();
+    return;
+  }
+  if (key.kind === "up" || key.kind === "down") {
+    shellPick.index = (shellPick.index + 1) % 2;
+    drawNow();
+    return;
+  }
+  if (key.kind === "enter") {
+    applyShellChoice(shellPick.index);
+    return;
+  }
+  if (key.kind === "char") {
+    if (key.ch === "1") return applyShellChoice(0);
+    if (key.ch === "2") return applyShellChoice(1);
+    if (key.ch === "b" || key.ch === "B") return applyShellChoice(0);
+    if (key.ch === "p" || key.ch === "P") return applyShellChoice(1);
+  }
+  drawNow();
+}
+
 /** The click action for a press that never turned into a selection drag. */
 function handleTranscriptClick(x: number, y: number): void {
   // While an image preview is expanded, any click closes it.
@@ -2953,9 +3000,38 @@ function handleTranscriptClick(x: number, y: number): void {
   }
 
   const region = clickRegions.find(
-    (candidate) => y >= candidate.start && y <= candidate.end,
+    (candidate) =>
+      y >= candidate.start &&
+      y <= candidate.end &&
+      (candidate.xStart === undefined ||
+        (x >= candidate.xStart &&
+          (candidate.xEnd === undefined || x <= candidate.xEnd))),
   );
-  if (!region) return;
+  if (!region) {
+    // A click outside an open picker dismisses it.
+    if (shellPick) {
+      shellPick = null;
+      drawNow();
+    }
+    return;
+  }
+
+  // The shell segment on the status row opens (or dismisses) the picker.
+  if (region.shellPick) {
+    shellPick = shellPick ? null : { index: config.shell === "bash" ? 0 : 1 };
+    drawNow();
+    return;
+  }
+  if (region.shellPickOption !== undefined) {
+    applyShellChoice(region.shellPickOption);
+    return;
+  }
+  if (shellPick) {
+    // Any other click while the picker is open just dismisses it.
+    shellPick = null;
+    drawNow();
+    return;
+  }
 
   // The tok/s readout is a button: click to flip between the request
   // average and the recent-window live speed.
@@ -3112,6 +3188,13 @@ function handleKey(key: Key): void {
       escHintShown = true;
       setStatusNote("Press ESC again to interrupt.", 0);
     }
+    return;
+  }
+
+  // The tool-shell picker owns the keyboard while open (arrows/1/2 select,
+  // Enter applies, Esc closes).
+  if (shellPick) {
+    handleShellPickKey(key);
     return;
   }
 
@@ -5380,7 +5463,7 @@ function start(): void {
   // render diff turns each flip into a single-row update.
   const cursorBlinkTick = setInterval(() => {
     if (!state.overwrite) return;
-    if (state.menu || state.sessionPopup || state.memoryPopup || state.confirm || state.imagePopup) return;
+    if (state.menu || state.sessionPopup || state.memoryPopup || state.confirm || state.imagePopup || shellPick) return;
     cursorBlinkOn = !cursorBlinkOn;
     drawNow();
   }, 500);
