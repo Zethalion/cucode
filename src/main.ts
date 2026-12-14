@@ -1890,6 +1890,7 @@ function openMenu(): void {
             key: "maxContext",
             label: "Max context",
             value: String(config.maxContext),
+            numeric: { min: 1024, max: 10_000_000, step: 1024 },
             hint: "Token budget of the model's context window. Normally detected from the provider automatically (/props); set it by hand only when detection finds nothing.",
           },
           {
@@ -1920,6 +1921,13 @@ function openMenu(): void {
             cycle: ["on", "off"],
             hint: "on: cucode handles clicks, tabs and the wheel. off: your terminal keeps the mouse so native text selection and copy work, but cucode stops reacting to clicks.",
           },
+          {
+            key: "wheelScrollLines",
+            label: "Wheel scroll",
+            value: String(config.wheelScrollLines),
+            numeric: { min: 1, max: 20 },
+            hint: "Transcript lines one wheel notch scrolls, up or down (1-20). With this row selected the wheel itself sets the value.",
+          },
         ],
       },
       {
@@ -1929,12 +1937,14 @@ function openMenu(): void {
             key: "compactTriggerPercent",
             label: "Compact trigger",
             value: String(config.compactTriggerPercent),
+            numeric: { min: 1, max: 100 },
             hint: "When the conversation passes this percentage of the max context, older turns are summarized away to free space (1-100).",
           },
           {
             key: "compactKeepTokens",
             label: "Compact keep",
             value: String(config.compactKeepTokens),
+            numeric: { min: 256, max: 1_000_000, step: 256 },
             hint: "How many tokens of the newest conversation are kept verbatim when a compaction runs. Everything older becomes the summary.",
           },
           {
@@ -1966,6 +1976,7 @@ function openMenu(): void {
             key: "memoryMaxChars",
             label: "Memory chars",
             value: String(config.memoryMaxChars),
+            numeric: { min: 0, max: 100_000, step: 100 },
             hint: "Character budget for the injected memory block. Oldest unpinned memories are dropped first when it overflows.",
           },
           {
@@ -2002,36 +2013,42 @@ function openMenu(): void {
             key: "maxSteps",
             label: "Max steps",
             value: String(config.maxSteps),
+            numeric: { min: 1, max: 200 },
             hint: "Hard cap on tool-call rounds per prompt. A turn stops with a notice when it is reached, so a stuck loop cannot run forever.",
           },
           {
             key: "maxToolCalls",
             label: "Max tool calls",
             value: String(config.maxToolCalls),
+            numeric: { min: 1, max: 200 },
             hint: "Cap on individual tool calls inside one assistant step (parallel calls count separately from steps).",
           },
           {
             key: "maxRepeatedCalls",
             label: "Max repeat",
             value: String(config.maxRepeatedCalls),
+            numeric: { min: 1, max: 50 },
             hint: "How many identical consecutive tool calls are tolerated before the agent is nudged to change approach instead of spinning.",
           },
           {
             key: "contextReserve",
             label: "Ctx reserve",
             value: String(config.contextReserve),
+            numeric: { min: 0, max: 1_000_000, step: 256 },
             hint: "Tokens kept free for the model's reply. Compaction and request trimming respect this margin so a request never overflows the window.",
           },
           {
             key: "maxToolOutputChars",
             label: "Tool chars",
             value: String(config.maxToolOutputChars),
+            numeric: { min: 100, max: 100_000, step: 100 },
             hint: "Tool output longer than this is truncated in the transcript, keeping huge command dumps from eating the context window.",
           },
           {
             key: "maxRetries",
             label: "API retries",
             value: String(config.maxRetries),
+            numeric: { min: 0, max: 10 },
             hint: "Automatic retries when a provider request fails (dropped connection, 5xx). 0 disables retrying.",
           },
           {
@@ -2103,6 +2120,17 @@ function cycleMenuField(field: MenuField): void {
   if (!field.cycle?.length) return;
   const at = field.cycle.indexOf(field.value);
   field.value = field.cycle[(at + 1) % field.cycle.length];
+}
+
+/** Wheel-adjust a numeric field by `dir` steps, clamped to its range. */
+function bumpMenuField(field: MenuField, dir: number): void {
+  const num = field.numeric;
+  if (!num) return;
+  const step = num.step ?? 1;
+  const cur = Number(field.value);
+  const base = Number.isFinite(cur) ? cur : num.min;
+  const next = Math.min(num.max, Math.max(num.min, base + dir * step));
+  field.value = String(next);
 }
 
 // ---------------------------------------------------------------- memory manager
@@ -2451,6 +2479,12 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const wheelValue = Number(get("wheelScrollLines").trim());
+  if (!Number.isInteger(wheelValue) || wheelValue < 1 || wheelValue > 20) {
+    menu.notice = "Wheel scroll must be an integer 1-20.";
+    drawNow();
+    return;
+  }
   // Agent limits: positive integers (retries may also be 0).
   const agentInts: [MenuField["key"], string, number, number][] = [
     ["maxSteps", "Max steps", 1, Infinity],
@@ -2500,6 +2534,7 @@ function saveMenu(): void {
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
   config.mouseCapture = mouseValue === "on";
+  config.wheelScrollLines = wheelValue;
   config.maxSteps = agentValues.get("maxSteps")!;
   config.maxToolCalls = agentValues.get("maxToolCalls")!;
   config.maxRepeatedCalls = agentValues.get("maxRepeatedCalls")!;
@@ -2906,6 +2941,15 @@ function handleMouse(key: {
     const menu = state.menu;
     if (key.button === 64 || key.button === 65 || key.button === 66) {
       const fields = menu.groups[menu.groupIndex]?.fields ?? [];
+      const field = fields[menu.index];
+      // On a numeric row the wheel scrolls the value itself up or down;
+      // anywhere else it moves the selection.
+      if (field?.numeric && !field.readonly) {
+        bumpMenuField(field, key.button === 64 ? 1 : -1);
+        menu.notice = "";
+        drawNow();
+        return;
+      }
       if (fields.length) {
         const step = key.button === 64 ? -1 : 1;
         menu.index = (menu.index + step + fields.length) % fields.length;
@@ -2975,10 +3019,11 @@ function handleMouse(key: {
       return;
     }
     selection = null;
+    const step = Math.min(20, Math.max(1, Math.floor(config.wheelScrollLines) || 3));
     if (key.button === 64) {
-      scrollUp(1);
+      scrollUp(step);
     } else {
-      state.scrollOffset = Math.max(0, state.scrollOffset - 1);
+      state.scrollOffset = Math.max(0, state.scrollOffset - step);
       drawNow();
     }
     return;

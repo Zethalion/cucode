@@ -93,6 +93,7 @@ export type MenuFieldKey =
   | "showReasoning"
   | "allowOutsideWorkspace"
   | "memoryManage"
+  | "wheelScrollLines"
   | "about";
 
 export interface MenuField {
@@ -109,6 +110,12 @@ export interface MenuField {
   cycle?: string[];
   /** One-paragraph explanation shown in the popup's hint strip. */
   hint?: string;
+  /**
+   * The value is a number in [min, max]; with the row selected the mouse
+   * wheel bumps it by `step` (default 1) per notch instead of moving the
+   * selection.
+   */
+  numeric?: { min: number; max: number; step?: number };
   /** Button row: Space or a click runs this instead of editing a value. */
   action?: "memory";
 }

@@ -43,6 +43,8 @@ export interface Config {
   /** When false, mouse reporting stays off so the terminal's native text
    * selection and right-click copy keep working (clicks/scroll are lost). */
   mouseCapture: boolean;
+  /** Transcript lines one mouse-wheel notch scrolls, up or down (1-20). */
+  wheelScrollLines: number;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -89,6 +91,7 @@ const DEFAULTS: Config = {
   ambiguousWide: false,
   userNick: "",
   mouseCapture: true,
+  wheelScrollLines: 3,
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -166,6 +169,9 @@ export function loadConfig(): Config {
       if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
         config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
       }
+      if (typeof saved.wheelScrollLines === "number" && Number.isFinite(saved.wheelScrollLines)) {
+        config.wheelScrollLines = Math.min(20, Math.max(1, Math.floor(saved.wheelScrollLines)));
+      }
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -233,6 +239,12 @@ export function loadConfig(): Config {
   if (process.env.CUCODE_MEMORY_MAX_CHARS !== undefined) {
     const n = Number(process.env.CUCODE_MEMORY_MAX_CHARS);
     if (Number.isFinite(n) && n >= 0) config.memoryMaxChars = Math.floor(n);
+  }
+  if (process.env.CUCODE_WHEEL_SCROLL_LINES !== undefined) {
+    const n = Number(process.env.CUCODE_WHEEL_SCROLL_LINES);
+    if (Number.isFinite(n) && n >= 1) {
+      config.wheelScrollLines = Math.min(20, Math.floor(n));
+    }
   }
 
   return config;
