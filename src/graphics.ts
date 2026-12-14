@@ -227,7 +227,7 @@ export function encodeSixel(img: PixelData): string {
     const b = (idx % 6) * 51;
     pal += `#${idx};2;${Math.round((r * 100) / 255)};${Math.round((g * 100) / 255)};${Math.round((b * 100) / 255)}`;
   }
-  return `\x1b_P0;1;0q"1;1;${w};${h}${pal}${bands}\x1b\\`;
+  return `\x1bP0;1;0q"1;1;${w};${h}${pal}${bands}\x1b\\`;
 }
 
 export function sixelRecord(key: string, img: PixelData): SixelPlacement {

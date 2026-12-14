@@ -92,7 +92,7 @@ describe("encodeSixel", () => {
   test("single-color image: opentui header, 0-100 palette, one band, ST terminator", () => {
     const six = encodeSixel(solid(2, 2, [255, 0, 0]));
     // DECSGD before q and DECGRA with pixel size, exactly like opentui sends.
-    expect(six.startsWith('\x1b_P0;1;0q"1;1;2;2')).toBe(true);
+    expect(six.startsWith('\x1bP0;1;0q"1;1;2;2')).toBe(true);
     expect(six.endsWith("\x1b\\")).toBe(true);
     // Pure red quantizes to cube index 5*36 = 180, declared on WT's percent scale.
     expect(six).toContain("#180;2;100;0;0");
