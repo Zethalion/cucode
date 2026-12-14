@@ -233,14 +233,6 @@ interface AppState {
   scrollOffset: number;
   /** Insert/overwrite typing mode, toggled with the Insert key. */
   overwrite: boolean;
-  /**
-   * Whether this tab's system prompt currently carries the cross-session
-   * memory block: true while fresh (before the first completed turn) and
-   * again after any compaction; false for the rest of a running session.
-   */
-  memoryInPrompt: boolean;
-  /** True once a compaction has rewritten this tab's conversation. */
-  compactedOnce: boolean;
   queue: string[];
   input: string;
   cursor: number;
@@ -377,8 +369,6 @@ function createState(name?: string): AppState {
     streaming: false,
     scrollOffset: 0,
     overwrite: false,
-    memoryInPrompt: true,
-    compactedOnce: false,
     queue: [],
     input: "",
     cursor: 0,
@@ -458,33 +448,37 @@ function logAction(event: string, data?: unknown): void {
 }
 
 /**
- * The system prompt is the config prompt plus the cross-session memory block. Memory lives
- * in sqlite, so the prompt has to be rebuilt whenever the store or the config changes.
+ * The system prompt: the config prompt plus the cross-session memory block.
+ * Once a session is running this text is FROZEN (see applySystemPrompt): it
+ * is the head of the provider's prompt prefix, and any byte change to it
+ * invalidates the whole KV cache, forcing a full re-prefill. The block is
+ * therefore rendered at session start and re-rendered only when a
+ * compaction rewrites the conversation anyway (or an explicit user command
+ * like /system, /reload or a config save asks for it).
  */
-/**
- * The system prompt for one tab. The cross-session memory block is part of
- * it only while the tab is "fresh" (no completed turn yet) or after a
- * compaction rewrote the conversation: mid-session the facts are already
- * in the context (or reachable through recall), so carrying the block in
- * every request just burns tokens. Compaction summarizes them away, so it
- * re-arms the injection.
- */
-function systemPromptText(st: AppState = state): string {
-  if (!config.memoryEnabled || !st.memoryInPrompt) return config.systemPrompt;
+function systemPromptText(): string {
+  if (!config.memoryEnabled) return config.systemPrompt;
   const block = renderMemoryBlock(config.memoryMaxChars);
   return block ? `${config.systemPrompt}\n\n${block}` : config.systemPrompt;
 }
 
-function applySystemPrompt(st: AppState = state): void {
-  st.messages[0] = { role: "system", content: systemPromptText(st) };
+/**
+ * Rewrite a tab's system message — but only while it is safe for the
+ * provider's prefix cache. Once the conversation has any user turn, the
+ * system message is frozen unless the caller passes `force` (explicit user
+ * actions and compaction rebuilds, where a re-prefill happens anyway).
+ */
+function applySystemPrompt(st: AppState = state, force = false): void {
+  if (!force && st.messages.some((message) => message.role === "user")) return;
+  st.messages[0] = { role: "system", content: systemPromptText() };
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 
 /** Re-arm the memory injection after a compaction (manual or automatic). */
 function memoryReinjectAfterCompact(st: AppState): void {
-  st.compactedOnce = true;
-  st.memoryInPrompt = true;
-  applySystemPrompt(st);
+  // The conversation was just rewritten, so the prefix cache is gone
+  // regardless: rebuild the system message with the current store.
+  applySystemPrompt(st, true);
 }
 
 /**
@@ -559,7 +553,7 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
-  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.messages[0] = { role: "system", content: systemPromptText() };
   if (st === state) setMemorySource(record.name);
   st.entries = record.entries;
   st.pagedBase = record.pagedBase ?? 0;
@@ -745,7 +739,7 @@ function closeTab(i: number): void {
 /** `/new`: a fresh session in a NEW tab; the other tabs stay open. */
 function startNewSession(name?: string): void {
   const st = createState(name);
-  st.messages = [{ role: "system", content: systemPromptText(st) }];
+  st.messages = [{ role: "system", content: systemPromptText() }];
   st.tokensUsed = estimateContextTokens(st.messages);
   clearSessionEntries(st.session.id);
   openTab(st);
@@ -1574,6 +1568,12 @@ function drawNow(): void {
     ? applySelection(screenLines, selection, c)
     : screenLines;
 
+  // One frame, one write: the row updates below end with the cursor parked
+  // on the last repainted row (often the status line), and the cursor
+  // reposition must ride in the SAME flush — a separate write lets the
+  // terminal paint a frame with the cursor blinking on the status bar.
+  const pending: string[] = [];
+
   if (imageMode() === "kitty") {
     // Images float above the cells, so every frame clears and repaints them:
     // row diffs would strand placements when the transcript scrolls. Kitty
@@ -1582,7 +1582,7 @@ function drawNow(): void {
     for (let i = 0; i < lines.length; i += 1) {
       chunks.push(rowUpdate(i + 1, expandKittyMarkers(lines[i])));
     }
-    process.stdout.write(chunks.join(""));
+    pending.push(...chunks);
     lastLines = lines;
     lastRows = r;
     lastCols = c;
@@ -1623,7 +1623,7 @@ function drawNow(): void {
         }
       }
     }
-    if (chunks.length) process.stdout.write(chunks.join(""));
+    if (chunks.length) pending.push(...chunks);
     lastLines = lines;
     lastRows = r;
     lastCols = c;
@@ -1631,7 +1631,7 @@ function drawNow(): void {
   } else if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
     const chunks = ["\x1b[H\x1b[2J"];
     for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, lines[i]));
-    process.stdout.write(chunks.join(""));
+    pending.push(...chunks);
     lastLines = lines;
     lastRows = r;
     lastCols = c;
@@ -1643,7 +1643,7 @@ function drawNow(): void {
         lastLines[i] = lines[i];
       }
     }
-    if (chunks.length) process.stdout.write(chunks.join(""));
+    if (chunks.length) pending.push(...chunks);
   }
 
   // Terminal cursor shape: a bright white blinking block for normal
@@ -1660,13 +1660,16 @@ function drawNow(): void {
   const wantCursor = state.overwrite && inputFocused ? "ovr" : "ins";
   if (wantCursor !== lastCursorStyle) {
     lastCursorStyle = wantCursor;
-    process.stdout.write(
+    pending.push(
       wantCursor === "ovr"
         ? "\x1b[?25l"
         : "\x1b[?25h\x1b[1 q\x1b]12;#FFFFFF\x07",
     );
   }
-  process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
+  pending.push(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
+  // Single flush: the cursor lands on the input row in the same frame the
+  // status row was last repainted, so it never flickers there.
+  if (pending.length) process.stdout.write(pending.join(""));
   maybeEvict();
 }
 
@@ -2508,7 +2511,7 @@ function saveMenu(): void {
   saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
-  applySystemPrompt();
+  applySystemPrompt(state, true);
   state.tokensUsed = estimateContextTokens(state.messages);
 
   state.menu = null;
@@ -3741,10 +3744,6 @@ function handleSlash(line: string): void {
       return;
 
     case "clear":
-      // A cleared session is fresh again: the memory block returns to the
-      // system prompt until its first turn completes.
-      state.memoryInPrompt = true;
-      state.compactedOnce = false;
       state.messages = [{ role: "system", content: systemPromptText() }];
       state.entries = [];
       state.pagedBase = 0;
@@ -3772,7 +3771,7 @@ function handleSlash(line: string): void {
       config = loadConfig();
       setAmbiguousWide(config.ambiguousWide);
       applyMouseCapture();
-      applySystemPrompt();
+      applySystemPrompt(state, true);
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
       state.filePopup = null;
@@ -4578,7 +4577,7 @@ function handleSlash(line: string): void {
       if (sub === "on" || sub === "off") {
         config.memoryEnabled = sub === "on";
         saveConfig(config);
-        applySystemPrompt();
+        applySystemPrompt(state, true);
         saveCurrentSession();
         logAction("memory_toggle", { enabled: config.memoryEnabled });
         info(`Cross-session memory injection ${sub === "on" ? "enabled" : "disabled"}.`);
@@ -4592,7 +4591,7 @@ function handleSlash(line: string): void {
         } else {
           config.memoryMaxChars = n;
           saveConfig(config);
-          applySystemPrompt();
+          applySystemPrompt(state, true);
           saveCurrentSession();
           info(`Memory injection budget set to ${n} characters.`);
         }
@@ -4628,7 +4627,7 @@ function handleSlash(line: string): void {
         info(`Current system prompt: ${config.systemPrompt}`);
       } else {
         config.systemPrompt = rest;
-        applySystemPrompt();
+        applySystemPrompt(state, true);
         saveConfig(config);
         info("System prompt updated.");
       }
@@ -5261,7 +5260,9 @@ async function runTurn(st: AppState = state): Promise<void> {
           outputLength: output.length,
           output: output.slice(0, 300),
         });
-        // A memory written mid-turn must reach the system prompt before the next step.
+        // Memory stays frozen in the system prompt while the session runs
+        // (prefix cache); a remember lands in the prompt at the next
+        // compaction or session start instead.
         if (call.function.name === "remember" && !output.startsWith("Tool error")) {
           applySystemPrompt(st);
           logAction("memory_change", { change: "tool_remember" });
@@ -5317,12 +5318,6 @@ async function runTurn(st: AppState = state): Promise<void> {
     st.escPending = false;
     st.abort = null;
     st.confirm = null;
-    // The session is no longer fresh: drop the memory block from the
-    // system prompt until a compaction summarizes the conversation away.
-    if (!st.compactedOnce && st.memoryInPrompt) {
-      st.memoryInPrompt = false;
-      applySystemPrompt(st);
-    }
     if (speedTarget === st) speedTarget = null;
     stopSpeedWorker();
     drawNow();

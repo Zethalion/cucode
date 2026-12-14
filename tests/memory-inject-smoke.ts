@@ -84,8 +84,11 @@ await wait(1200); // turn 3 done
 
 check("three chat requests seen", systemMessages.length >= 3);
 check("fresh session injects memory", systemMessages[0]?.includes(MARK));
-check("running session drops it", systemMessages[1] !== undefined && !systemMessages[1].includes(MARK));
 check("memory fact rode in request 1", systemMessages[0]?.includes("teal oil"));
+// The prefix cache rule: once the session runs, the system message is
+// frozen byte-for-byte (no drop, no refresh) until a compaction rewrites
+// the conversation anyway.
+check("running session keeps the prefix frozen", systemMessages[1] === systemMessages[0]);
 check("compaction re-arms injection", systemMessages[2]?.includes(MARK));
 
 proc.terminal!.write("/quit\r");

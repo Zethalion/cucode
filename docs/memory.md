@@ -35,25 +35,26 @@ An unknown kind or empty content is rejected rather than silently stored.
 
 ## Injection into the system prompt
 
-The memory block rides in the system prompt only when it earns its tokens:
+The memory block rides in the system prompt and then goes still:
 
 - **Fresh session start** — a new (or resumed, or `/clear`ed) session begins
-  with the block so the agent starts informed.
-- **After compaction** — once a compaction (manual `/compact` or automatic)
-  summarizes the conversation away, the block is re-injected and stays for
-  the rest of the session.
-- **Not in between** — after the first completed turn the block is dropped
-  from the system prompt: the facts are already in the live context, and the
-  model can always `recall` what it needs, so carrying the block through
-  every mid-session request would just burn tokens.
+  with the block rendered from the current store, so the agent starts
+  informed.
+- **Frozen for the rest of the session** — the system message is the head of
+  the provider's prompt prefix; rewriting it mid-session invalidates the
+  whole KV cache and forces a full re-prefill. So nothing touches it while
+  the session runs: memory edits (manager, `/memory add/del`, the
+  `remember` tool) land in the store immediately but reach the prompt only
+  at the next rebuild.
+- **Re-rendered after compaction** — a compaction rewrites the conversation
+  anyway, so the block is rebuilt from the current store there and stays.
+- **Explicit commands** — `/system`, `/reload`, `/memory on|off|limit` and a
+  config-menu save rebuild the prompt on purpose (you asked for it, the
+  cache rebuild is the price).
 
 Pinned entries come first, then most recently updated, capped by
 `memoryMaxChars` so the store can never crowd out the task. Entries that did
-not fit are reported as a count. While the block is active it is rebuilt at
-startup, on every memory mutation, on `/reload` `/clear` `/new` `/resume`
-`/system` and config-menu save, and immediately after a successful `remember`
-tool call — so the model sees a memory it just wrote on the next step of the
-same turn.
+not fit are reported as a count.
 
 ## Commands
 
