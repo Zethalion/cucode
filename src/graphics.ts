@@ -167,9 +167,12 @@ const sixels = new Map<string, SixelPlacement>();
 const sixelsById = new Map<number, SixelPlacement>();
 
 /**
- * Encode pixels as a sixel image using the 6x6x6 color cube palette (216
- * colors, indices 0..215) with run-length compression. Opaque output: the
- * decode step already composites alpha over black.
+ * Encode pixels as a sixel image, matching the byte format opentui (and
+ * therefore opencode) sends to Windows Terminal, which is strict about it:
+ * DECSGD `0;1;0` before the `q`, DECGRA `"1;1;<W>;<H>` with the pixel size,
+ * and palette colors on WT's 0-100 percent scale (ColorFromRGB100). Uses
+ * the 6x6x6 color cube (216 colors, indices 0..215) with run-length
+ * compression. Opaque output: the decode step composites alpha over black.
  */
 export function encodeSixel(img: PixelData): string {
   const { w, h, rgba, stride } = img;
@@ -194,34 +197,37 @@ export function encodeSixel(img: PixelData): string {
         m[x] |= 1 << dy;
       }
     }
+    let firstPlane = true;
     for (const [idx, m] of masks) {
       used.add(idx);
+      if (!firstPlane) bands += "$";
+      firstPlane = false;
+      // Trailing empty columns are dropped; interior gaps emit '?' (mask 0)
+      // so the raster advances — each plane restarts at column 0.
+      let last = w - 1;
+      while (last >= 0 && !m[last]) last -= 1;
       let run = "";
       let x = 0;
-      while (x < w) {
+      while (x <= last) {
         const mask = m[x];
-        if (!mask) {
-          x += 1;
-          continue;
-        }
         let n = 1;
-        while (x + n < w && m[x + n] === mask) n += 1;
+        while (x + n <= last && m[x + n] === mask) n += 1;
         const ch = String.fromCharCode(63 + mask);
-        run += n > 2 ? `!${n}${ch}` : ch.repeat(n);
+        run += n >= 4 ? `!${n}${ch}` : ch.repeat(n);
         x += n;
       }
-      bands += `#${idx}${run}$`;
+      bands += `#${idx}${run}`;
     }
-    bands += "-";
+    if (y0 + 6 < h) bands += "-";
   }
   let pal = "";
   for (const idx of used) {
     const r = (((idx / 36) | 0) % 6) * 51;
     const g = (((idx / 6) | 0) % 6) * 51;
     const b = (idx % 6) * 51;
-    pal += `#${idx};2;${r};${g};${b}`;
+    pal += `#${idx};2;${Math.round((r * 100) / 255)};${Math.round((g * 100) / 255)};${Math.round((b * 100) / 255)}`;
   }
-  return `\x1b_Pq"1;1;0${pal}${bands}\x1b\\`;
+  return `\x1b_P0;1;0q"1;1;${w};${h}${pal}${bands}\x1b\\`;
 }
 
 export function sixelRecord(key: string, img: PixelData): SixelPlacement {

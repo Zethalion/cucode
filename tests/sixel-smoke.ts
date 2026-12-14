@@ -66,8 +66,8 @@ void (async () => {
 proc.stdin.write("look at the picture\n");
 await new Promise((resolve) => setTimeout(resolve, 2500)); // turn + PS decode + encode
 
-const sixelPainted = /\x1b\[\d+;2H\x1b_Pq"1;1;0/.test(output); // positioned inside the box
-const palette = output.includes("#72;2;102;0;0"); // the fixture's dark-red cube color
+const sixelPainted = /\x1b\[\d+;2H\x1b_P0;1;0q"1;1;/.test(output); // positioned inside the box
+const palette = output.includes("#72;2;40;0;0"); // the fixture's dark-red cube color, 0-100 scale
 const terminated = output.includes("\x1b\\");
 const boxKept = output.includes("image \u00b7");
 const noHalfBlocks = !output.includes("\u2580");

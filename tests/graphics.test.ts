@@ -89,29 +89,35 @@ describe("previewScale", () => {
 });
 
 describe("encodeSixel", () => {
-  test("single-color image: header, palette, one band, ST terminator", () => {
+  test("single-color image: opentui header, 0-100 palette, one band, ST terminator", () => {
     const six = encodeSixel(solid(2, 2, [255, 0, 0]));
-    expect(six.startsWith('\x1b_Pq"1;1;0')).toBe(true);
+    // DECSGD before q and DECGRA with pixel size, exactly like opentui sends.
+    expect(six.startsWith('\x1b_P0;1;0q"1;1;2;2')).toBe(true);
     expect(six.endsWith("\x1b\\")).toBe(true);
-    // Pure red quantizes to cube index 5*36 = 180, declared with RGB 255,0,0.
-    expect(six).toContain("#180;2;255;0;0");
+    // Pure red quantizes to cube index 5*36 = 180, declared on WT's percent scale.
+    expect(six).toContain("#180;2;100;0;0");
     // Two columns fully lit in rows 0-1 -> mask 0b000011 = 3 -> char 66 ('B').
-    expect(six).toContain("#180BB$-");
+    // Single band: no trailing $ and no - (the band is the last one).
+    expect(six).toContain("#180BB\x1b\\");
   });
 
-  test("run-length compression kicks in for 3+ repeats", () => {
+  test("run-length compression kicks in for 4+ repeats", () => {
     const six = encodeSixel(solid(10, 1, [0, 255, 0]));
-    expect(six).toContain("#30!10@$-"); // green cube index 5*6=30, mask 1 -> '@'
+    expect(six).toContain("#30!10@\x1b\\"); // green cube index 5*6=30, mask 1 -> '@'
   });
 
-  test("two colors produce two palette entries and two band segments", () => {
+  test("two colors produce two palette entries separated by $", () => {
     const img = solid(2, 1, [255, 0, 0]);
     // Make the second pixel yellow (offset 5 = green channel of pixel 1).
     img.rgba[5] = 255;
     const six = encodeSixel(img);
-    expect(six).toContain("#180;2;255;0;0");
-    expect(six).toContain("#210;2;255;255;0");
-    expect(six).toContain("#180@$"); // red only in column 0 (mask 1)
-    expect(six).toContain("#210@$-"); // yellow only in column 1 (band ends with -)
+    expect(six).toContain("#180;2;100;0;0");
+    expect(six).toContain("#210;2;100;100;0");
+    expect(six).toContain("#180@$#210?@\x1b\\"); // $ between planes; ? advances the raster over gaps
+  });
+
+  test("bands are separated by - but the last band is not", () => {
+    const six = encodeSixel(solid(1, 7, [255, 0, 0])); // 7 rows -> two bands
+    expect(six).toContain("#180~-#180@\x1b\\"); // band 1: rows 0-5 (mask 63 -> '~'), band 2 re-declares #180, row 6 (mask 1 -> '@')
   });
 });
