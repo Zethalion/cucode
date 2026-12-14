@@ -25,6 +25,8 @@ describe("shell approval gate (auto mode)", () => {
     expect(isDangerousCommand("grep -rn \"rm -rf\" src/", PROT)).toBe(false);
     expect(isDangerousCommand("echo \"git reset --hard\" | cat", PROT)).toBe(false);
     expect(isDangerousCommand("sed -n '185,200p' src/shell.ts", PROT)).toBe(false);
+    // A commit message with escaped quotes must strip whole, not half.
+    expect(isDangerousCommand('git commit -m "feat: tabs kill the process (grep \\"kill()\\" gone)"', PROT)).toBe(false);
     // A quoted target on a real kill command stays conservative.
     expect(isDangerousCommand("taskkill /IM \"bun.exe\" /F", PROT)).toBe(true);
   });

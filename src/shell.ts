@@ -138,9 +138,11 @@ function killTargetsProtected(command: string, prot: ProtectedTargets): boolean 
 export function isDangerousCommand(command: string, prot?: ProtectedTargets): boolean {
   // Quoted arguments are data, not verbs: grepping for "kill" or "rm -rf"
   // must not read as a destructive command. The verb patterns match with
-  // quoted strings blanked; path/PID/name extraction still sees the full
-  // command, so a quoted target (taskkill /IM "bun.exe") stays conservative.
-  const verbs = command.replace(/"[^"]*"|'[^']*'/g, '""');
+  // quoted strings blanked (backslash-escaped quotes inside "..." included,
+  // so a commit message like -m "grep \"kill()\" gone" strips whole); path/
+  // PID/name extraction still sees the full command, so a quoted target
+  // (taskkill /IM "bun.exe") stays conservative.
+  const verbs = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
   if (ALWAYS_DANGEROUS.some((pattern) => pattern.test(verbs))) return true;
   if (RECURSIVE_DELETE_RE.some((pattern) => pattern.test(verbs))) {
     const paths = deletePathArgs(command);
