@@ -750,7 +750,7 @@ function renderTable(
     `${MD_QUOTE}│${RESET}${cells
       .map((cell, c) => ` ${padCell(cell, widths[c], aligns[c] ?? "left")} ${MD_QUOTE}│${RESET}`)
       .join("")}`;
-  const out: string[] = [row(headerCells), border("├", "┼", "┤")];
+  const out: string[] = [border("┌", "┬", "┐"), row(headerCells), border("├", "┼", "┤")];
   for (const r of bodyCells) out.push(row(r));
   out.push(border("└", "┴", "┘"));
   return out;

@@ -66,11 +66,14 @@ test("styled lines wrap to the visible width", () => {
 test("markdown tables render as framed aligned columns", () => {
   const lines = render("| Name | Value |\n|------|-------|\n| alpha | 1 |");
   const text = lines.map(strip).join("\n");
+  expect(text).toContain("┌"); // top border (was missing once)
+  expect(text).toContain("┬");
   expect(text).toContain("│ Name  │ Value │"); // header padded to widest cell
   expect(text).toContain("├");
   expect(text).toContain("┼");
   expect(text).toContain("│ alpha │ 1     │"); // body rows share column widths
   expect(text).toContain("└");
+  expect(text).toContain("┴");
 });
 
 test("table alignment follows the separator row", () => {
