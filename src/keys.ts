@@ -3,6 +3,7 @@ export type Key =
   | { kind: "esc" }
   | { kind: "enter" }
   | { kind: "shift-enter" }
+  | { kind: "shift-up" }
   | { kind: "tab" }
   | { kind: "backspace" }
   | { kind: "delete" }
@@ -19,7 +20,14 @@ export type Key =
   | { kind: "home" }
   | { kind: "end" }
   | { kind: "ctrl-r" }
-  | { kind: "mouse"; button: number; x: number; y: number; press: boolean };
+  | {
+      kind: "mouse";
+      button: number;
+      x: number;
+      y: number;
+      press: boolean;
+      motion: boolean;
+    };
 
 export function decodeKeys(text: string): Key[] {
   const keys: Key[] = [];
@@ -33,7 +41,8 @@ export function decodeKeys(text: string): Key[] {
     if (ch === "\x1b") {
       const next = text[i + 1];
       if (next === "M" && i + 4 < text.length) {
-        const button = text.charCodeAt(i + 2) - 32;
+        const raw = text.charCodeAt(i + 2) - 32;
+        const button = raw & ~32;
         const x = text.charCodeAt(i + 3) - 32;
         const y = text.charCodeAt(i + 4) - 32;
         keys.push({
@@ -42,6 +51,7 @@ export function decodeKeys(text: string): Key[] {
           x,
           y,
           press: (button & 3) !== 3,
+          motion: (raw & 32) !== 0,
         });
         i += 5;
         continue;
@@ -54,8 +64,9 @@ export function decodeKeys(text: string): Key[] {
           const params = text.slice(i + 2, j);
           const modifier = params.split(";").pop() ?? "";
           const ctrl = modifier === "5";
+          const shift = modifier === "2";
 
-          if (final === "A") keys.push({ kind: "up" });
+          if (final === "A") keys.push({ kind: shift ? "shift-up" : "up" });
           else if (final === "B") keys.push({ kind: "down" });
           else if (final === "C") keys.push({ kind: ctrl ? "ctrl-right" : "right" });
           else if (final === "D") keys.push({ kind: ctrl ? "ctrl-left" : "left" });
@@ -68,12 +79,14 @@ export function decodeKeys(text: string): Key[] {
           else if (final === "F") keys.push({ kind: "end" });
           else if (final === "M" || final === "m") {
             const parts = params.replace(/^</, "").split(";").map((value) => Number(value));
+            const raw = Number.isFinite(parts[0]) ? parts[0] : -1;
             keys.push({
               kind: "mouse",
-              button: Number.isFinite(parts[0]) ? parts[0] : -1,
+              button: raw & ~32,
               x: Number.isFinite(parts[1]) ? parts[1] : 0,
               y: Number.isFinite(parts[2]) ? parts[2] : 0,
               press: final === "M",
+              motion: (raw & 32) !== 0,
             });
           }
           i = j + 1;

@@ -22,6 +22,8 @@ deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs
 ```bash
 bun install          # optional; there are no runtime dependencies
 bun run start        # or: bun run src/main.ts
+bun run src/main.ts --help   # usage: --resume/-r, --version/-v, --help/-h
+bun run src/main.ts "fix the build"   # seeds the input box; Enter sends it
 ```
 
 On Windows there is also a launcher, `cucode.cmd`. It runs from the directory you

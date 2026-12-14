@@ -45,9 +45,9 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("List files.\r");
+proc.terminal!.write("List files.\r");
 await new Promise((resolve) => setTimeout(resolve, 3000));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -56,3 +56,5 @@ console.log(clean.split("\n").slice(-25).join("\n"));
 console.log("--- checks ---");
 console.log("repeated-call guard:", clean.includes("Stopped after repeated tool call"));
 console.log("tool ran at least twice:", (clean.match(/tool › list_dir/g) || []).length >= 2);
+
+export {};

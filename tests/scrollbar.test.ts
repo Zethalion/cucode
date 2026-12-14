@@ -26,6 +26,7 @@ function screenWith(entryCount: number, scrollOffset = 0) {
     queueCount: 0,
     confirm: null,
     filePopup: null,
+    suggestions: null,
   });
 }
 
@@ -60,6 +61,19 @@ describe("scrollbar writer", () => {
       const text = strip(line);
       expect(text.length).toBe(COLS);
       expect(text.endsWith("│") || text.endsWith("█")).toBe(true);
+    }
+  });
+
+  test("transcript content stops one column before the bar", () => {
+    const screen = screenWith(40);
+    expect(screen.scrollbar).not.toBeNull();
+
+    const barRows = screen.lines.filter((line) => /[│█]/.test(line));
+    for (const line of barRows) {
+      const text = strip(line);
+      expect(text.length).toBe(COLS);
+      // Column cols-1 is the reserved gap between content and the bar.
+      expect(text[COLS - 2]).toBe(" ");
     }
   });
 

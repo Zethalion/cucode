@@ -53,21 +53,21 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("\x1b"); // open config menu
+proc.terminal!.write("\x1b"); // open config menu
 await wait(200);
 
-// Move to the compact trigger field (index 6).
-for (let i = 0; i < 6; i += 1) {
-  proc.terminal.write("\x1b[B");
+// Switch to the Compaction submenu (two groups right); compact trigger is its first field.
+for (let i = 0; i < 2; i += 1) {
+  proc.terminal!.write("\x1b[C");
   await wait(50);
 }
 
 // Replace "80" with "75".
-proc.terminal.write("\x7f\x7f");
+proc.terminal!.write("\x7f\x7f");
 await wait(100);
-proc.terminal.write("75\r");
+proc.terminal!.write("75\r");
 await wait(300);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -78,6 +78,7 @@ const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 console.log("--- checks ---");
 console.log("compact trigger updated from menu:", saved.compactTriggerPercent === 75);
 console.log("menu shows compact fields:", clean.includes("Compact trigger"));
+console.log("menu shows debug tab:", clean.includes("Debug"));
 console.log("config saved message:", clean.includes("Config saved"));
 
 rmSync(profile, { recursive: true, force: true });

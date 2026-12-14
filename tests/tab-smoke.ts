@@ -46,13 +46,13 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("/he");
+proc.terminal!.write("/he");
 await wait(100);
-proc.terminal.write("\t");
+proc.terminal!.write("\t");
 await wait(100);
-proc.terminal.write("\r");
+proc.terminal!.write("\r");
 await wait(300);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -62,3 +62,5 @@ console.log("--- checks ---");
 console.log("tab completed to /help:", clean.includes("/help"));
 console.log("help output shown:", clean.includes("/compactcfg"));
 console.log("tab hint in help:", clean.includes("Tab completes"));
+
+export {};

@@ -1,5 +1,16 @@
 import { stripDSML } from "./dsml";
 import { redactSecrets } from "./redact";
+import { highlightCodeLine, langForPath } from "./highlight";
+import { charWidth, clusterWidth, displayWidth, graphemeClusters } from "./text";
+import { IMAGE_THUMB_H, IMAGE_THUMB_W, decodeKey, peekImage, renderHalfBlocks } from "./image";
+import type { ImageCrop } from "./image";
+import {
+  KITTY_PX_PER_COL,
+  KITTY_PX_PER_ROW,
+  imageMode,
+  kittyMarker,
+  kittyPlacement,
+} from "./graphics";
 import type { Config } from "./config";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -8,13 +19,32 @@ export interface Entry {
   kind: EntryKind;
   text: string;
   fileRead?: boolean;
+  /** Tool name shown in the collapsible box border (defaults to "read_file"). */
+  toolName?: string;
+  /** Source path behind a file-read box; picks the highlight language by extension. */
+  filePath?: string;
   collapsed?: boolean;
+  /** When set, the box renders a half-block truecolor preview of this image. */
+  imagePath?: string;
+  /** Internal-only entries (memory tools) never reach the transcript. */
+  hidden?: boolean;
 }
 
 export interface ClickRegion {
   start: number;
   end: number;
   entryIndex: number;
+  /** Set when the region belongs to a suggestion popup row, not a transcript entry. */
+  suggestionIndex?: number;
+  /** Menu popup hit region: index of the submenu (group) this row belongs to. */
+  menuGroup?: number;
+  /** Field index within the group, or -1 when the row is the submenu tab strip. */
+  menuField?: number;
+  /** Resume-picker hit region: index of the session row this region selects. */
+  sessionIndex?: number;
+  /** Optional inclusive 1-based column range; rows without these are full-width. */
+  xStart?: number;
+  xEnd?: number;
 }
 
 export type MenuFieldKey =
@@ -28,7 +58,11 @@ export type MenuFieldKey =
   | "compactKeepTokens"
   | "compactInstructions"
   | "memoryEnabled"
-  | "memoryMaxChars";
+  | "memoryMaxChars"
+  | "debugEnabled"
+  | "debugChannels"
+  | "ambiguousWide"
+  | "mouseCapture";
 
 export interface MenuField {
   key: MenuFieldKey;
@@ -36,9 +70,17 @@ export interface MenuField {
   value: string;
 }
 
+export interface MenuGroup {
+  name: string;
+  fields: MenuField[];
+}
+
 export interface MenuState {
   open: boolean;
-  fields: MenuField[];
+  groups: MenuGroup[];
+  /** Index of the submenu (group) currently displayed. */
+  groupIndex: number;
+  /** Index of the selected field within the current group. */
   index: number;
   notice: string;
 }
@@ -47,6 +89,35 @@ export interface FilePopupState {
   query: string;
   start: number;
   matches: string[];
+  index: number;
+}
+
+/** One next-steps choice: a short title plus an optional explanation line. */
+export interface SuggestionItem {
+  title: string;
+  detail: string;
+}
+
+export interface SuggestionPopupState {
+  items: SuggestionItem[];
+  index: number;
+}
+
+/** One row in the resume-session picker popup. */
+export interface SessionPopupItem {
+  id: string;
+  name: string;
+  /** Pre-formatted "YYYY-MM-DD HH:MM" taken from the record's updatedAt. */
+  updated: string;
+  model: string;
+  /** Conversation turns in the snapshot (the system message is not counted). */
+  messages: number;
+  /** True for the session that is currently active. */
+  current: boolean;
+}
+
+export interface SessionPopupState {
+  items: SessionPopupItem[];
   index: number;
 }
 
@@ -61,10 +132,27 @@ export interface ScreenState {
   speed: number | null;
   usedTokens: number;
   streaming: boolean;
+  /** Background shell jobs still running; drives the animated status spinner. */
+  activeJobs?: number;
   scrollOffset: number;
   queueCount: number;
+  /** Merged queued message shown as a strip above the input box. */
+  queued?: string | null;
   confirm: string | null;
   filePopup: FilePopupState | null;
+  suggestions: SuggestionPopupState | null;
+  /**
+   * Pre-rendered transcript (cached by the caller). When present, renderScreen
+   * slices it instead of re-rendering every entry — this is what makes
+   * scrolling O(viewport) instead of O(history).
+   */
+  transcript?: TranscriptRender;
+  /** Transient notice (e.g. "Copied 42 characters") shown on the status row. */
+  statusNote?: string | null;
+  /** Expanded image preview shown on top of the chat; any click or Esc closes it. */
+  imagePopup?: { path: string; crop?: ImageCrop | null; zoom?: number } | null;
+  /** Resume-session picker; centered over the chat like the config menu. */
+  sessionPopup?: SessionPopupState | null;
 }
 
 const RESET = "\x1b[0m";
@@ -89,8 +177,17 @@ const ENTRY_LABEL: Record<EntryKind, string> = {
 
 export function truncatePlain(text: string, width: number): string {
   if (width <= 0) return "";
-  if (text.length <= width) return text;
-  return text.slice(0, Math.max(0, width - 1)) + "…";
+  if (displayWidth(text) <= width) return text;
+  let out = "";
+  let used = 0;
+  const ellipsis = charWidth("…");
+  for (const cluster of graphemeClusters(text)) {
+    const cw = clusterWidth(cluster.text);
+    if (used + cw > width - ellipsis) break; // leave room for the ellipsis
+    out += cluster.text;
+    used += cw;
+  }
+  return out + "…";
 }
 
 export interface ScrollbarInfo {
@@ -107,7 +204,36 @@ export interface ScrollbarInfo {
 const ANSI_SEQ = /\x1b\[[0-9;]*[A-Za-z]/;
 
 function visibleLength(text: string): number {
-  return text.replace(new RegExp(ANSI_SEQ.source, "g"), "").length;
+  return displayWidth(text.replace(new RegExp(ANSI_SEQ.source, "g"), ""));
+}
+
+/**
+ * Split a styled string into pieces: whole grapheme clusters for content
+ * (with their display width) and complete ANSI sequences for styling (zero
+ * width). Wrapping and fitting consume these pieces, so a row never breaks
+ * between the halves of an emoji, a ZWJ family, or an accented letter.
+ */
+function styledPieces(text: string): { text: string; width: number }[] {
+  const pieces: { text: string; width: number }[] = [];
+  const clusters = graphemeClusters(text);
+  let ci = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\x1b") {
+      const match = ANSI_SEQ.exec(text.slice(i));
+      if (match && match.index === 0) {
+        pieces.push({ text: match[0], width: 0 });
+        i += match[0].length;
+        continue;
+      }
+    }
+    while (ci < clusters.length && clusters[ci].end <= i) ci += 1;
+    if (ci >= clusters.length) break;
+    const cluster = clusters[ci];
+    pieces.push({ text: cluster.text, width: clusterWidth(cluster.text) });
+    i = cluster.end;
+  }
+  return pieces;
 }
 
 /**
@@ -126,24 +252,18 @@ export function rowUpdate(row: number, line: string): string {
 
 function fitVisible(line: string, width: number): string {
   if (width <= 0) return "";
+  const pieces = styledPieces(line);
   let out = "";
   let visible = 0;
-  let i = 0;
-  while (i < line.length && visible < width) {
-    if (line[i] === "\x1b") {
-      const rest = line.slice(i);
-      const match = ANSI_SEQ.exec(rest);
-      if (match && match.index === 0) {
-        out += match[0];
-        i += match[0].length;
-        continue;
-      }
-    }
-    out += line[i];
-    visible += 1;
-    i += 1;
+  let index = 0;
+  for (; index < pieces.length; index += 1) {
+    if (visible >= width) break;
+    const piece = pieces[index];
+    if (visible + piece.width > width) break;
+    out += piece.text;
+    visible += piece.width;
   }
-  if (visibleLength(line.slice(i)) > 0) out += RESET;
+  if (index < pieces.length && pieces.slice(index).some((p) => p.width > 0)) out += RESET;
   return out + " ".repeat(width - visible);
 }
 
@@ -152,31 +272,27 @@ function splitVisible(text: string, n: number): { head: string; rest: string } {
   let rest = "";
   let visible = 0;
   let state = "";
-  let i = 0;
   let split = false;
-  while (i < text.length) {
-    if (text[i] === "\x1b") {
-      const match = ANSI_SEQ.exec(text.slice(i));
-      if (match && match.index === 0) {
-        state = match[0] === RESET ? "" : state + match[0];
-        if (split) rest += match[0];
-        else head += match[0];
-        i += match[0].length;
-        continue;
+  for (const piece of styledPieces(text)) {
+    if (piece.width === 0) {
+      if (split) {
+        rest += piece.text;
+      } else {
+        head += piece.text;
+        state = piece.text === RESET ? "" : state + piece.text;
       }
+      continue;
     }
-    if (!split && visible < n) {
-      head += text[i];
-      visible += 1;
-      i += 1;
+    if (!split && visible + piece.width <= n) {
+      head += piece.text;
+      visible += piece.width;
       continue;
     }
     if (!split) {
       split = true;
       rest = state;
     }
-    rest += text[i];
-    i += 1;
+    rest += piece.text;
   }
   return { head, rest };
 }
@@ -218,8 +334,173 @@ function wrapText(text: string, width: number): string[] {
   return result;
 }
 
+/**
+ * Turn a tool call's raw JSON arguments into transcript-friendly text.
+ *
+ * JSON string values escape newlines as the two-character sequence \n, which
+ * reads as noise when the whole argument blob is shown in the chat. Unescape
+ * \n and \r\n into real line breaks so multi-line values (file content, shell
+ * scripts) render across lines. Literal backslashes are protected first, so a
+ * value that genuinely contains "\n" (JSON-escaped as \\n) still displays the
+ * two characters \n instead of a spurious line break.
+ */
+export function displayToolArguments(raw: string): string {
+  return raw
+    .replace(/\\\\/g, "\u0000")
+    .replace(/\\r\\n|\\n|\\r/g, "\n")
+    .replace(/\u0000/g, "\\");
+}
+
+/**
+ * Render a tool call for the transcript as `name(key="value", key=2)`.
+ *
+ * Parsing the JSON arguments lets string values print as plain readable text
+ * (real line breaks, no \" and \n escape noise). When the model emits
+ * malformed or non-object arguments we fall back to the raw JSON with its
+ * newline escapes unescaped, so the display never hides what was sent.
+ */
+export function formatToolCall(name: string, redactedArgs: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(redactedArgs || "{}");
+  } catch {
+    return `${name}(${displayToolArguments(redactedArgs)})`;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return `${name}(${displayToolArguments(redactedArgs)})`;
+  }
+  const parts = Object.entries(parsed as Record<string, unknown>).map(([key, value]) => {
+    if (typeof value === "string") return `${key}="${value}"`;
+    return `${key}=${JSON.stringify(value)}`;
+  });
+  return `${name}(${parts.join(", ")})`;
+}
+
+/** Drag-selection rectangle in 1-based screen coordinates. */
+export interface ScreenSelection {
+  anchor: { x: number; y: number };
+  head: { x: number; y: number };
+}
+
+interface SelSpan {
+  top: number;
+  bottom: number;
+  topStart: number;
+  bottomEnd: number;
+}
+
+function normalizeSelection(sel: ScreenSelection, width: number): SelSpan {
+  let { anchor, head } = sel;
+  if (anchor.y > head.y || (anchor.y === head.y && anchor.x > head.x)) {
+    [anchor, head] = [head, anchor];
+  }
+  return {
+    top: Math.max(1, anchor.y),
+    bottom: head.y,
+    topStart: Math.max(1, anchor.x),
+    bottomEnd: Math.min(width, head.x),
+  };
+}
+
+/** Inclusive display-column span selected on a given 1-based screen row. */
+function rowSpan(
+  span: SelSpan,
+  row: number,
+  width: number,
+): [number, number] | null {
+  if (row < span.top || row > span.bottom) return null;
+  if (span.top === span.bottom) return [span.topStart, span.bottomEnd];
+  if (row === span.top) return [span.topStart, width];
+  if (row === span.bottom) return [1, span.bottomEnd];
+  return [1, width];
+}
+
+const SGR_TOKEN = /\x1b\[[0-9;]*m/;
+
+/**
+ * Wrap one row's [start,end] display columns in inverse video. Existing SGR
+ * sequences inside the span re-assert the inverse attribute, so a mid-line
+ * color reset never drops the highlight.
+ */
+function invertRange(line: string, start: number, end: number): string {
+  let out = "";
+  let col = 0;
+  let inSel = false;
+  for (const part of line.split(/(\x1b\[[0-9;]*m)/)) {
+    if (!part) continue;
+    if (SGR_TOKEN.test(part)) {
+      out += part + (inSel ? "\x1b[7m" : "");
+      continue;
+    }
+    for (const cluster of graphemeClusters(part)) {
+      const c = col + 1;
+      const selected = c >= start && c <= end;
+      if (selected && !inSel) {
+        out += "\x1b[7m";
+        inSel = true;
+      } else if (!selected && inSel) {
+        out += "\x1b[27m";
+        inSel = false;
+      }
+      out += cluster.text;
+      col += clusterWidth(cluster.text);
+    }
+  }
+  if (inSel) out += "\x1b[27m";
+  return out;
+}
+
+/** Copy of the screen rows with the selection rectangle drawn inverse. */
+export function applySelection(
+  lines: string[],
+  sel: ScreenSelection,
+  width: number,
+): string[] {
+  const span = normalizeSelection(sel, width);
+  const out = lines.slice();
+  for (let row = span.top; row <= span.bottom; row += 1) {
+    const i = row - 1;
+    if (i < 0 || i >= out.length) continue;
+    const cols = rowSpan(span, row, width);
+    if (!cols || cols[1] < cols[0]) continue;
+    out[i] = invertRange(out[i], cols[0], cols[1]);
+  }
+  return out;
+}
+
+/** Plain text of one row's [start,end] column span, right-trimmed. */
+function rowText(line: string, start: number, end: number): string {
+  const plain = line.replace(/\x1b\[[0-9;]*m/g, "");
+  let out = "";
+  let col = 0;
+  for (const cluster of graphemeClusters(plain)) {
+    const c = col + 1;
+    if (c >= start && c <= end) out += cluster.text;
+    col += clusterWidth(cluster.text);
+  }
+  return out.replace(/\s+$/, "");
+}
+
+/** Text inside the selection rectangle, rows joined with newlines. */
+export function extractSelectedText(
+  lines: string[],
+  sel: ScreenSelection,
+  width: number,
+): string {
+  const span = normalizeSelection(sel, width);
+  const rows: string[] = [];
+  for (let row = span.top; row <= span.bottom; row += 1) {
+    const i = row - 1;
+    if (i < 0 || i >= lines.length) continue;
+    const cols = rowSpan(span, row, width);
+    if (!cols) continue;
+    rows.push(rowText(lines[i], cols[0], cols[1]));
+  }
+  while (rows.length && !rows[rows.length - 1]) rows.pop();
+  return rows.join("\n");
+}
+
 const FILE_BOX_BORDER = "\x1b[90m";
-const FILE_BOX_COLOR = "\x1b[33m";
 const FILE_BOX_MAX_LINES = 8;
 
 function fileBoxTopBorder(label: string, width: number): string {
@@ -236,34 +517,75 @@ function fileBoxBottomBorder(label: string, width: number): string {
 
 function fileBoxContentLine(text: string, width: number): string {
   const innerWidth = width - 2;
-  const clipped = truncatePlain(text, innerWidth);
-  const padding = Math.max(0, innerWidth - clipped.length);
-  return `${FILE_BOX_BORDER}│${FILE_BOX_COLOR}${clipped}${" ".repeat(padding)}${RESET}${FILE_BOX_BORDER}│${RESET}`;
+  // fitVisible is ANSI-aware, so highlighted chunks keep their colors and
+  // still fit the box exactly; padding after the chunk's reset is invisible.
+  return `${FILE_BOX_BORDER}│${fitVisible(text, innerWidth)}${RESET}${FILE_BOX_BORDER}│${RESET}`;
+}
+
+function imageBaseName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
 }
 
 function renderFileReadEntry(entry: Entry, width: number, config: Config): string[] {
+  const boxWidth = Math.max(20, width);
+  const lines: string[] = [];
+
+  // Image reads show a preview instead of text: native pixels through the
+  // kitty graphics protocol when the terminal paints them, half-block
+  // truecolor otherwise. Both live inside the same box chrome.
+  if (entry.imagePath) {
+    const kitty = imageMode() === "kitty";
+    const tw = kitty ? IMAGE_THUMB_W * KITTY_PX_PER_COL : IMAGE_THUMB_W;
+    const th = kitty ? IMAGE_THUMB_H * KITTY_PX_PER_ROW : IMAGE_THUMB_H;
+    const img = peekImage(entry.imagePath, tw, th);
+    const name = imageBaseName(entry.imagePath);
+    if (!img) {
+      lines.push(fileBoxTopBorder(`image · ${name}`, boxWidth));
+      lines.push(fileBoxContentLine(`\x1b[90mloading preview…${RESET}`, boxWidth));
+      lines.push(fileBoxBottomBorder("LMB expand", boxWidth));
+      return lines;
+    }
+    lines.push(fileBoxTopBorder(`image · ${name} · ${img.origW}×${img.origH}`, boxWidth));
+    const place = kitty ? kittyPlacement(decodeKey(entry.imagePath, tw, th)) : null;
+    if (place) {
+      // The image floats over these cells; the text under it must be blank.
+      const inner = Math.max(1, boxWidth - 2);
+      for (let i = 0; i < place.rows; i += 1) {
+        const content = (i === 0 ? kittyMarker(place) : "") + " ".repeat(place.cols);
+        const pad = " ".repeat(Math.max(0, inner - place.cols));
+        lines.push(`${FILE_BOX_BORDER}│${content}${pad}${RESET}${FILE_BOX_BORDER}│${RESET}`);
+      }
+    } else {
+      for (const row of renderHalfBlocks(img)) {
+        lines.push(fileBoxContentLine(row, boxWidth));
+      }
+    }
+    lines.push(fileBoxBottomBorder("LMB expand", boxWidth));
+    return lines;
+  }
+
   const cleaned = redactSecrets(stripDSML(entry.text).text, config);
   const rawLines = cleaned.split(/\r?\n/);
   const collapsed = entry.collapsed ?? true;
-  const boxWidth = Math.max(20, width);
-  const lines: string[] = [];
+  const name = entry.toolName ?? "read_file";
+  const lang = langForPath(entry.filePath ?? "");
 
   if (collapsed) {
     const shown = rawLines.slice(0, FILE_BOX_MAX_LINES);
     const hidden = Math.max(0, rawLines.length - shown.length);
-    lines.push(fileBoxTopBorder(`read_file · ${rawLines.length} lines`, boxWidth));
+    lines.push(fileBoxTopBorder(`${name} · ${rawLines.length} lines`, boxWidth));
     for (const line of shown) {
-      lines.push(fileBoxContentLine(line, boxWidth));
+      lines.push(fileBoxContentLine(highlightCodeLine(line, lang), boxWidth));
     }
     const hint = hidden > 0 ? `LMB expand · ${hidden} more` : "LMB expand";
     lines.push(fileBoxBottomBorder(hint, boxWidth));
     return lines;
   }
 
-  lines.push(fileBoxTopBorder(`read_file · ${rawLines.length} lines · expanded`, boxWidth));
+  lines.push(fileBoxTopBorder(`${name} · ${rawLines.length} lines · expanded`, boxWidth));
   const innerWidth = boxWidth - 2;
   for (const raw of rawLines) {
-    const wrapped = wrapText(raw, innerWidth);
+    const wrapped = wrapText(highlightCodeLine(raw, lang), innerWidth);
     for (const chunk of wrapped) {
       lines.push(fileBoxContentLine(chunk, boxWidth));
     }
@@ -279,7 +601,6 @@ const MD_ITALIC_OFF = "\x1b[23m";
 const MD_STRIKE = "\x1b[9m";
 const MD_STRIKE_OFF = "\x1b[29m";
 const MD_CODE = "\x1b[33m";
-const MD_CODEBLOCK = "\x1b[32m";
 const MD_HEADING = "\x1b[1;96m";
 const MD_LINK = "\x1b[4;94m";
 const MD_URL = "\x1b[90m";
@@ -321,17 +642,112 @@ function styleInline(text: string, base: string): string {
   );
 }
 
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+/** Parse a `|---|:--:|--:|` separator row into per-column alignments. */
+function tableAlignments(line: string): ("left" | "center" | "right")[] | null {
+  const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
+  if (cells.length === 0) return null;
+  const aligns: ("left" | "center" | "right")[] = [];
+  for (const cell of cells) {
+    const m = /^\s*(:?)-{1,}\s*(:?)\s*$/.exec(cell);
+    if (!m) return null;
+    aligns.push(m[1] && m[2] ? "center" : m[2] ? "right" : "left");
+  }
+  return aligns;
+}
+
+function padCell(styled: string, w: number, align: "left" | "center" | "right"): string {
+  const fit = fitVisible(styled, w);
+  if (align === "left") return fit;
+  const content = fit.replace(/\s+$/, "");
+  const gap = Math.max(0, w - visibleLength(content));
+  if (align === "right") return " ".repeat(gap) + content;
+  const left = Math.floor(gap / 2);
+  return " ".repeat(left) + content + " ".repeat(gap - left);
+}
+
+function renderTable(
+  header: string[],
+  aligns: ("left" | "center" | "right")[],
+  body: string[][],
+  base: string,
+  width: number,
+): string[] {
+  const cols = Math.max(header.length, aligns.length);
+  const norm = (cells: string[]): string[] => {
+    const row = cells.slice(0, cols);
+    while (row.length < cols) row.push("");
+    return row;
+  };
+  const headerCells = norm(header).map(
+    (cell) => `${MD_BOLD}${styleInline(cell, MD_BOLD)}${MD_BOLD_OFF}`,
+  );
+  const bodyCells = body.map((row) => norm(row).map((cell) => styleInline(cell, base)));
+  const widths: number[] = [];
+  for (let c = 0; c < cols; c += 1) {
+    let w = Math.max(3, visibleLength(headerCells[c]));
+    for (const row of bodyCells) w = Math.max(w, visibleLength(row[c]));
+    widths.push(w);
+  }
+  // Shrink the widest column until the framed table fits the content width.
+  const total = (): number => widths.reduce((a, b) => a + b, 0) + 3 * cols + 1;
+  while (total() > width) {
+    let widest = 0;
+    for (let c = 1; c < cols; c += 1) if (widths[c] > widths[widest]) widest = c;
+    if (widths[widest] <= 3) break;
+    widths[widest] -= 1;
+  }
+  const border = (left: string, mid: string, right: string): string =>
+    `${MD_QUOTE}${left}${widths.map((w) => "─".repeat(w + 2)).join(mid)}${right}${RESET}`;
+  const row = (cells: string[]): string =>
+    `${MD_QUOTE}│${RESET}${cells
+      .map((cell, c) => ` ${padCell(cell, widths[c], aligns[c] ?? "left")} ${MD_QUOTE}│${RESET}`)
+      .join("")}`;
+  const out: string[] = [row(headerCells), border("├", "┼", "┤")];
+  for (const r of bodyCells) out.push(row(r));
+  out.push(border("└", "┴", "┘"));
+  return out;
+}
+
 function renderMarkdown(text: string, base: string, width: number): string[] {
   const lines: string[] = [];
+  const src = text.split(/\r?\n/);
   let inCode = false;
-  for (const raw of text.split(/\r?\n/)) {
+  let codeLang = "";
+  for (let i = 0; i < src.length; i += 1) {
+    const raw = src[i];
     if (/^\s*(?:```|~~~)/.test(raw)) {
+      if (!inCode) codeLang = raw.trim().replace(/^[`~]+/, "").trim().toLowerCase();
       inCode = !inCode;
       continue;
     }
     if (inCode) {
-      lines.push(`${MD_CODEBLOCK}${raw}${RESET}${base}`);
+      lines.push(highlightCodeLine(raw, codeLang));
       continue;
+    }
+    if (TABLE_ROW.test(raw) && i + 1 < src.length) {
+      const aligns = tableAlignments(src[i + 1]);
+      if (aligns) {
+        const body: string[][] = [];
+        let j = i + 2;
+        while (j < src.length && TABLE_ROW.test(src[j])) {
+          body.push(tableCells(src[j]));
+          j += 1;
+        }
+        lines.push(...renderTable(tableCells(raw), aligns, body, base, width));
+        i = j - 1;
+        continue;
+      }
     }
     if (raw.trim() && /^\s*(?:[-*_]\s*){3,}$/.test(raw)) {
       lines.push(`${MD_QUOTE}${"─".repeat(Math.max(4, Math.min(width, 40)))}${RESET}${base}`);
@@ -389,16 +805,33 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
   return lines;
 }
 
+/** Line span of one rendered entry inside the transcript array. */
+export interface EntryRange {
+  entryIndex: number;
+  start: number;
+  end: number;
+}
+
+export interface TranscriptRender {
+  lines: string[];
+  regions: ClickRegion[];
+  ranges: EntryRange[];
+  width: number;
+  showBar: boolean;
+}
+
 export function renderTranscriptDetailed(
   entries: Entry[],
   width: number,
   config: Config,
-): { lines: string[]; regions: ClickRegion[] } {
+): { lines: string[]; regions: ClickRegion[]; ranges: EntryRange[] } {
   const lines: string[] = [];
   const regions: ClickRegion[] = [];
+  const ranges: EntryRange[] = [];
 
   for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
     const entry = entries[entryIndex];
+    if (entry.hidden) continue;
     if (entry.kind === "reasoning" && !config.showReasoning) continue;
 
     const rendered = renderEntry(entry, width, config);
@@ -407,6 +840,7 @@ export function renderTranscriptDetailed(
     const start = lines.length;
     lines.push(...rendered);
     lines.push("");
+    ranges.push({ entryIndex, start, end: start + rendered.length - 1 });
 
     if (entry.fileRead) {
       regions.push({
@@ -417,11 +851,32 @@ export function renderTranscriptDetailed(
     }
   }
 
-  return { lines, regions };
+  return { lines, regions, ranges };
 }
 
 export function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
   return renderTranscriptDetailed(entries, width, config).lines;
+}
+
+/**
+ * Render the transcript for a visible area of `area` rows. When the content
+ * overflows, the scrollbar occupies the last column, so the transcript is
+ * re-rendered two columns narrower: content wraps at `cols - 2`, one blank
+ * column separates it from the bar at `cols`. Without the bar the transcript
+ * keeps the full terminal width.
+ */
+export function fitTranscript(
+  entries: Entry[],
+  cols: number,
+  config: Config,
+  area: number,
+): TranscriptRender {
+  const full = renderTranscriptDetailed(entries, cols, config);
+  if (area <= 0 || full.lines.length <= area) {
+    return { ...full, width: cols, showBar: false };
+  }
+  const narrower = renderTranscriptDetailed(entries, Math.max(1, cols - 2), config);
+  return { ...narrower, width: cols - 2, showBar: true };
 }
 
 function renderHeader(config: Config, cols: number): string {
@@ -433,41 +888,261 @@ function formatNumber(n: number): string {
   return n.toLocaleString("en-US");
 }
 
+/** Braille spinner frames shown on the status row while work is running. */
+const SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+export function spinnerFrame(now = Date.now()): string {
+  return SPINNER_FRAMES[Math.floor(now / 120) % SPINNER_FRAMES.length];
+}
+
 function renderStatus(state: ScreenState, cols: number): string {
   const speed = state.speed === null ? "— tok/s" : `${state.speed.toFixed(1)} tok/s`;
   const ctx = `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`;
   const shell = state.config.shell === "bash" ? "bash (git)" : "pwsh";
-  const mode = state.streaming ? "streaming" : "idle";
+  // While a turn is streaming or background shell jobs are still running, the
+  // mode slot shows an animated spinner (yellow) so activity is visible at a
+  // glance even when the transcript is quiet.
+  const jobs = state.activeJobs ?? 0;
+  const busy = state.streaming || jobs > 0;
+  const frame = spinnerFrame();
+  const label = state.streaming ? "streaming" : jobs > 0 ? "working" : "idle";
+  const bgSuffix = jobs > 0 ? ` · ${jobs} bg` : "";
+  const mode = busy ? `${frame} ${label}${bgSuffix}` : "idle";
+  const modeStyled = busy
+    ? `\x1b[33m${frame}${RESET}\x1b[90m ${label}${bgSuffix}`
+    : "idle";
   const scroll = state.scrollOffset > 0 ? `  ·  ↑${state.scrollOffset}` : "";
   const queue = state.queueCount > 0 ? `  ·  queue ${state.queueCount}` : "";
-  const text = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${mode}${scroll}${queue}`;
-  return `\x1b[90m${truncatePlain(text, cols)}${RESET}`;
+  const base = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${mode}${scroll}${queue}`;
+  const baseStyled = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${modeStyled}${scroll}${queue}`;
+  const note = state.statusNote?.trim();
+  if (!note) {
+    return displayWidth(base) > cols
+      ? `\x1b[90m${fitVisible(baseStyled, cols)}${RESET}`
+      : `\x1b[90m${baseStyled}${RESET}`;
+  }
+  // Transient notices (copy confirmations, slash-command feedback, and
+  // friends) trail the status row in yellow so the usual readout keeps its
+  // position and the chat transcript stays clean. A notice too long to trail
+  // takes the whole row — it is the message of the moment — and the readout
+  // returns when the notice expires.
+  const restWidth = Math.max(0, cols - displayWidth(base) - 4);
+  if (displayWidth(note) <= restWidth) {
+    return `\x1b[90m${baseStyled}  · ${RESET}\x1b[33m${note}${RESET}`;
+  }
+  return `\x1b[33m${truncatePlain(note, cols)}${RESET}`;
 }
 
-function renderMenu(menu: MenuState, cols: number): { lines: string[]; cursorCol: number } {
-  const lines: string[] = [];
-  let selectedValueLength = 0;
+const MENU_LABEL_WIDTH = 16;
 
-  for (let i = 0; i < menu.fields.length; i += 1) {
-    const field = menu.fields[i];
+/**
+ * Render the config menu as a centered popup window: a titled box with a
+ * submenu tab row, the fields of the active group (scrolled with an inline
+ * scrollbar when they do not all fit), and an optional notice row.
+ */
+/** A clickable row inside the config popup, in menu-local coordinates. */
+export interface MenuRegion {
+  /** 0-based index into the popup's own lines. */
+  row: number;
+  /** Inclusive 1-based column range. */
+  xStart: number;
+  xEnd: number;
+  group: number;
+  /** Field index within the group, or -1 for the submenu tab strip. */
+  field: number;
+}
+
+function renderMenu(
+  menu: MenuState,
+  cols: number,
+  rows: number,
+): { lines: string[]; cursorCol: number; cursorRow: number; regions: MenuRegion[] } {
+  const groupIndex = Math.min(Math.max(menu.groupIndex, 0), Math.max(0, menu.groups.length - 1));
+  const group = menu.groups[groupIndex];
+  const fields = group ? group.fields : [];
+
+  const width = Math.max(24, Math.min(cols - 4, 64));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const inner = width - 2;
+
+  const noticeLines = menu.notice ? 1 : 0;
+  const chrome = 4 + noticeLines; // top border, tab row, separator, bottom border
+  const maxFieldRows = Math.max(1, rows - 3 - 2 - chrome);
+  const visible = Math.max(1, Math.min(fields.length, maxFieldRows));
+  const start = Math.max(0, Math.min(menu.index - Math.floor(visible / 2), fields.length - visible));
+  const showBar = fields.length > visible;
+
+  // Plain-text width available between the left padding and the scrollbar.
+  const textWidth = Math.max(8, inner - 1 - (showBar ? 2 : 0));
+
+  const thumbLen = showBar
+    ? Math.max(1, Math.round((visible / fields.length) * visible))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((start / Math.max(1, fields.length - visible)) * (visible - thumbLen))
+    : 0;
+
+  const padLeft = " ".repeat(left);
+  const padRight = " ".repeat(Math.max(0, cols - left - width));
+
+  const barFor = (thumb: boolean): string =>
+    showBar ? `${thumb ? "\x1b[97m█" : "\x1b[90m│"}${RESET} ` : "";
+
+  const row = (text: string, color: string, rowInView = -1, thumb = false): string => {
+    const clipped = truncatePlain(text, textWidth);
+    const pad = Math.max(0, textWidth - displayWidth(clipped));
+    const bar = rowInView >= 0 ? barFor(thumb) : showBar ? `\x1b[90m│${RESET} ` : "";
+    return `${padLeft}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}${bar}\x1b[36m│${RESET}${padRight}`;
+  };
+
+  const lines: string[] = [];
+  const regions: MenuRegion[] = [];
+  let cursorCol = left + 3;
+  let cursorRow = 0;
+
+  // Top border with title.
+  const title = " config ";
+  lines.push(
+    `${padLeft}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padRight}`,
+  );
+
+  // Submenu tab row: the active group is highlighted in brackets.
+  {
+    const labels = menu.groups.map((g, i) => (i === groupIndex ? `[${g.name}]` : g.name));
+    const plain = labels.join("   ");
+    const segs = labels
+      .map((label, i) =>
+        i === groupIndex ? `\x1b[35;1m${label}${RESET}` : `\x1b[90m${label}${RESET}`,
+      )
+      .join(`\x1b[90m   ${RESET}`);
+    const pad = Math.max(0, textWidth - displayWidth(plain));
+    const bar = showBar ? `\x1b[90m│${RESET} ` : "";
+    lines.push(`${padLeft}\x1b[36m│${RESET} ${segs}${" ".repeat(pad)}${bar}\x1b[36m│${RESET}${padRight}`);
+
+    // Each tab label is a click target for switching submenus.
+    let x = left + 3;
+    for (let i = 0; i < labels.length; i += 1) {
+      regions.push({ row: lines.length - 1, xStart: x, xEnd: x + displayWidth(labels[i]) - 1, group: i, field: -1 });
+      x += displayWidth(labels[i]) + 3;
+    }
+  }
+
+  // Separator.
+  lines.push(`${padLeft}\x1b[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
+
+  // Field rows (scroll window around the selection).
+  for (let i = start; i < start + visible; i += 1) {
+    const field = fields[i];
+    if (!field) break;
     const selected = i === menu.index;
     let value = field.value;
     if (!selected && field.key === "apiKey" && value) value = "********";
-    if (selected) selectedValueLength = value.length;
 
-    const label = field.label.padEnd(16);
     const prefix = selected ? "▸ " : "  ";
+    const label = field.label.padEnd(MENU_LABEL_WIDTH);
     const caret = selected ? "▏" : "";
-    const line = `${prefix}${label} ${value}${caret}`;
-    lines.push(`${selected ? "\x1b[35;1m" : "\x1b[90m"}${truncatePlain(line, cols)}${RESET}`);
+    const text = `${prefix}${label} ${value}${caret}`;
+    const rowInView = i - start;
+    lines.push(row(text, selected ? "\x1b[35;1m" : "\x1b[90m", rowInView, rowInView >= thumbTop && rowInView < thumbTop + thumbLen));
+    regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: left + width, group: groupIndex, field: i });
+    if (selected) {
+      cursorRow = lines.length - 1;
+      cursorCol = Math.min(left + width - 2, left + 3 + displayWidth(prefix) + MENU_LABEL_WIDTH + 1 + displayWidth(value));
+    }
   }
 
+  // Notice row.
   if (menu.notice) {
-    lines.push(`\x1b[31m${truncatePlain(menu.notice, cols)}${RESET}`);
+    lines.push(row(`! ${menu.notice}`, "\x1b[31m", showBar ? 0 : -1, false));
   }
 
-  // value starts at column 20 (1-indexed); cursor sits after the value, at the caret
-  return { lines, cursorCol: Math.min(cols, 20 + selectedValueLength) };
+  // Bottom border.
+  lines.push(`${padLeft}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padRight}`);
+
+  return { lines, cursorCol, cursorRow, regions };
+}
+
+/**
+ * Render the resume-session picker as a centered popup window: a titled box
+ * listing recent sessions (newest first), scrolled with an inline scrollbar
+ * around the selection. Each session row is a click target; the caller maps
+ * the returned regions to absolute screen rows, like the config menu does.
+ */
+export function renderSessionPopup(
+  popup: SessionPopupState,
+  cols: number,
+  rows: number,
+): { lines: string[]; regions: { row: number; index: number }[] } {
+  const width = Math.max(30, Math.min(cols - 4, 88));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const inner = width - 2;
+
+  const chrome = 3; // top border, separator, bottom border
+  const maxItems = Math.max(1, Math.min(popup.items.length, rows - 3 - 2 - chrome));
+  const start = Math.max(
+    0,
+    Math.min(popup.index - Math.floor(maxItems / 2), Math.max(0, popup.items.length - maxItems)),
+  );
+  const showBar = popup.items.length > maxItems;
+  const textWidth = Math.max(8, inner - 1 - (showBar ? 2 : 0));
+
+  const thumbLen = showBar
+    ? Math.max(1, Math.round((maxItems / popup.items.length) * maxItems))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((start / Math.max(1, popup.items.length - maxItems)) * (maxItems - thumbLen))
+    : 0;
+
+  const padLeft = " ".repeat(left);
+  const padRight = " ".repeat(Math.max(0, cols - left - width));
+
+  const barFor = (thumb: boolean): string =>
+    showBar ? `${thumb ? "\x1b[97m█" : "\x1b[90m│"}${RESET} ` : "";
+
+  const row = (text: string, color: string, rowInView = -1, thumb = false): string => {
+    const clipped = truncatePlain(text, textWidth);
+    const pad = Math.max(0, textWidth - displayWidth(clipped));
+    const bar = rowInView >= 0 ? barFor(thumb) : showBar ? `\x1b[90m│${RESET} ` : "";
+    return `${padLeft}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}${bar}\x1b[36m│${RESET}${padRight}`;
+  };
+
+  const lines: string[] = [];
+  const regions: { row: number; index: number }[] = [];
+
+  // Top border with title.
+  const title = ` resume session (${popup.items.length}) `;
+  const titleFill = Math.max(0, inner - displayWidth(title));
+  lines.push(`${padLeft}\x1b[36m┌${title}${"─".repeat(titleFill)}┐${RESET}${padRight}`);
+
+  // Separator.
+  lines.push(`${padLeft}\x1b[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
+
+  // Session rows (scroll window around the selection).
+  for (let i = start; i < start + maxItems; i += 1) {
+    const item = popup.items[i];
+    if (!item) break;
+    const selected = i === popup.index;
+    const prefix = selected ? "▸ " : "  ";
+    const msgs = item.messages === 1 ? "1 msg" : `${item.messages} msgs`;
+    const text =
+      `${prefix}${item.updated}  ${truncatePlain(item.name, 28)}  ` +
+      `${item.id.slice(0, 8)}  ${msgs}  ${item.model}${item.current ? "  (current)" : ""}`;
+    const rowInView = i - start;
+    lines.push(
+      row(
+        text,
+        selected ? "\x1b[35;1m" : "\x1b[90m",
+        rowInView,
+        rowInView >= thumbTop && rowInView < thumbTop + thumbLen,
+      ),
+    );
+    regions.push({ row: lines.length - 1, index: i });
+  }
+
+  // Bottom border.
+  lines.push(`${padLeft}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padRight}`);
+
+  return { lines, regions };
 }
 
 export function renderFilePopup(
@@ -524,6 +1199,65 @@ export function filePopupHeight(
   return renderFilePopup(popup, cols, rows).length;
 }
 
+/** Rendered popup rows plus which rows belong to which choice. */
+export interface SuggestionPopupRender {
+  lines: string[];
+  spans: { item: number; start: number; end: number }[];
+}
+
+export function renderSuggestionPopup(
+  popup: SuggestionPopupState,
+  cols: number,
+  rows: number,
+): SuggestionPopupRender {
+  const width = Math.max(20, cols);
+  const budget = Math.max(6, rows - 10);
+  const topText = " next steps ";
+  const lines: string[] = [
+    `\x1b[36m┌─${topText}${"─".repeat(Math.max(0, width - 3 - topText.length))}┐${RESET}`,
+  ];
+  const spans: { item: number; start: number; end: number }[] = [];
+
+  for (let i = 0; i < popup.items.length; i += 1) {
+    const item = popup.items[i];
+    // Each choice gets its title row plus wrapped explanation sublines in
+    // normal white, so the option is actually understandable at a glance.
+    const detailLines = item.detail ? wrapText(item.detail, width - 6) : [];
+    // +2 reserves the bottom border and the key-hint row.
+    if (lines.length + 1 + detailLines.length + 2 > budget) break;
+    const selected = i === popup.index;
+    const marker = selected ? "▸ " : "  ";
+    const text = truncatePlain(`${marker}${i + 1}. ${item.title}`, width - 2);
+    const pad = Math.max(0, width - 2 - text.length);
+    const start = lines.length;
+    lines.push(
+      `${selected ? "\x1b[35;1m" : "\x1b[33m"}│${text}${" ".repeat(pad)}│${RESET}`,
+    );
+    for (const detail of detailLines) {
+      const row = `    ${detail}`;
+      const detailPad = Math.max(0, width - 2 - displayWidth(row));
+      lines.push(`\x1b[36m│\x1b[0m${row}${" ".repeat(detailPad)}\x1b[36m│${RESET}`);
+    }
+    spans.push({ item: i, start, end: lines.length - 1 });
+  }
+
+  lines.push(`\x1b[36m└${"─".repeat(width - 2)}┘${RESET}`);
+  lines.push(
+    `\x1b[90m${truncatePlain("click · ↑↓ choose · Enter send · Esc close", width)}${RESET}`,
+  );
+
+  return { lines, spans };
+}
+
+export function suggestionPopupHeight(
+  popup: SuggestionPopupState | null,
+  cols: number,
+  rows: number,
+): number {
+  if (!popup) return 0;
+  return renderSuggestionPopup(popup, cols, rows).lines.length;
+}
+
 const INPUT_BG = "\x1b[48;5;236m";
 const INPUT_FG = "\x1b[97m";
 const INPUT_MAX_CONTENT_ROWS = 5;
@@ -558,63 +1292,60 @@ export function renderInputBox(
   prompt = "❯ ",
 ): { lines: string[]; cursorRow: number; cursorCol: number } {
   const width = Math.max(20, cols);
-  const innerWidth = width;
-  const prefixWidth = prompt.length;
-  const textWidth = Math.max(1, innerWidth - prefixWidth);
+  const prefixWidth = displayWidth(prompt);
+  const textWidth = Math.max(1, width - prefixWidth);
 
   const normalized = normalizeInput(input);
-  const normCursor = normalizedCursor(input, cursor);
+  const normCursor = Math.min(Math.max(0, normalizedCursor(input, cursor)), normalized.length);
   const logicalLines = normalized.split("\n");
 
+  // Wrap by display columns, never between the halves of a grapheme cluster:
+  // a wide character at the edge moves to the next row instead of splitting.
   const visualLines: string[] = [];
-  const lineStarts: number[] = [];
-  const visualStarts: number[] = [];
+  const visualStarts: number[] = []; // code-unit offset of each visual line
   let pos = 0;
 
   for (let li = 0; li < logicalLines.length; li += 1) {
     const line = logicalLines[li];
-    lineStarts.push(pos);
-    visualStarts.push(visualLines.length);
 
     if (line.length === 0) {
+      visualStarts.push(pos);
       visualLines.push("");
     } else {
-      for (let i = 0; i < line.length; i += textWidth) {
-        visualLines.push(line.slice(i, i + textWidth));
+      let chunkStart = 0;
+      let chunkWidth = 0;
+      for (const cluster of graphemeClusters(line)) {
+        const cw = clusterWidth(cluster.text);
+        if (chunkWidth + cw > textWidth && chunkWidth > 0) {
+          visualStarts.push(pos + chunkStart);
+          visualLines.push(line.slice(chunkStart, cluster.start));
+          chunkStart = cluster.start;
+          chunkWidth = 0;
+        }
+        chunkWidth += cw;
       }
+      visualStarts.push(pos + chunkStart);
+      visualLines.push(line.slice(chunkStart));
     }
 
     pos += line.length;
     if (li < logicalLines.length - 1) pos += 1;
   }
 
-  let logicalIndex = 0;
-  for (let li = 0; li < logicalLines.length; li += 1) {
-    const start = lineStarts[li];
-    const end = start + logicalLines[li].length;
-    if (normCursor >= start && normCursor <= end) {
-      logicalIndex = li;
-      break;
-    }
+  // The visual line holding the cursor is the last one that starts at or
+  // before it; the column is the display width of the text in between.
+  let visualIndex = 0;
+  for (let v = 0; v < visualStarts.length; v += 1) {
+    if (visualStarts[v] <= normCursor) visualIndex = v;
+    else break;
   }
-
-  const logicalLine = logicalLines[logicalIndex];
-  const offset = Math.min(
-    Math.max(0, normCursor - lineStarts[logicalIndex]),
-    logicalLine.length,
+  const visualLineStart = visualStarts[visualIndex];
+  const visualLineEnd = visualLineStart + visualLines[visualIndex].length;
+  const cursorOffset = Math.min(Math.max(normCursor, visualLineStart), visualLineEnd);
+  const relativeCursorCol = Math.min(
+    width,
+    1 + prefixWidth + displayWidth(normalized.slice(visualLineStart, cursorOffset)),
   );
-
-  let visualIndex = visualStarts[logicalIndex] + Math.floor(offset / textWidth);
-  let visualOffset = offset % textWidth;
-
-  if (
-    offset === logicalLine.length &&
-    logicalLine.length > 0 &&
-    logicalLine.length % textWidth === 0
-  ) {
-    visualIndex = visualStarts[logicalIndex] + logicalLine.length / textWidth - 1;
-    visualOffset = textWidth;
-  }
 
   const maxContentRows = Math.max(
     1,
@@ -627,7 +1358,6 @@ export function renderInputBox(
     Math.min(visualIndex - visibleRows + 1, totalLines - visibleRows),
   );
   const relativeCursorRow = visualIndex - startLine;
-  const relativeCursorCol = Math.min(width, 1 + prefixWidth + visualOffset);
 
   const lines: string[] = [];
 
@@ -635,10 +1365,9 @@ export function renderInputBox(
     const chunk = visualLines[lineIndex] ?? "";
     const prefix = lineIndex === 0 ? prompt : " ".repeat(prefixWidth);
     const text = prefix + chunk;
-    const clipped = text.length > width ? text.slice(0, width) : text;
-    const padding = Math.max(0, width - clipped.length);
+    const padding = Math.max(0, width - prefixWidth - displayWidth(chunk));
     lines.push(
-      `${INPUT_BG}${INPUT_FG}${clipped}${" ".repeat(padding)}${RESET}`,
+      `${INPUT_BG}${INPUT_FG}${text}${" ".repeat(padding)}${RESET}`,
     );
   }
 
@@ -647,6 +1376,74 @@ export function renderInputBox(
     cursorRow: relativeCursorRow,
     cursorCol: relativeCursorCol,
   };
+}
+
+/**
+ * The pending queued message as a strip rendered just above the input box:
+ * a yellow label (with the shift-↑ hint) plus up to two dim content lines,
+ * so what is waiting for the current turn stays visible without polluting
+ * the transcript.
+ */
+/**
+ * The expanded image preview: a centered box over the chat with the image
+ * decoded to the popup's pixel budget (cols-10 wide, (rows-10)*2 tall).
+ */
+function renderImagePopup(
+  popup: { path: string; crop?: ImageCrop | null; zoom?: number },
+  cols: number,
+  rows: number,
+): string[] {
+  const name = imageBaseName(popup.path);
+  const kitty = imageMode() === "kitty";
+  const pw = kitty ? (cols - 10) * KITTY_PX_PER_COL : cols - 10;
+  const ph = kitty ? (rows - 10) * KITTY_PX_PER_ROW : (rows - 10) * 2;
+  const img = peekImage(popup.path, pw, ph, popup.crop ?? null);
+  const place = kitty ? kittyPlacement(decodeKey(popup.path, pw, ph, popup.crop ?? null)) : null;
+  const boxWidth = Math.max(20, Math.min(cols - 4, ((place?.cols ?? img?.w) ?? 40) + 2));
+  const lines: string[] = [];
+  if (!img) {
+    lines.push(fileBoxTopBorder(`image · ${name}`, boxWidth));
+    lines.push(fileBoxContentLine(`\x1b[90mloading preview…${RESET}`, boxWidth));
+    lines.push(fileBoxBottomBorder("Esc / click to close", boxWidth));
+    return lines;
+  }
+  const zoomed = (popup.zoom ?? 1) > 1 && popup.crop;
+  const pct = ` · ${Math.round((popup.zoom ?? 1) * 100)}%`;
+  lines.push(fileBoxTopBorder(`image · ${name} · ${img.origW}×${img.origH}${zoomed ? pct : ""}`, boxWidth));
+  const maxRows = Math.max(1, rows - 6);
+  if (place) {
+    const inner = Math.max(1, boxWidth - 2);
+    for (let i = 0; i < Math.min(place.rows, maxRows); i += 1) {
+      const content = (i === 0 ? kittyMarker(place) : "") + " ".repeat(place.cols);
+      const pad = " ".repeat(Math.max(0, inner - place.cols));
+      lines.push(`${FILE_BOX_BORDER}│${content}${pad}${RESET}${FILE_BOX_BORDER}│${RESET}`);
+    }
+  } else {
+    for (const row of renderHalfBlocks(img).slice(0, maxRows)) {
+      lines.push(fileBoxContentLine(row, boxWidth));
+    }
+  }
+  // Footers truncate from the tail, so lead with the state-dependent hint.
+  const footer = zoomed
+    ? `arrows pan · +/-/0 zoom${pct} · o open · Esc / click to close`
+    : "o open · Esc / click to close";
+  lines.push(fileBoxBottomBorder(footer, boxWidth));
+  return lines;
+}
+
+function renderQueued(queued: string, cols: number): string[] {
+  const out = [`\x1b[33m\u23ce queued  (shift-\u2191 to edit)${RESET}`];
+  const parts = queued
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  for (const part of parts.slice(0, 2)) {
+    out.push(`\x1b[90m  ${truncatePlain(part, cols - 2)}${RESET}`);
+  }
+  if (parts.length > 2) {
+    out.push(`\x1b[90m  ${truncatePlain(`\u2026 +${parts.length - 2} more line(s)`, cols - 2)}${RESET}`);
+  }
+  return out;
 }
 
 export function renderScreen(state: ScreenState): {
@@ -661,21 +1458,95 @@ export function renderScreen(state: ScreenState): {
   const lines: string[] = [renderHeader(state.config, cols)];
 
   if (state.menu?.open) {
-    const menu = renderMenu(state.menu, cols);
+    const menu = renderMenu(state.menu, cols, rows);
+    // Vertically center the popup between the header and the help/status rows.
+    const area = Math.max(1, rows - 3);
+    const top = Math.max(0, Math.floor((area - menu.lines.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
     for (const line of menu.lines) {
       if (lines.length < rows - 2) lines.push(line);
     }
     while (lines.length < rows - 2) lines.push("");
-    lines.push(`\x1b[90m${truncatePlain("Tab / ↑↓ select · Enter save · Esc close", cols)}${RESET}`);
+    lines.push(
+      `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · Enter save · Esc close", cols)}${RESET}`,
+    );
     lines.push(renderStatus(state, cols));
 
-    const cursorRow = Math.min(rows - 1, 2 + state.menu.index);
-    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions: [], scrollbar: null };
+    // Map popup-local hit regions to absolute screen rows for mouse support.
+    const clickRegions: ClickRegion[] = [];
+    for (const region of menu.regions) {
+      const screenRow = 1 + top + region.row + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      clickRegions.push({
+        start: screenRow,
+        end: screenRow,
+        xStart: region.xStart,
+        xEnd: region.xEnd,
+        entryIndex: -1,
+        menuGroup: region.group,
+        menuField: region.field,
+      });
+    }
+
+    const cursorRow = Math.min(rows - 2, 1 + top + menu.cursorRow + 1);
+    return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions, scrollbar: null };
   }
 
+  // Expanded image preview: centered over the chat area, like the menu popup.
+  if (state.imagePopup) {
+    const pop = renderImagePopup(state.imagePopup, cols, rows);
+    const area = Math.max(1, rows - 3);
+    const top = Math.max(0, Math.floor((area - pop.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
+    for (const line of pop) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+    lines.push(
+      `\x1b[90m${truncatePlain("Esc or click anywhere to close", cols)}${RESET}`,
+    );
+    lines.push(renderStatus(state, cols));
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [], scrollbar: null };
+  }
+
+  // Resume-session picker: centered over the chat area, like the menu popup.
+  if (state.sessionPopup) {
+    const pop = renderSessionPopup(state.sessionPopup, cols, rows);
+    const area = Math.max(1, rows - 3);
+    const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
+    for (const line of pop.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+
+    // Map popup-local hit regions to absolute screen rows for mouse support.
+    const clickRegions: ClickRegion[] = [];
+    for (const region of pop.regions) {
+      const screenRow = 1 + top + region.row + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      clickRegions.push({
+        start: screenRow,
+        end: screenRow,
+        entryIndex: -1,
+        sessionIndex: region.index,
+      });
+    }
+
+    lines.push(
+      `\x1b[90m${truncatePlain("↑↓ select · Enter resume · Esc close", cols)}${RESET}`,
+    );
+    lines.push(renderStatus(state, cols));
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions, scrollbar: null };
+  }
+
+  const suggestionPopup =
+    !state.filePopup && state.suggestions
+      ? renderSuggestionPopup(state.suggestions, cols, rows)
+      : null;
   const popupLines = state.filePopup
     ? renderFilePopup(state.filePopup, cols, rows)
-    : [];
+    : (suggestionPopup?.lines ?? []);
   const inputBox = state.confirm
     ? renderInputBox(
         `? ${state.confirm} [y/N] `,
@@ -686,15 +1557,23 @@ export function renderScreen(state: ScreenState): {
       )
     : renderInputBox(state.input, state.cursor, cols, rows);
 
-  const transcriptDetails = renderTranscriptDetailed(state.entries, cols, state.config);
+  // Queued messages sit just above the input box; shift-↑ moves them back
+  // for editing (see handleKey). The transcript gives up those rows.
+  const queueLines = state.queued?.trim() ? renderQueued(state.queued, cols) : [];
+
+  const area = Math.max(
+    0,
+    rows - 2 - popupLines.length - inputBox.lines.length - queueLines.length,
+  );
+  const transcriptDetails =
+    state.transcript ?? fitTranscript(state.entries, cols, state.config, area);
   const transcript = transcriptDetails.lines;
-  const area = Math.max(0, rows - 2 - popupLines.length - inputBox.lines.length);
   const maxOffset = Math.max(0, transcript.length - area);
   const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
   const start = Math.max(0, transcript.length - area - offset);
   const visibleCount = Math.min(area, Math.max(0, transcript.length - start));
 
-  const showBar = maxOffset > 0 && visibleCount > 0;
+  const showBar = transcriptDetails.showBar && visibleCount > 0;
   const thumbLen = showBar
     ? Math.max(1, Math.round((visibleCount / transcript.length) * visibleCount))
     : 0;
@@ -739,11 +1618,32 @@ export function renderScreen(state: ScreenState): {
     }
   }
 
-  const beforeInput = rows - 1 - inputBox.lines.length;
-  for (const line of popupLines) {
-    if (lines.length < beforeInput) lines.push(line);
+  const beforeInput = rows - 1 - inputBox.lines.length - queueLines.length;
+  const popupStart = Math.max(lines.length, beforeInput - popupLines.length);
+  while (lines.length < popupStart) lines.push("");
+  if (suggestionPopup) {
+    for (let i = 0; i < popupLines.length; i += 1) {
+      if (lines.length >= beforeInput) break;
+      const span = suggestionPopup.spans.find(
+        (candidate) => i >= candidate.start && i <= candidate.end,
+      );
+      if (span) {
+        clickRegions.push({
+          start: lines.length + 1,
+          end: lines.length + 1,
+          entryIndex: -1,
+          suggestionIndex: span.item,
+        });
+      }
+      lines.push(popupLines[i]);
+    }
+  } else {
+    for (const line of popupLines) {
+      if (lines.length < beforeInput) lines.push(line);
+    }
   }
   while (lines.length < beforeInput) lines.push("");
+  for (const line of queueLines) lines.push(line);
 
   const inputStart = lines.length;
   for (const line of inputBox.lines) lines.push(line);

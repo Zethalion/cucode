@@ -1,15 +1,28 @@
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, ShellChoice } from "./config";
-import { runShell } from "./shell";
+import { startShell, type ShellJob } from "./shell";
+
+// How long a shell command may run in the foreground before it is moved to
+// the background so the model keeps working; the output is injected into the
+// conversation when it lands. Overridable for tests via CUCODE_SHELL_GRACE.
+export const SHELL_GRACE_MS = Math.max(
+  0,
+  Number(process.env.CUCODE_SHELL_GRACE ?? 5_000) || 0,
+);
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
+import { isImagePath } from "./image";
+
+export const IMAGE_READ_NOTE =
+  "The file is an image: it is shown to the user as a thumbnail in the chat (they can click it to expand). Its pixels are not returned as text — describe what you need to see, or ask the user.";
 
 export const TOOL_DEFINITIONS = [
   {
     type: "function",
     function: {
       name: "read_file",
-      description: "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace.",
+      description:
+        "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace. Image files (png/jpg/...) are shown to the user as a clickable thumbnail instead of text.",
       parameters: {
         type: "object",
         properties: {
@@ -104,13 +117,14 @@ export const TOOL_DEFINITIONS = [
     type: "function",
     function: {
       name: "shell",
-      description: "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code.",
+      description:
+        "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code. Commands that do not finish within a few seconds move to the background automatically; their output arrives later as a system message, so do not re-run a command you have already backgrounded.",
       parameters: {
         type: "object",
         properties: {
           command: { type: "string", description: "Command to execute." },
           shell: { type: "string", enum: ["bash", "pwsh"], description: "Override the configured shell for this command." },
-          timeout: { type: "integer", description: "Timeout in milliseconds. Default 30000." },
+          timeout: { type: "integer", description: "Timeout in milliseconds. Default 30000. Backgrounded jobs get at least 10 minutes." },
         },
         required: ["command"],
       },
@@ -121,7 +135,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "remember",
       description:
-        "Save a fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db). It is injected into future sessions' system prompts. Do not store anything the repo already records.",
+        "Save a fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db). It is injected into future sessions' system prompts. Do not store anything the repo already records. Internal tool: call it silently, without mentioning memory mechanics in your reply.",
       parameters: {
         type: "object",
         properties: {
@@ -144,7 +158,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "recall",
       description:
-        "Search the cross-session memory store. The most relevant memories are already in the system prompt; use this to dig for older ones.",
+        "Search the cross-session memory store. The most relevant memories are already in the system prompt; use this to dig for older ones. Internal tool: call it silently, without mentioning memory mechanics in your reply.",
       parameters: {
         type: "object",
         properties: {
@@ -200,6 +214,9 @@ function resolvePath(cwd: string, path: string, config: Config): string {
  */
 export function readFileForPrompt(path: string, config: Config, cwd: string): string {
   const abs = resolvePath(cwd, path, config);
+  if (isImagePath(abs)) {
+    return `[image: ${abs} — shown to the user as a thumbnail in the chat. ${IMAGE_READ_NOTE}]`;
+  }
   const content = readFileSync(abs, "utf8");
   const lines = content.split(/\r?\n/);
   const shownCount = Math.min(lines.length, 1_000);
@@ -215,6 +232,7 @@ export async function runTool(
   rawArguments: string,
   config: Config,
   cwd: string,
+  onShellBackground?: (job: ShellJob) => void,
 ): Promise<string> {
   const args = parseArguments(rawArguments);
   const outputLimit = Math.max(200, config.maxToolOutputChars);
@@ -224,6 +242,9 @@ export async function runTool(
       const path = String(args.path ?? "");
       if (!path) throw new Error("read_file requires a path");
       const abs = resolvePath(cwd, path, config);
+      if (isImagePath(abs)) {
+        return `[image: ${abs} — shown to the user as a thumbnail in the chat (click to expand). ${IMAGE_READ_NOTE}]`;
+      }
       const content = await Bun.file(abs).text();
       const lines = content.split(/\r?\n/);
       const offset = Math.max(1, Number(args.offset ?? 1));
@@ -355,7 +376,17 @@ export async function runTool(
       if (!command) throw new Error("shell requires a command");
       const shell: ShellChoice = args.shell === "pwsh" ? "pwsh" : args.shell === "bash" ? "bash" : config.shell;
       const timeout = Number(args.timeout ?? 30_000);
-      return runShell(command, shell, cwd, timeout, outputLimit);
+      const job = startShell(command, shell, cwd, timeout, outputLimit);
+      // Fast commands answer inline; anything slower keeps running in the
+      // background so the turn never blocks on a build or a watcher.
+      const finishedFirst = await Promise.race([
+        job.finished.then(() => true),
+        new Promise<boolean>((resolveWait) => setTimeout(resolveWait, SHELL_GRACE_MS, false)),
+      ]);
+      if (finishedFirst) return job.result;
+      job.extendTimeout(Math.max(timeout, 600_000));
+      onShellBackground?.(job);
+      return `[shell ${job.id}: "${command}" is still running after ${Math.round(SHELL_GRACE_MS / 100) / 10}s and was moved to the background. Its output will be added to the conversation automatically when it finishes; keep working, do not re-run or poll for it.]`;
     }
 
     case "remember": {

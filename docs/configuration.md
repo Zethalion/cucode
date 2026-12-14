@@ -58,6 +58,7 @@ re-reads it (plus the environment) while keeping the current session alive.
 | `debugChannels` | api, stream, tool, compaction, queue, turn |
 | `memoryEnabled` | true |
 | `memoryMaxChars` | 4,000 |
+| `ambiguousWide` | false |
 
 ## Environment overrides
 
@@ -73,6 +74,7 @@ CUCODE_GIT_BASH
 CUCODE_PWSH
 CUCODE_REASONING_IN_CONTEXT
 CUCODE_SHOW_REASONING
+CUCODE_AMBIGUOUS_WIDE
 CUCODE_SHELL_MODE
 CUCODE_ALLOW_OUTSIDE_WORKSPACE
 CUCODE_MAX_STEPS

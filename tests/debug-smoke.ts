@@ -55,11 +55,11 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("debug test\r");
+proc.terminal!.write("debug test\r");
 await wait(900);
-proc.terminal.write("/debug show\r");
+proc.terminal!.write("/debug show\r");
 await wait(300);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 

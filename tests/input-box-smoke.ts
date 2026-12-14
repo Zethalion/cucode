@@ -25,9 +25,9 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("x".repeat(150));
+proc.terminal!.write("x".repeat(150));
 await wait(400);
-proc.terminal.write("\x03");
+proc.terminal!.write("\x03");
 await proc.exited;
 
 const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");

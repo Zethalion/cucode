@@ -75,7 +75,7 @@ const proc = Bun.spawn(["bun", main], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("read big.txt\r");
+proc.terminal!.write("read big.txt\r");
 await wait(2500);
 
 const topY = 6;
@@ -84,18 +84,18 @@ const cleanScreen = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const collapsedShown = cleanScreen.includes("LMB expand");
 const baseline = output.length;
 
-proc.terminal.write(`\x1b[<0;5;${topY}M`);
+proc.terminal!.write(`\x1b[<0;5;${topY}M\x1b[<0;5;${topY}m`);
 await wait(300);
 const afterExpand = output.slice(baseline);
 const expandedShown = afterExpand.includes("LMB collapse");
 
 const baseline2 = output.length;
-proc.terminal.write(`\x1b[<0;5;${topY}M`);
+proc.terminal!.write(`\x1b[<0;5;${topY}M\x1b[<0;5;${topY}m`);
 await wait(300);
 const afterCollapse = output.slice(baseline2);
 const collapsedAgain = afterCollapse.includes("LMB expand");
 
-proc.terminal.write("\x03");
+proc.terminal!.write("\x03");
 await proc.exited;
 server.stop();
 

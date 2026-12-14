@@ -61,11 +61,11 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("first prompt\r");
+proc.terminal!.write("first prompt\r");
 await new Promise((resolve) => setTimeout(resolve, 1500));
-proc.terminal.write("second prompt\r");
+proc.terminal!.write("second prompt\r");
 await new Promise((resolve) => setTimeout(resolve, 1500));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -79,3 +79,5 @@ console.log("reasoning in context:", hasReasoningContext);
 console.log("reasoning shown:", clean.includes("secret thought"));
 console.log("first answer shown:", clean.includes("First answer"));
 console.log("second answer:", clean.includes("Second answer"));
+
+export {};

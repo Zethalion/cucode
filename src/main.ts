@@ -1,18 +1,52 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
+import { readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import {
+  IMAGE_THUMB_H,
+  IMAGE_THUMB_W,
+  imageCropFor,
+  imageKnown,
+  isImagePath,
+  loadImage,
+  peekImage,
+} from "./image";
+import type { ImageCrop, PixelData } from "./image";
+import { decodeKey } from "./image";
+import {
+  KITTY_DELETE_VIEWPORT,
+  KITTY_PX_PER_COL,
+  KITTY_PX_PER_ROW,
+  KITTY_QUERY,
+  expandKittyMarkers,
+  imageMode,
+  kittyCleanup,
+  kittyPlacement,
+  kittyRecord,
+  kittyTransmitFrames,
+  parseKittyReply,
+  setImageMode,
+} from "./graphics";
+import { Worker } from "node:worker_threads";
 
 import { CONFIG_FILE, loadConfig, saveConfig, type Config } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
-import { isDangerousCommand } from "./shell";
+import { isDangerousCommand, type ShellJob } from "./shell";
 import { redactSecrets } from "./redact";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import {
+  appendSessionEntry,
   appendSessionLog,
+  clearSessionEntries,
   createSession,
   findSessions,
+  heuristicTitle,
+  isDefaultSessionName,
   readAllSessions,
+  readSessionEntries,
   saveSession,
+  seedSessionEntries,
   sessionFilePath,
   sessionLogLines,
   sessionLogPath,
@@ -53,19 +87,30 @@ import {
   updateMemory,
 } from "./memory";
 import {
+  applySelection,
+  extractSelectedText,
+  formatToolCall,
   filePopupHeight,
+  fitTranscript,
   renderInputBox,
   renderScreen,
-  renderTranscript,
+  renderTranscriptDetailed,
   rowUpdate,
+  suggestionPopupHeight,
   type ClickRegion,
   type Entry,
   type FilePopupState,
   type MenuField,
   type MenuState,
   type ScrollbarInfo,
+  type ScreenSelection,
+  type SessionPopupState,
+  type SuggestionItem,
+  type SuggestionPopupState,
+  type TranscriptRender,
 } from "./ui";
 import { decodeKeys, type Key } from "./keys";
+import { nextCluster, prevCluster, setAmbiguousWide, snapToCluster } from "./text";
 
 const SLASH_COMMANDS = [
   "help",
@@ -128,12 +173,89 @@ interface AppState {
   menu: MenuState | null;
   confirm: ConfirmState | null;
   filePopup: FilePopupState | null;
+  suggestions: SuggestionPopupState | null;
+  /** Expanded image preview shown over the chat; any click or Esc closes it. */
+  imagePopup: { path: string; crop: ImageCrop | null; zoom: number; cx: number; cy: number } | null;
+  /** Resume-session picker; centered over the chat like the config menu. */
+  sessionPopup: SessionPopupState | null;
   abort: AbortController | null;
   firstTokenAt: number | null;
   outputTokens: number;
+  /** Bumped whenever `entries` mutates; keys the memoized transcript render. */
+  entriesRev: number;
+  /** Count of logged entries evicted from the in-memory window (paging floor). */
+  pagedBase: number;
 }
 
 let config: Config = loadConfig();
+
+// The text-measurement module counts ambiguous-width characters per this
+// setting; re-applied whenever the config is saved or reloaded.
+setAmbiguousWide(config.ambiguousWide);
+
+// Mouse reporting (clicks, wheel, box toggles) is mutually exclusive with the
+// terminal's native drag-select + right-click copy; the config toggle flips
+// the DEC modes live so the user can copy text without restarting.
+function applyMouseCapture(): void {
+  process.stdout.write(
+    config.mouseCapture
+      ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+      : "\x1b[?1006l\x1b[?1002l\x1b[?1000l",
+  );
+}
+
+// In-app text selection: LMB or RMB press arms a drag; dragging highlights the
+// rectangle (inverse video) and releasing copies it to the clipboard. A plain
+// left click (no drag) runs the normal click action; a plain right click
+// re-copies the standing selection. This keeps select+copy working even while
+// mouse capture is on.
+let selection: ScreenSelection | null = null;
+let selecting = false;
+let selectionDragged = false;
+let pendingClick: { x: number; y: number } | null = null;
+/** Right-button drag start point; the selection only forms once a drag moves. */
+let rmbAnchor: { x: number; y: number } | null = null;
+/** The last drawn screen rows (pre-highlight), for text extraction. */
+let screenLines: string[] = [];
+
+// Transient status-row notice (copy confirmations and similar ephemera). It
+// lives on the bottom status line instead of the chat transcript and expires
+// on its own, so it never shifts the conversation.
+let statusNote: string | null = null;
+let statusNoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+// True while the armed-ESC hint is the standing (untimed) notice: any other
+// note replaces it, and disarming the interrupt clears it.
+let escHintShown = false;
+
+function setStatusNote(text: string, ms = 4000): void {
+  // The status row is a single line, so fold newlines and repeated spaces.
+  statusNote = text.replace(/\s+/g, " ").trim();
+  if (statusNoteTimer) {
+    clearTimeout(statusNoteTimer);
+    statusNoteTimer = null;
+  }
+  // ms <= 0 keeps the note up until the next one replaces it: used for the
+  // armed-ESC hint, which stays valid as long as the arm is.
+  if (ms > 0) {
+    escHintShown = false;
+    statusNoteTimer = setTimeout(() => {
+      statusNote = null;
+      statusNoteTimer = null;
+      drawNow();
+    }, ms);
+  }
+  drawNow();
+}
+
+function clearStatusNote(): void {
+  statusNote = null;
+  if (statusNoteTimer) {
+    clearTimeout(statusNoteTimer);
+    statusNoteTimer = null;
+  }
+  drawNow();
+}
 
 const state: AppState = {
   entries: [],
@@ -151,19 +273,38 @@ const state: AppState = {
   menu: null,
   confirm: null,
   filePopup: null,
+  suggestions: null,
+  imagePopup: null,
+  sessionPopup: null,
   abort: null,
   firstTokenAt: null,
   outputTokens: 0,
+  entriesRev: 0,
+  pagedBase: 0,
 };
 
 state.tokensUsed = estimateContextTokens(state.messages);
 setMemorySource(state.session.name);
 applySystemPrompt();
 let compacting = false;
+// Session auto-naming state: "default" = still the generated timestamp name,
+// "heuristic" = titled from the first prompt (a model call may refine it),
+// "model" = titled by the model, "manual" = user renamed it (auto stops).
+type TitleState = "default" | "heuristic" | "model" | "manual";
+let titleState: TitleState = "default";
 let escPending = false;
 let fileIndex: string[] | null = null;
 
 const FILE_POPUP_LIMIT = 10;
+
+// Memory tools are an internal mechanism: their calls/results stay in the message
+// history the model sees, but are never rendered in the user-facing transcript.
+const MEMORY_TOOLS = new Set(["remember", "recall"]);
+
+// Call-argument blobs longer than this render as a collapsed box (matching the
+// tool-result boxes' FILE_BOX_MAX_LINES preview budget) instead of flooding the
+// transcript with e.g. a 200-line write_file content argument.
+const CALL_BOX_LINE_LIMIT = 8;
 
 function logAction(event: string, data?: unknown): void {
   actionCall(event, data);
@@ -205,6 +346,7 @@ function saveCurrentSession(): void {
     tokensUsed: state.tokensUsed,
     messages: state.messages,
     entries: state.entries,
+    pagedBase: state.pagedBase,
     history: state.history,
     queue: state.queue,
   };
@@ -220,6 +362,7 @@ function restoreSession(record: SessionRecord): void {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+  titleState = isDefaultSessionName(record.name) ? "default" : "manual";
 
   state.messages = record.messages.length
     ? record.messages
@@ -228,6 +371,13 @@ function restoreSession(record: SessionRecord): void {
   state.messages[0] = { role: "system", content: systemPromptText() };
   setMemorySource(record.name);
   state.entries = record.entries;
+  state.pagedBase = record.pagedBase ?? 0;
+  if (state.pagedBase === 0 && record.entries.length) {
+    // Pre-windowing session: the record holds the full history, so seed the
+    // append-only log from it; eviction can then page everything back.
+    seedSessionEntries(record.id, record.entries);
+  }
+  bumpTranscript();
   state.history = record.history;
   state.queue = record.queue;
   state.tokensUsed = record.tokensUsed || estimateContextTokens(state.messages);
@@ -236,9 +386,69 @@ function restoreSession(record: SessionRecord): void {
   state.scrollOffset = 0;
   state.historyIndex = state.history.length;
   state.filePopup = null;
+  state.sessionPopup = null;
   state.confirm = null;
   state.abort = null;
   compacting = false;
+}
+
+/**
+ * After the first exchange of an auto-named session, ask the model for a
+ * short title in the background. The heuristic name (cut from the first
+ * prompt) is already in place, so a failure here is silent — and a manual
+ * rename or session switch while the call is in flight wins.
+ */
+function refineSessionTitle(): void {
+  if (titleState !== "heuristic") return;
+  titleState = "model";
+
+  const sessionId = state.session.id;
+  const expectedName = state.session.name;
+  const firstUser = state.messages.find((m) => m.role === "user");
+  if (!firstUser) return;
+  let lastAssistant: ChatMessage | undefined;
+  for (const m of state.messages) if (m.role === "assistant") lastAssistant = m;
+
+  void (async () => {
+    try {
+      const result = await streamChat({
+        config,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You title coding-agent sessions. Reply with ONLY a short title: " +
+              "2-6 words, lowercase, no quotes, no trailing punctuation.",
+          },
+          {
+            role: "user",
+            content:
+              `First prompt:\n${String(firstUser.content).slice(0, 600)}\n\n` +
+              `Assistant reply:\n${String(lastAssistant?.content ?? "").slice(0, 400)}`,
+          },
+        ],
+        tools: [],
+      });
+      const raw = (result.content || result.reasoning || "").trim();
+      const title = raw
+        .split(/\r?\n/)[0]
+        .replace(/^["'`\s]+|["'`\s.]+$/g, "")
+        .slice(0, 60)
+        .trim();
+      if (!title) return;
+      // A session switch or a manual /session name while we were asking wins.
+      if (state.session.id !== sessionId || state.session.name !== expectedName) return;
+      state.session.name = title;
+      titleState = "model";
+      setMemorySource(title);
+      saveCurrentSession();
+      logAction("session_autotitle", { source: "model", title });
+      debugCall(config, "session", "autotitle", { source: "model", title });
+      drawNow();
+    } catch {
+      // Keep the heuristic title; auto-naming already improved on the timestamp.
+    }
+  })();
 }
 
 function startNewSession(name?: string): void {
@@ -248,9 +458,13 @@ function startNewSession(name?: string): void {
   }
 
   state.session = createSession(name);
+  titleState = name?.trim() ? "manual" : "default";
   state.messages = [{ role: "system", content: systemPromptText() }];
   setMemorySource(state.session.name);
   state.entries = [];
+  state.pagedBase = 0;
+  clearSessionEntries(state.session.id);
+  bumpTranscript();
   state.history = [];
   state.historyIndex = 0;
   state.queue = [];
@@ -258,6 +472,7 @@ function startNewSession(name?: string): void {
   state.speed = null;
   state.scrollOffset = 0;
   state.filePopup = null;
+  state.sessionPopup = null;
   state.confirm = null;
   state.abort = null;
   compacting = false;
@@ -265,6 +480,69 @@ function startNewSession(name?: string): void {
   saveCurrentSession();
   logAction("session_start", { id: state.session.id, name: state.session.name });
   info(`New session ${state.session.name} (${state.session.id}).`);
+  drawNow();
+}
+
+/** Format a session timestamp for the picker rows ("2026-12-13 23:57"). */
+function formatSessionTime(iso: string): string {
+  return iso.length >= 16 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso || "unknown";
+}
+
+/** How many sessions the resume picker lists (newest first). */
+const SESSION_PICKER_LIMIT = 20;
+
+/** Open the centered resume-session picker over the chat. */
+function openSessionPopup(sessions: SessionRecord[]): void {
+  state.sessionPopup = {
+    index: 0,
+    items: sessions.slice(0, SESSION_PICKER_LIMIT).map((session) => ({
+      id: session.id,
+      name: session.name,
+      updated: formatSessionTime(session.updatedAt),
+      model: session.model,
+      // The stored system message is not a conversation turn.
+      messages: Math.max(0, session.messages.length - 1),
+      current: session.id === state.session.id,
+    })),
+  };
+  drawNow();
+}
+
+function closeSessionPopup(): void {
+  state.sessionPopup = null;
+  drawNow();
+}
+
+function moveSessionPopup(step: number): void {
+  const popup = state.sessionPopup;
+  if (!popup || popup.items.length === 0) return;
+  const n = popup.items.length;
+  popup.index = (popup.index + step + n) % n;
+  drawNow();
+}
+
+/** Resume the highlighted picker row; re-reads the record from disk. */
+function acceptSessionPopup(): void {
+  const popup = state.sessionPopup;
+  if (!popup || popup.items.length === 0) {
+    closeSessionPopup();
+    return;
+  }
+  const item = popup.items[Math.min(popup.index, popup.items.length - 1)];
+  state.sessionPopup = null;
+  const record = readAllSessions().find((session) => session.id === item.id);
+  if (!record) {
+    info(`Session ${item.id} is no longer on disk.`);
+    return;
+  }
+  applyResumedSession(record);
+}
+
+function applyResumedSession(chosen: SessionRecord): void {
+  restoreSession(chosen);
+  saveCurrentSession();
+  logAction("session_resume", { id: chosen.id, name: chosen.name });
+  info(`Resumed session ${chosen.name} (${chosen.id}).`);
   drawNow();
 }
 
@@ -280,9 +558,17 @@ function resumeSession(arg: string): void {
     return;
   }
 
+  // A bare /resume (or bare --resume) opens the picker instead of silently
+  // resuming the globally newest snapshot: the sessions dir is shared across
+  // projects and smoke tests, so "latest" is often a mock test session.
+  if (!arg) {
+    openSessionPopup(sessions);
+    return;
+  }
+
   let chosen: SessionRecord | undefined;
 
-  if (!arg || arg.toLowerCase() === "last") {
+  if (arg.toLowerCase() === "last") {
     chosen = sessions[0];
   } else {
     const matches = findSessions(arg, sessions);
@@ -291,13 +577,8 @@ function resumeSession(arg: string): void {
       return;
     }
     if (matches.length > 1) {
-      info(
-        "Multiple sessions match:\n" +
-          matches
-            .slice(0, 10)
-            .map((session) => `  ${session.id}  ${session.name}`)
-            .join("\n"),
-      );
+      // Ambiguous: let the user pick from the matches instead of guessing.
+      openSessionPopup(matches);
       return;
     }
     chosen = matches[0];
@@ -308,11 +589,7 @@ function resumeSession(arg: string): void {
     return;
   }
 
-  restoreSession(chosen);
-  saveCurrentSession();
-  logAction("session_resume", { id: chosen.id, name: chosen.name });
-  info(`Resumed session ${chosen.name} (${chosen.id}).`);
-  drawNow();
+  applyResumedSession(chosen);
 }
 
 function ensureFileIndex(): string[] {
@@ -409,6 +686,66 @@ function acceptFilePopup(submitAfter = false): void {
   } else {
     drawInputOnly();
   }
+}
+
+/**
+ * Extract the numbered direction choices from an assistant reply so they can be
+ * offered as a clickable popup above the input box. The system prompt asks the
+ * model for at most 4 suggestions, so we cap the list at 4 and ignore replies
+ * with fewer than 2 items (a lone numbered line is prose, not a menu). The
+ * matched lines are also removed from `stripped` so the transcript shows the
+ * prose only — the choices live in the popup, not twice on screen.
+ */
+function parseSuggestions(text: string): { items: SuggestionItem[]; stripped: string } {
+  const items: SuggestionItem[] = [];
+  const kept: string[] = [];
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\d{1})[.)]\s+(\S.*)$/.exec(line);
+    if (match && items.length < 4) {
+      const label = match[2].replace(/\*\*/g, "").trim();
+      if (label) {
+        items.push(splitSuggestion(label));
+        continue;
+      }
+    }
+    // An indented follow-up line belongs to the last choice: fold it into
+    // that choice's explanation instead of leaving it in the prose.
+    if (items.length && /^\s{2,}\S/.test(line)) {
+      const last = items[items.length - 1];
+      const extra = line.trim().replace(/^[-*]\s+/, "");
+      last.detail = last.detail ? `${last.detail} ${extra}` : extra;
+      continue;
+    }
+    kept.push(line);
+  }
+  if (items.length < 2) return { items: [], stripped: text };
+  return { items, stripped: kept.join("\n").trim() };
+}
+
+/**
+ * Split a choice line into title and explanation. Models write choices as
+ * "Title — because…" or "Title: because…"; without a separator the whole
+ * line is the title and the popup shows no subline.
+ */
+function splitSuggestion(label: string): SuggestionItem {
+  const match = /^(.{2,60}?)\s*(?:[—–]{1,2}|-{1,2}|:)\s+(.+)$/.exec(label);
+  if (match?.[2]) return { title: match[1].trim(), detail: match[2].trim() };
+  return { title: label, detail: "" };
+}
+
+function acceptSuggestion(index: number): void {
+  const popup = state.suggestions;
+  if (!popup) return;
+  const selected = popup.items[index] ?? popup.items[popup.index];
+  if (!selected) return;
+  const prompt = selected.detail
+    ? `${selected.title} — ${selected.detail}`
+    : selected.title;
+  logAction("suggestion_accepted", { index, text: redactSecrets(prompt, config) });
+  state.suggestions = null;
+  state.input = prompt;
+  state.cursor = prompt.length;
+  submit();
 }
 
 function formatConversationForSummary(messages: ChatMessage[]): string {
@@ -569,7 +906,7 @@ async function compactNow(): Promise<void> {
       before,
       after: state.tokensUsed,
     });
-    info(
+    chatNote(
       `Compaction complete: ${before.toLocaleString("en-US")} -> ` +
         `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
     );
@@ -580,7 +917,7 @@ async function compactNow(): Promise<void> {
     debugCall(config, "compaction", "manual_error", {
       message: (error as Error).message,
     });
-    info(`Compaction failed: ${(error as Error).message}`);
+    chatNote(`Compaction failed: ${(error as Error).message}`);
   } finally {
     compacting = false;
     saveCurrentSession();
@@ -607,20 +944,229 @@ function rows(): number {
   return Math.max(8, Number(process.stdout.rows) || Number(process.env.LINES) || 30);
 }
 
-function maxScrollOffset(): number {
-  const transcript = renderTranscript(state.entries, cols(), config);
-  const popupHeight = filePopupHeight(state.filePopup, cols(), rows());
+/**
+ * Transcript render cache. Scrolling only changes the viewport slice, so the
+ * rendered lines are memoized per (entries revision, width, config) and
+ * re-slicing them is O(viewport). Without this every scroll keystroke
+ * re-rendered the entire history — several times per keypress, which is what
+ * made long sessions crawl.
+ */
+interface TranscriptCache {
+  key: string;
+  full: TranscriptRender;
+  narrow: TranscriptRender | null;
+}
+
+let transcriptCache: TranscriptCache | null = null;
+
+/** In-memory transcript window: older lines are evicted and paged from the log. */
+const TRANSCRIPT_WINDOW_LINES = 500;
+const PAGING_BATCH_LINES = 500;
+
+function bumpTranscript(): void {
+  state.entriesRev += 1;
+}
+
+/** Push a finalized entry: memory + append-only log + cache invalidation. */
+function addEntry(entry: Entry): void {
+  state.entries.push(entry);
+  appendSessionEntry(state.session.id, entry);
+  bumpTranscript();
+}
+
+function getTranscriptRender(c: number, area: number): TranscriptRender {
+  const key =
+    `${state.entriesRev}|${c}|${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}`;
+  if (!transcriptCache || transcriptCache.key !== key) {
+    const full = renderTranscriptDetailed(state.entries, c, config);
+    transcriptCache = { key, full: { ...full, width: c, showBar: false }, narrow: null };
+  }
+  const cache = transcriptCache;
+  if (area <= 0 || cache.full.lines.length <= area) return cache.full;
+  if (!cache.narrow) {
+    const narrower = renderTranscriptDetailed(state.entries, Math.max(1, c - 2), config);
+    cache.narrow = { ...narrower, width: Math.max(1, c - 2), showBar: true };
+  }
+  return cache.narrow;
+}
+
+/**
+ * Keep memory bounded: once the user is back at the live bottom, entries
+ * whose lines have scrolled far above the viewport are dropped from
+ * state.entries. They remain in the append-only .entries log and page back
+ * in on scroll-up. evictFloor protects entries of the in-flight step that
+ * have not been logged yet.
+ */
+let evictFloor = 0;
+
+/**
+ * Streaming entries are pushed empty and mutated per chunk; they join the
+ * append-only log only once their text is final (step end or turn abort).
+ */
+let pendingStepEntries: Entry[] = [];
+
+function flushStepEntries(): void {
+  for (const entry of pendingStepEntries) appendSessionEntry(state.session.id, entry);
+  pendingStepEntries = [];
+  evictFloor = 0;
+}
+
+function maybeEvict(): void {
+  if (state.scrollOffset !== 0) return; // reading history: don't pull the rug
+  const cache = transcriptCache;
+  if (!cache) return;
+  const { lines, ranges } = cache.full;
+  if (lines.length <= TRANSCRIPT_WINDOW_LINES || ranges.length < 2) return;
+  const target = lines.length - TRANSCRIPT_WINDOW_LINES;
+  let idx = ranges.length - 1;
+  for (let i = 1; i < ranges.length; i += 1) {
+    if (ranges[i].start >= target) {
+      idx = i;
+      break;
+    }
+  }
+  const cut = Math.min(ranges[idx].entryIndex, evictFloor);
+  if (cut <= 0) return;
+  state.entries = state.entries.slice(cut);
+  state.pagedBase += cut;
+  lastTranscriptLength = Math.max(0, lastTranscriptLength - ranges[idx].start);
+  bumpTranscript();
+}
+
+/**
+ * Page older history back into memory from the append-only entry log.
+ * Returns the number of lines added above the current window.
+ */
+function loadOlderEntries(): number {
+  if (state.pagedBase <= 0) return 0;
+  const log = readSessionEntries(state.session.id);
+  const to = Math.min(state.pagedBase, log.length);
+  if (to <= 0) {
+    state.pagedBase = 0;
+    return 0;
+  }
+  const c = cols();
+  let from = to;
+  let addedLines = 0;
+  const batch: Entry[] = [];
+  while (from > 0 && addedLines < PAGING_BATCH_LINES) {
+    const entry = log[from - 1];
+    if (!entry) break;
+    batch.unshift(entry);
+    addedLines += renderTranscriptDetailed([entry], c, config).lines.length;
+    from -= 1;
+  }
+  if (!batch.length) {
+    state.pagedBase = 0;
+    return 0;
+  }
+  state.entries = batch.concat(state.entries);
+  state.pagedBase = from;
+  lastTranscriptLength += addedLines;
+  bumpTranscript();
+  return addedLines;
+}
+
+/** Scroll up by `delta` lines, paging older history in when memory runs out. */
+function scrollUp(delta: number): void {
+  const max = maxScrollOffset();
+  if (state.scrollOffset + delta > max && state.pagedBase > 0) {
+    const added = loadOlderEntries();
+    if (added > 0) {
+      state.scrollOffset = Math.min(maxScrollOffset(), max + delta);
+      drawNow();
+      return;
+    }
+  }
+  state.scrollOffset = Math.min(max, state.scrollOffset + delta);
+  drawNow();
+}
+
+function transcriptForScreen(
+  c: number,
+  r: number,
+): { lines: string[]; area: number; render: TranscriptRender } {
+  const popupHeight = state.filePopup
+    ? filePopupHeight(state.filePopup, c, r)
+    : suggestionPopupHeight(state.suggestions, c, r);
   const inputBox = state.confirm
     ? renderInputBox(
         `? ${state.confirm.prompt} [y/N] `,
         `? ${state.confirm.prompt} [y/N] `.length,
-        cols(),
-        rows(),
+        c,
+        r,
         "",
       )
-    : renderInputBox(state.input, state.cursor, cols(), rows());
-  const area = Math.max(0, rows() - 2 - popupHeight - inputBox.lines.length);
-  return Math.max(0, transcript.length - area);
+    : renderInputBox(state.input, state.cursor, c, r);
+  const area = Math.max(0, r - 2 - popupHeight - inputBox.lines.length);
+  const render = getTranscriptRender(c, area);
+  return { lines: render.lines, area, render };
+}
+
+function maxScrollOffset(): number {
+  const { lines, area } = transcriptForScreen(cols(), rows());
+  return Math.max(0, lines.length - area);
+}
+
+// --- kitty graphics protocol ---------------------------------------------------
+// Startup probe: ask the terminal whether it paints pixels (Windows Terminal
+// 1.22+ and every modern terminal answer `ESC[?1;1u` to `ESC[?u`). While
+// waiting, the reply bytes are swallowed from stdin; any other input typed in
+// that window is replayed once the probe settles. No answer -> half-blocks.
+let kittyProbe: { buf: string; timer: ReturnType<typeof setTimeout> } | null = null;
+
+function startKittyProbe(): void {
+  const forced = (process.env.CUCODE_IMAGE_PROTOCOL ?? "").trim().toLowerCase();
+  if (forced === "blocks" || forced === "kitty") {
+    if (forced !== imageMode()) {
+      setImageMode(forced);
+      bumpTranscript(); // cached half-block thumbnail lines are now wrong
+    }
+    return;
+  }
+  if (!useAltScreen || !rawMode) return;
+  const timer = setTimeout(() => finishKittyProbe(null, kittyProbe?.buf ?? ""), 600);
+  timer.unref?.();
+  kittyProbe = { buf: "", timer };
+  process.stdout.write(KITTY_QUERY);
+}
+
+function finishKittyProbe(supported: boolean | null, leftover: string): void {
+  if (!kittyProbe) return;
+  clearTimeout(kittyProbe.timer);
+  kittyProbe = null;
+  if (supported) {
+    setImageMode("kitty");
+    bumpTranscript(); // cached half-block thumbnail lines are now wrong
+  }
+  if (leftover) for (const key of decodeKeys(leftover)) handleKey(key);
+  drawNow();
+}
+
+/** Pixel budget for previews: kitty wants real pixels, blocks want cells. */
+function thumbBudget(): { w: number; h: number } {
+  return imageMode() === "kitty"
+    ? { w: IMAGE_THUMB_W * KITTY_PX_PER_COL, h: IMAGE_THUMB_H * KITTY_PX_PER_ROW }
+    : { w: IMAGE_THUMB_W, h: IMAGE_THUMB_H };
+}
+
+function popupBudget(): { pw: number; ph: number } {
+  const c = cols();
+  const r = rows();
+  return imageMode() === "kitty"
+    ? { pw: Math.max(40, (c - 10) * KITTY_PX_PER_COL), ph: Math.max(40, (r - 10) * KITTY_PX_PER_ROW) }
+    : { pw: Math.max(20, c - 10), ph: Math.max(20, (r - 10) * 2) };
+}
+
+/** Send decoded pixels to the terminal once and remember where to place them. */
+function kittyTransmit(key: string, data: PixelData | null): void {
+  if (!data || imageMode() !== "kitty" || kittyPlacement(key)) return;
+  const p = kittyRecord(key, data.w, data.h);
+  try {
+    process.stdout.write(kittyTransmitFrames(p.id, data.rgba).join(""));
+  } catch {
+    // stdout closed mid-quit: the placement stays recorded, nothing retries.
+  }
 }
 
 function drawNow(): void {
@@ -632,7 +1178,46 @@ function drawNow(): void {
   const c = cols();
   const r = rows();
 
-  const transcript = renderTranscript(state.entries, c, config);
+  // Kick off decodes for image previews that are not cached yet: thumbnails
+  // in the transcript (covers fresh reads and resumed sessions) and the open
+  // popup at its current pixel budget. Each resolve redraws; imageKnown
+  // prevents retry storms, including for files that failed to decode. In
+  // kitty mode a cached decode is not enough: the pixels must also be
+  // transmitted to the terminal once (kittyTransmit records the placement).
+  for (const entry of state.entries) {
+    if (!entry.imagePath) continue;
+    const { w, h } = thumbBudget();
+    const key = decodeKey(entry.imagePath, w, h);
+    if (imageKnown(entry.imagePath, w, h)) {
+      if (imageMode() === "kitty" && !kittyPlacement(key)) {
+        kittyTransmit(key, peekImage(entry.imagePath, w, h));
+      }
+      continue;
+    }
+    void loadImage(entry.imagePath, w, h).then((data) => {
+      kittyTransmit(key, data);
+      bumpTranscript();
+      drawNow();
+    });
+  }
+  if (state.imagePopup) {
+    const { pw, ph } = popupBudget();
+    const crop = state.imagePopup.crop;
+    const key = decodeKey(state.imagePopup.path, pw, ph, crop);
+    if (imageKnown(state.imagePopup.path, pw, ph, crop)) {
+      if (imageMode() === "kitty" && !kittyPlacement(key)) {
+        kittyTransmit(key, peekImage(state.imagePopup.path, pw, ph, crop));
+      }
+    } else {
+      void loadImage(state.imagePopup.path, pw, ph, crop).then((data) => {
+        kittyTransmit(key, data);
+        drawNow();
+      });
+    }
+  }
+
+  const screenTranscript = transcriptForScreen(c, r);
+  const transcript = screenTranscript.lines;
   const transcriptLength = transcript.length;
   if (state.scrollOffset > 0 && transcriptLength > lastTranscriptLength) {
     state.scrollOffset += transcriptLength - lastTranscriptLength;
@@ -650,17 +1235,37 @@ function drawNow(): void {
     speed: state.speed,
     usedTokens: state.tokensUsed,
     streaming: state.streaming,
+    activeJobs: activeShellJobs,
     scrollOffset: state.scrollOffset,
     queueCount: state.queue.length,
+    queued: state.queue.length ? state.queue.join("\n") : null,
     confirm: state.confirm?.prompt ?? null,
     filePopup: state.filePopup,
+    suggestions: state.filePopup ? null : state.suggestions,
+    transcript: screenTranscript.render,
+    statusNote,
+    imagePopup: state.imagePopup,
+    sessionPopup: state.sessionPopup,
   });
 
   clickRegions = screen.clickRegions;
   scrollbarInfo = screen.scrollbar;
-  const lines = screen.lines;
+  screenLines = screen.lines;
+  const lines = selection
+    ? applySelection(screenLines, selection, c)
+    : screenLines;
 
-  if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
+  if (imageMode() === "kitty") {
+    // Images float above the cells, so every frame clears the viewport's
+    // images and re-places them: row diffs would strand placements when the
+    // transcript scrolls. Markers expand into placement escapes at write time.
+    const chunks = [KITTY_DELETE_VIEWPORT, "\x1b[H\x1b[2J"];
+    for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, expandKittyMarkers(lines[i])));
+    process.stdout.write(chunks.join(""));
+    lastLines = lines;
+    lastRows = r;
+    lastCols = c;
+  } else if (lastRows !== r || lastCols !== c || lastLines.length !== lines.length) {
     const chunks = ["\x1b[H\x1b[2J"];
     for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, lines[i]));
     process.stdout.write(chunks.join(""));
@@ -679,6 +1284,7 @@ function drawNow(): void {
   }
 
   process.stdout.write(`\x1b[${screen.cursorRow};${screen.cursorCol}H`);
+  maybeEvict();
 }
 
 /**
@@ -697,51 +1303,185 @@ function requestRender(): void {
   }, 20);
 }
 
+/**
+ * The tok/s readout in the status bar is computed off-thread: `speedworker.ts`
+ * receives token samples while the model streams and posts back throttled speed
+ * values. The main thread only stores the number and schedules a redraw, so a
+ * burst of stream chunks never stalls the UI on the arithmetic.
+ */
+let speedWorker: Worker | null = null;
+let speedWorkerBroken = false;
+
+function startSpeedWorker(): void {
+  if (speedWorker || speedWorkerBroken) return;
+  try {
+    const worker = new Worker(new URL("./speedworker.ts", import.meta.url));
+    worker.on("message", (update: { speed: number; final: boolean }) => {
+      // Final values still apply after the turn ends; interim ones do not.
+      if (!state.streaming && !update.final) return;
+      state.speed = update.speed;
+      requestRender();
+    });
+    worker.on("error", () => {
+      speedWorkerBroken = true;
+      if (speedWorker === worker) speedWorker = null;
+      worker.terminate().catch(() => {});
+    });
+    worker.on("exit", () => {
+      if (speedWorker === worker) speedWorker = null;
+    });
+    const maybeUnref = worker as unknown as { unref?: () => void };
+    if (typeof maybeUnref.unref === "function") maybeUnref.unref();
+    speedWorker = worker;
+  } catch {
+    speedWorkerBroken = true;
+  }
+}
+
+/** Ask the worker to flush its last sample and exit; terminate is the backstop. */
+function stopSpeedWorker(): void {
+  const worker = speedWorker;
+  speedWorker = null;
+  if (!worker) return;
+  try {
+    worker.postMessage({ stop: true });
+  } catch {
+    worker.terminate().catch(() => {});
+    return;
+  }
+  const guard = setTimeout(() => worker.terminate().catch(() => {}), 500);
+  const maybeUnref = guard as unknown as { unref?: () => void };
+  if (typeof maybeUnref.unref === "function") maybeUnref.unref();
+}
+
+/** Push a speed sample to the worker; falls back to inline math if it died. */
+function postSpeedSample(final: boolean, tokens: number = state.outputTokens): void {
+  if (state.firstTokenAt === null) return;
+  const elapsedMs = performance.now() - state.firstTokenAt;
+
+  if (speedWorker) {
+    try {
+      speedWorker.postMessage({ tokens, elapsedMs, final });
+      return;
+    } catch {
+      speedWorkerBroken = true;
+      stopSpeedWorker();
+    }
+  }
+
+  state.speed = tokens / Math.max(0.05, elapsedMs / 1000);
+  if (!final) requestRender();
+}
+
 function info(text: string): void {
-  state.entries.push({ kind: "info", text });
+  // Short one-line notices trail the status readout in yellow. Anything the
+  // status row cannot show whole — multi-line command output (/help, /status,
+  // /sessions ...) or a line longer than the terminal — goes to the chat
+  // transcript instead, where it can actually be read.
+  const cols = process.stdout.columns ?? 80;
+  if (text.includes("\n") || text.length > cols) {
+    chatNote(text);
+    return;
+  }
+  setStatusNote(text, Math.min(10000, 4000 + text.length * 40));
+}
+
+/**
+ * A note that stays in the chat transcript (kind "info") instead of the
+ * transient status row — for turn results worth keeping in the history,
+ * like compaction outcomes.
+ */
+function chatNote(text: string): void {
+  addEntry({ kind: "info", text });
   drawNow();
 }
 
 function openMenu(): void {
   state.menu = {
     open: true,
-    fields: [
-      { key: "providerUrl", label: "Provider URL", value: config.providerUrl },
-      { key: "apiKey", label: "API key", value: config.apiKey },
-      { key: "model", label: "Model", value: config.model },
-      { key: "maxContext", label: "Max context", value: String(config.maxContext) },
+    groups: [
       {
-        key: "reasoningInContext",
-        label: "Reasoning ctx",
-        value: config.reasoningInContext ? "include" : "exclude",
-      },
-      { key: "shellMode", label: "Shell mode", value: config.shellMode },
-      {
-        key: "compactTriggerPercent",
-        label: "Compact trigger",
-        value: String(config.compactTriggerPercent),
+        name: "Connection",
+        fields: [
+          { key: "providerUrl", label: "Provider URL", value: config.providerUrl },
+          { key: "apiKey", label: "API key", value: config.apiKey },
+          { key: "model", label: "Model", value: config.model },
+        ],
       },
       {
-        key: "compactKeepTokens",
-        label: "Compact keep",
-        value: String(config.compactKeepTokens),
+        name: "Context",
+        fields: [
+          { key: "maxContext", label: "Max context", value: String(config.maxContext) },
+          {
+            key: "reasoningInContext",
+            label: "Reasoning ctx",
+            value: config.reasoningInContext ? "include" : "exclude",
+          },
+          { key: "shellMode", label: "Shell mode", value: config.shellMode },
+          {
+            key: "ambiguousWide",
+            label: "Wide ambiguous",
+            value: config.ambiguousWide ? "on" : "off",
+          },
+          {
+            key: "mouseCapture",
+            label: "Mouse capture",
+            value: config.mouseCapture ? "on" : "off",
+          },
+        ],
       },
       {
-        key: "compactInstructions",
-        label: "Compact instr",
-        value: config.compactInstructions,
+        name: "Compaction",
+        fields: [
+          {
+            key: "compactTriggerPercent",
+            label: "Compact trigger",
+            value: String(config.compactTriggerPercent),
+          },
+          {
+            key: "compactKeepTokens",
+            label: "Compact keep",
+            value: String(config.compactKeepTokens),
+          },
+          {
+            key: "compactInstructions",
+            label: "Compact instr",
+            value: config.compactInstructions,
+          },
+        ],
       },
       {
-        key: "memoryEnabled",
-        label: "Memory inject",
-        value: config.memoryEnabled ? "on" : "off",
+        name: "Memory",
+        fields: [
+          {
+            key: "memoryEnabled",
+            label: "Memory inject",
+            value: config.memoryEnabled ? "on" : "off",
+          },
+          {
+            key: "memoryMaxChars",
+            label: "Memory chars",
+            value: String(config.memoryMaxChars),
+          },
+        ],
       },
       {
-        key: "memoryMaxChars",
-        label: "Memory chars",
-        value: String(config.memoryMaxChars),
+        name: "Debug",
+        fields: [
+          {
+            key: "debugEnabled",
+            label: "Debug log",
+            value: config.debugEnabled ? "on" : "off",
+          },
+          {
+            key: "debugChannels",
+            label: "Debug chans",
+            value: config.debugChannels.join(", "),
+          },
+        ],
       },
     ],
+    groupIndex: 0,
     index: 0,
     notice: "",
   };
@@ -749,15 +1489,19 @@ function openMenu(): void {
 }
 
 function currentField(): MenuField | undefined {
-  return state.menu?.fields[state.menu.index];
+  const menu = state.menu;
+  if (!menu) return undefined;
+  const group = menu.groups[menu.groupIndex];
+  return group?.fields[menu.index];
 }
 
 function saveMenu(): void {
   const menu = state.menu;
   if (!menu) return;
 
+  const allFields = menu.groups.flatMap((g) => g.fields);
   const get = (key: MenuField["key"]): string => {
-    const field = menu.fields.find((f) => f.key === key);
+    const field = allFields.find((f) => f.key === key);
     return field?.value ?? "";
   };
 
@@ -825,6 +1569,41 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const debugValue = get("debugEnabled").trim().toLowerCase();
+  const debugChannels = [
+    ...new Set(
+      get("debugChannels")
+        .split(",")
+        .map((channel) => channel.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const unknownChannels = debugChannels.filter(
+    (channel) => !DEBUG_CHANNELS.includes(channel as DebugChannel),
+  );
+
+  if (debugValue !== "on" && debugValue !== "off") {
+    menu.notice = "Debug log must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
+  if (unknownChannels.length) {
+    menu.notice = `Unknown debug channel(s): ${unknownChannels.join(", ")}.`;
+    drawNow();
+    return;
+  }
+  const ambiguousValue = get("ambiguousWide").trim().toLowerCase();
+  if (ambiguousValue !== "on" && ambiguousValue !== "off") {
+    menu.notice = "Wide ambiguous must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
+  const mouseValue = get("mouseCapture").trim().toLowerCase();
+  if (mouseValue !== "on" && mouseValue !== "off") {
+    menu.notice = "Mouse capture must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
 
   config.providerUrl = providerUrl;
   config.model = model;
@@ -837,7 +1616,13 @@ function saveMenu(): void {
   config.compactInstructions = compactInstructions;
   config.memoryEnabled = memoryValue === "on";
   config.memoryMaxChars = memoryMaxChars;
+  config.debugEnabled = debugValue === "on";
+  config.debugChannels = debugChannels;
+  config.ambiguousWide = ambiguousValue === "on";
+  config.mouseCapture = mouseValue === "on";
   saveConfig(config);
+  setAmbiguousWide(config.ambiguousWide);
+  applyMouseCapture();
   applySystemPrompt();
   state.tokensUsed = estimateContextTokens(state.messages);
 
@@ -876,15 +1661,27 @@ function handleMenuKey(key: Key): void {
     return;
   }
 
+  if (key.kind === "left" || key.kind === "right") {
+    const step = key.kind === "right" ? 1 : -1;
+    menu.groupIndex = (menu.groupIndex + step + menu.groups.length) % menu.groups.length;
+    const group = menu.groups[menu.groupIndex];
+    menu.index = group && group.fields.length > 0 ? Math.min(menu.index, group.fields.length - 1) : 0;
+    menu.notice = "";
+    drawNow();
+    return;
+  }
+
+  const groupFields = menu.groups[menu.groupIndex]?.fields ?? [];
+
   if (key.kind === "tab" || key.kind === "down") {
-    menu.index = (menu.index + 1) % menu.fields.length;
+    if (groupFields.length) menu.index = (menu.index + 1) % groupFields.length;
     menu.notice = "";
     drawNow();
     return;
   }
 
   if (key.kind === "up") {
-    menu.index = (menu.index - 1 + menu.fields.length) % menu.fields.length;
+    if (groupFields.length) menu.index = (menu.index - 1 + groupFields.length) % groupFields.length;
     menu.notice = "";
     drawNow();
     return;
@@ -910,6 +1707,10 @@ function cleanup(): void {
   if (cleaned) return;
   cleaned = true;
 
+  const worker = speedWorker;
+  speedWorker = null;
+  worker?.terminate().catch(() => {});
+
   if (rawMode) {
     try {
       (process.stdin as any).setRawMode(false);
@@ -918,14 +1719,48 @@ function cleanup(): void {
     }
   }
 
-  process.stdout.write("\x1b[?1006l\x1b[?1000l");
+  process.stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+  kittyCleanup();
   process.stdout.write("\x1b[?25h");
-  if (useAltScreen) process.stdout.write("\x1b[?1049l");
+  if (useAltScreen) {
+    process.stdout.write("\x1b[?1049l");
+    dumpTranscript();
+  }
+}
+
+/**
+ * Reprint the whole transcript on the main screen after leaving the alternate
+ * screen. Without this the conversation vanishes on exit and the shell prompt
+ * reappears where it was; with it the transcript stays visible and the shell
+ * draws its command line at the bottom, right below the last line.
+ */
+function dumpTranscript(): void {
+  try {
+    saveCurrentSession();
+    // The in-memory window may have been trimmed; the exit dump prints the
+    // full history by paging the older entries back from the entry log.
+    const older =
+      state.pagedBase > 0 ? readSessionEntries(state.session.id).slice(0, state.pagedBase) : [];
+    const lines = fitTranscript(
+      older.length ? older.concat(state.entries) : state.entries,
+      cols(),
+      config,
+      Number.MAX_SAFE_INTEGER,
+    ).lines;
+    if (!lines.length) return;
+    const footer = `\x1b[90msession saved · cucode --resume ${state.session.id}\x1b[0m`;
+    process.stdout.write(lines.join("\n") + "\n" + footer + "\n");
+  } catch {
+    // ignore: a broken dump must never block the exit path
+  }
 }
 
 function quit(code = 0): void {
   cleanup();
-  process.exit(code);
+  // On Windows, stdout writes to a pseudo-terminal are asynchronous: exiting
+  // immediately truncates the transcript dump. Give the runtime a moment to
+  // flush before terminating.
+  setTimeout(() => process.exit(code), 150);
 }
 
 function previousWordStart(text: string, cursor: number): number {
@@ -941,6 +1776,12 @@ function nextWordEnd(text: string, cursor: number): number {
   while (i < text.length && !/\s/.test(text[i])) i += 1;
   return i;
 }
+
+/**
+ * Cursor moves and deletions step by grapheme clusters (src/text.ts), so
+ * emoji, ZWJ families, and accented characters are treated as one character
+ * even though they span several UTF-16 code units.
+ */
 
 function completeSlashCommand(): void {
   if (!state.input.startsWith("/")) return;
@@ -994,24 +1835,135 @@ function navigateHistory(direction: -1 | 1): void {
   drawInputOnly();
 }
 
-function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number; press: boolean }): void {
-  if (!key.press) return;
+function handleMouse(key: {
+  kind: "mouse";
+  button: number;
+  x: number;
+  y: number;
+  press: boolean;
+  motion: boolean;
+}): void {
+  // Drag motion with a held button extends the live selection.
+  if (key.motion) {
+    if (selecting && key.button === 0 && selection) {
+      selection.head = { x: key.x, y: key.y };
+      selectionDragged = true;
+      drawNow();
+    } else if (selecting && key.button === 2 && rmbAnchor) {
+      selection = { anchor: rmbAnchor, head: { x: key.x, y: key.y } };
+      selectionDragged = true;
+      drawNow();
+    }
+    return;
+  }
+
+  if (!key.press) {
+    // Release: a drag copies; a plain left click runs the deferred action;
+    // a plain right click re-copies the standing selection.
+    if (selecting && (key.button === 0 || key.button === 2)) {
+      const dragged = selectionDragged;
+      selecting = false;
+      selectionDragged = false;
+      if (key.button === 0) {
+        if (dragged) {
+          copySelection();
+        } else {
+          selection = null;
+          const click = pendingClick;
+          pendingClick = null;
+          if (click) handleTranscriptClick(click.x, click.y);
+        }
+      } else {
+        rmbAnchor = null;
+        if (selection) copySelection();
+      }
+      drawNow();
+    }
+    return;
+  }
+
+  // While the config popup is open the mouse drives it: clicks select tabs
+  // and fields, the wheel moves the selection within the current submenu.
+  if (state.menu) {
+    const menu = state.menu;
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      const fields = menu.groups[menu.groupIndex]?.fields ?? [];
+      if (fields.length) {
+        const step = key.button === 64 ? -1 : 1;
+        menu.index = (menu.index + step + fields.length) % fields.length;
+        menu.notice = "";
+        drawNow();
+      }
+      return;
+    }
+    if (key.button !== 0) return;
+
+    const region = clickRegions.find(
+      (candidate) =>
+        key.y >= candidate.start &&
+        key.y <= candidate.end &&
+        (candidate.xStart === undefined ||
+          (key.x >= candidate.xStart &&
+            (candidate.xEnd === undefined || key.x <= candidate.xEnd))),
+    );
+    if (!region || region.menuGroup === undefined) return;
+
+    if (region.menuField !== undefined && region.menuField >= 0) {
+      menu.groupIndex = region.menuGroup;
+      menu.index = region.menuField;
+    } else {
+      if (menu.groupIndex === region.menuGroup) return;
+      menu.groupIndex = region.menuGroup;
+      menu.index = 0;
+    }
+    menu.notice = "";
+    drawNow();
+    return;
+  }
+
+  // While the resume picker is open the mouse drives it: clicks resume the
+  // row under the cursor, the wheel moves the selection.
+  if (state.sessionPopup) {
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      moveSessionPopup(key.button === 64 ? -1 : 1);
+      return;
+    }
+    if (key.button !== 0) return;
+    const region = clickRegions.find(
+      (candidate) =>
+        candidate.sessionIndex !== undefined &&
+        key.y >= candidate.start &&
+        key.y <= candidate.end,
+    );
+    if (region && region.sessionIndex !== undefined) {
+      state.sessionPopup.index = region.sessionIndex;
+      acceptSessionPopup();
+    }
+    return;
+  }
 
   // Standard xterm wheel events use button 64 (up) and 65 (down). Some
   // terminals report 66 for wheel down as well; button 3 is a release and
   // must not be treated as a wheel-down press.
-  if (key.button === 64) {
-    state.scrollOffset = Math.min(maxScrollOffset(), state.scrollOffset + 1);
-    drawNow();
-    return;
-  }
-  if (key.button === 65 || key.button === 66) {
-    state.scrollOffset = Math.max(0, state.scrollOffset - 1);
-    drawNow();
+  if (key.button === 64 || key.button === 65 || key.button === 66) {
+    selection = null;
+    if (key.button === 64) {
+      scrollUp(1);
+    } else {
+      state.scrollOffset = Math.max(0, state.scrollOffset - 1);
+      drawNow();
+    }
     return;
   }
 
-  // Left mouse button press toggles file-read boxes.
+  // Right press arms a right-drag selection; a plain right click (release
+  // without motion) re-copies the standing selection.
+  if (key.button === 2) {
+    selecting = true;
+    selectionDragged = false;
+    rmbAnchor = { x: key.x, y: key.y };
+    return;
+  }
   if (key.button !== 0) return;
 
   // Left click on the transcript scrollbar column jumps the view.
@@ -1021,32 +1973,129 @@ function handleMouse(key: { kind: "mouse"; button: number; x: number; y: number;
     const maxStart = Math.max(0, sb.total - sb.area);
     const newStart = Math.min(maxStart, Math.max(0, sb.start + (row - sb.thumbTop)));
     state.scrollOffset = Math.min(maxScrollOffset(), Math.max(0, sb.total - sb.area - newStart));
+    selection = null;
+    drawNow();
+    return;
+  }
+
+  // A press on a suggestion row acts immediately; any other transcript press
+  // arms a selection and defers the click action to the release.
+  const region = clickRegions.find(
+    (candidate) => key.y >= candidate.start && key.y <= candidate.end,
+  );
+  if (region && region.suggestionIndex !== undefined && state.suggestions) {
+    state.suggestions.index = region.suggestionIndex;
+    acceptSuggestion(region.suggestionIndex);
+    return;
+  }
+
+  selecting = true;
+  selectionDragged = false;
+  selection = { anchor: { x: key.x, y: key.y }, head: { x: key.x, y: key.y } };
+  pendingClick = { x: key.x, y: key.y };
+}
+
+/** The click action for a press that never turned into a selection drag. */
+function handleTranscriptClick(x: number, y: number): void {
+  // While an image preview is expanded, any click closes it.
+  if (state.imagePopup) {
+    state.imagePopup = null;
     drawNow();
     return;
   }
 
   const region = clickRegions.find(
-    (candidate) => key.y >= candidate.start && key.y <= candidate.end,
+    (candidate) => y >= candidate.start && y <= candidate.end,
   );
   if (!region) return;
 
+  if (region.suggestionIndex !== undefined && state.suggestions) {
+    state.suggestions.index = region.suggestionIndex;
+    acceptSuggestion(region.suggestionIndex);
+    return;
+  }
+
   const entry = state.entries[region.entryIndex];
+
+  // Clicking an image thumbnail expands it over the chat.
+  if (entry?.imagePath) {
+    state.imagePopup = { path: entry.imagePath, crop: null, zoom: 1, cx: 0, cy: 0 };
+    drawNow();
+    return;
+  }
+
   if (!entry?.fileRead) return;
 
   entry.collapsed = !(entry.collapsed ?? true);
-  logAction("file_read_toggle", {
+  bumpTranscript();
+  logAction("tool_output_toggle", {
     entryIndex: region.entryIndex,
     collapsed: entry.collapsed,
   });
   drawNow();
 }
 
+function copySelection(): void {
+  const sel = selection;
+  if (!sel) return;
+  const text = extractSelectedText(screenLines, sel, cols());
+  if (!text.trim()) {
+    selection = null;
+    return;
+  }
+  void copyToClipboard(text);
+  logAction("selection_copied", { chars: text.length });
+  setStatusNote(`Copied ${text.length} characters`);
+  drawNow();
+}
+
+async function copyToClipboard(text: string): Promise<void> {
+  if (process.platform === "win32") {
+    try {
+      const proc = Bun.spawn(["clip.exe"], {
+        stdin: "pipe",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      // clip.exe wants UTF-16LE (BOM) for Unicode and CRLF line endings.
+      proc.stdin.write(
+        Buffer.from(`\uFEFF${text.replace(/\r?\n/g, "\r\n")}`, "utf16le"),
+      );
+      proc.stdin.end();
+      await proc.exited;
+      return;
+    } catch {
+      // fall through to OSC 52
+    }
+  }
+  const b64 = Buffer.from(text, "utf8").toString("base64");
+  process.stdout.write(`\x1b]52;c;${b64}\x07`);
+}
+
 function handleKey(key: Key): void {
-  if (key.kind !== "esc") escPending = false;
+  // Mouse traffic (wheel, clicks, drag motion) must NOT disarm a pending ESC
+  // interrupt: brushing the touchpad between the two ESC presses silently
+  // reset the arm, so the second ESC only re-armed instead of aborting. Only
+  // real keyboard input counts as "no longer consecutive".
+  if (key.kind !== "esc" && key.kind !== "mouse") {
+    escPending = false;
+    if (escHintShown) {
+      escHintShown = false;
+      clearStatusNote();
+    }
+  }
 
   if (key.kind === "mouse") {
     handleMouse(key);
     return;
+  }
+
+  // Any keyboard activity drops the standing selection.
+  if (selection) {
+    selection = null;
+    selecting = false;
+    pendingClick = null;
+    rmbAnchor = null;
   }
 
   if (state.confirm) {
@@ -1091,9 +2140,78 @@ function handleKey(key: Key): void {
     return;
   }
 
+  // During streaming the two-stage ESC interrupt outranks every overlay
+  // (config menu, @-file popup, next-steps popup): ESC means "stop the
+  // reply", so a stray open popup must not swallow the first press. The
+  // confirm prompt stays first because it is a modal that pauses the turn.
+  if (key.kind === "esc" && state.streaming) {
+    if (escPending) {
+      escPending = false;
+      escHintShown = false;
+      state.abort?.abort();
+      info("Interrupting generation.");
+    } else {
+      escPending = true;
+      escHintShown = true;
+      setStatusNote("Press ESC again to interrupt.", 0);
+    }
+    return;
+  }
+
   if (state.menu) {
     handleMenuKey(key);
     return;
+  }
+
+  // The resume picker is modal for navigation: arrows drive the selection,
+  // Enter resumes, Esc closes. Typing is NOT swallowed — it lands in the
+  // input line, so the picker simply stays up until you navigate, confirm,
+  // or dismiss it (typing "/quit" + Enter quits instead of resuming).
+  if (state.sessionPopup) {
+    if (key.kind === "esc") {
+      closeSessionPopup();
+      return;
+    }
+    if (key.kind === "enter") {
+      // With an empty input line Enter confirms the highlighted row; once the
+      // user has typed something (e.g. "/quit"), Enter runs that instead and
+      // dismisses the picker.
+      if (!state.input.trim()) {
+        acceptSessionPopup();
+        return;
+      }
+      state.sessionPopup = null;
+      submit();
+      return;
+    }
+    if (key.kind === "up") {
+      moveSessionPopup(-1);
+      return;
+    }
+    if (key.kind === "down") {
+      moveSessionPopup(1);
+      return;
+    }
+    if (key.kind === "pageup") {
+      moveSessionPopup(-5);
+      return;
+    }
+    if (key.kind === "pagedown") {
+      moveSessionPopup(5);
+      return;
+    }
+    if (key.kind === "home") {
+      state.sessionPopup.index = 0;
+      drawNow();
+      return;
+    }
+    if (key.kind === "end") {
+      state.sessionPopup.index = state.sessionPopup.items.length - 1;
+      drawNow();
+      return;
+    }
+    // Fall through: printable keys and cursor/editing keys act on the input
+    // line while the picker stays up.
   }
 
   if (state.filePopup) {
@@ -1119,19 +2237,55 @@ function handleKey(key: Key): void {
     }
   }
 
+  if (state.suggestions && !state.filePopup) {
+    if (key.kind === "esc") {
+      state.suggestions = null;
+      drawNow();
+      return;
+    }
+
+    if (key.kind === "enter" && !state.input.trim()) {
+      acceptSuggestion(state.suggestions.index);
+      return;
+    }
+
+    // With an empty input line the arrows drive the popup; once the user is
+    // typing they keep their history-navigation meaning.
+    if ((key.kind === "up" || key.kind === "down") && !state.input) {
+      const n = state.suggestions.items.length;
+      const step = key.kind === "up" ? -1 : 1;
+      state.suggestions.index = (state.suggestions.index + step + n) % n;
+      drawNow();
+      return;
+    }
+  }
+
+  // Image popup: modal navigation keys (zoom, pan, open externally); typing
+  // anything else falls through to the input line, same philosophy as the
+  // session picker. Zoom re-decodes a 1/zoom source crop at the same pixel
+  // budget, so detail actually appears — the terminal cannot add it.
+  if (state.imagePopup) {
+    const p = state.imagePopup;
+    if (key.kind === "char" && key.ch === "o") {
+      openImageExternally(p.path);
+      return;
+    }
+    if (key.kind === "char" && (key.ch === "+" || key.ch === "=" || key.ch === "-" || key.ch === "_" || key.ch === "0")) {
+      adjustPopupView(key.ch === "0" ? 1 : key.ch === "-" || key.ch === "_" ? p.zoom / 1.5 : p.zoom * 1.5);
+      return;
+    }
+    if (p.crop && (key.kind === "up" || key.kind === "down" || key.kind === "left" || key.kind === "right")) {
+      const fx = key.kind === "left" ? -0.25 : key.kind === "right" ? 0.25 : 0;
+      const fy = key.kind === "up" ? -0.25 : key.kind === "down" ? 0.25 : 0;
+      adjustPopupView(p.zoom, p.cx + p.crop.w * fx, p.cy + p.crop.h * fy);
+      return;
+    }
+  }
+
   if (key.kind === "esc") {
-    if (state.streaming) {
-      // First ESC arms the interrupt, second consecutive ESC aborts the
-      // reply. When the stream stops, a single ESC opens the config menu.
-      if (escPending) {
-        escPending = false;
-        state.abort?.abort();
-        info("Interrupting generation.");
-      } else {
-        escPending = true;
-        info("Press ESC again to interrupt.");
-        drawNow();
-      }
+    if (state.imagePopup) {
+      state.imagePopup = null;
+      drawNow();
       return;
     }
     if (compacting) {
@@ -1176,8 +2330,9 @@ function handleKey(key: Key): void {
 
   if (key.kind === "backspace") {
     if (state.cursor > 0) {
-      state.input = state.input.slice(0, state.cursor - 1) + state.input.slice(state.cursor);
-      state.cursor -= 1;
+      const from = prevCluster(state.input, state.cursor);
+      state.input = state.input.slice(0, from) + state.input.slice(state.cursor);
+      state.cursor = from;
     }
     refreshFilePopup(false);
     drawInputOnly();
@@ -1186,7 +2341,8 @@ function handleKey(key: Key): void {
 
   if (key.kind === "delete") {
     if (state.cursor < state.input.length) {
-      state.input = state.input.slice(0, state.cursor) + state.input.slice(state.cursor + 1);
+      const to = nextCluster(state.input, state.cursor);
+      state.input = state.input.slice(0, state.cursor) + state.input.slice(to);
     }
     refreshFilePopup(false);
     drawInputOnly();
@@ -1202,30 +2358,41 @@ function handleKey(key: Key): void {
   }
 
   if (key.kind === "left") {
-    state.cursor = Math.max(0, state.cursor - 1);
+    state.cursor = prevCluster(state.input, state.cursor);
     refreshFilePopup(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "right") {
-    state.cursor = Math.min(state.input.length, state.cursor + 1);
+    state.cursor = nextCluster(state.input, state.cursor);
     refreshFilePopup(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "ctrl-left") {
-    state.cursor = previousWordStart(state.input, state.cursor);
+    state.cursor = snapToCluster(state.input, previousWordStart(state.input, state.cursor));
     refreshFilePopup(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "ctrl-right") {
-    state.cursor = nextWordEnd(state.input, state.cursor);
+    state.cursor = snapToCluster(state.input, nextWordEnd(state.input, state.cursor));
     refreshFilePopup(false);
     drawInputOnly();
+    return;
+  }
+
+  if (key.kind === "shift-up") {
+    // With a message waiting, shift-↑ pulls it back into the input box for
+    // editing; otherwise it behaves like plain up (history).
+    if (state.queue.length > 0) {
+      recoverQueuedMessage();
+    } else {
+      navigateHistory(-1);
+    }
     return;
   }
 
@@ -1245,8 +2412,7 @@ function handleKey(key: Key): void {
   }
 
   if (key.kind === "pageup") {
-    state.scrollOffset = Math.min(maxScrollOffset(), state.scrollOffset + (rows() - 3));
-    drawNow();
+    scrollUp(rows() - 3);
     return;
   }
 
@@ -1257,8 +2423,7 @@ function handleKey(key: Key): void {
   }
 
   if (key.kind === "home") {
-    state.scrollOffset = maxScrollOffset();
-    drawNow();
+    scrollUp(Number.MAX_SAFE_INTEGER);
     return;
   }
 
@@ -1287,7 +2452,16 @@ function submit(): void {
 
   if (state.streaming || compacting) {
     const prompt = line.trim();
-    state.queue.push(prompt);
+    // All additions combine into ONE queued message: the model receives a
+    // single follow-up prompt when the current turn finishes. Background
+    // shell results are separate entries (they are not the user's words).
+    const merged = state.queue.length > 0 && lastQueueSource === "user";
+    if (merged) {
+      state.queue[state.queue.length - 1] += `\n${prompt}`;
+    } else {
+      state.queue.push(prompt);
+    }
+    lastQueueSource = "user";
     state.history.push(prompt);
     state.historyIndex = state.history.length;
     state.input = "";
@@ -1300,7 +2474,7 @@ function submit(): void {
       prompt: redactSecrets(prompt, config),
       pending: state.queue.length,
     });
-    info(`Queued message (${state.queue.length} pending).`);
+    info(merged ? "Added to queue." : `Queued (${state.queue.length} pending).`);
     return;
   }
 
@@ -1320,7 +2494,8 @@ function recoverQueuedMessage(): void {
     info("Queue is empty.");
     return;
   }
-  state.input = message;
+  // Keep anything already typed: the recovered message is appended below it.
+  state.input = state.input.trim() ? `${state.input}\n${message}` : message;
   state.cursor = state.input.length;
   logAction("queue_recovered", {
     message: redactSecrets(message, config),
@@ -1378,7 +2553,7 @@ function handleSlash(line: string): void {
           "                    show or set compaction settings directly",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
           "  /sessions           list saved sessions",
-          "  /resume [id|name|last]  resume a saved session (default last)",
+          "  /resume [id|name|last]  resume a session; no arg opens a picker, or launch: cucode --resume [id] / -r",
           "  /new [name]         start a new session",
           "  /save               save the current session",
           "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
@@ -1395,7 +2570,7 @@ function handleSlash(line: string): void {
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit",
+          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB/RMB drag select, release copies, RMB click re-copies · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
         ].join("\n"),
       );
       return;
@@ -1408,6 +2583,9 @@ function handleSlash(line: string): void {
     case "clear":
       state.messages = [{ role: "system", content: systemPromptText() }];
       state.entries = [];
+      state.pagedBase = 0;
+      clearSessionEntries(state.session.id);
+      bumpTranscript();
       state.tokensUsed = estimateContextTokens(state.messages);
       state.speed = null;
       state.scrollOffset = 0;
@@ -1427,6 +2605,8 @@ function handleSlash(line: string): void {
 
     case "reload": {
       config = loadConfig();
+      setAmbiguousWide(config.ambiguousWide);
+      applyMouseCapture();
       applySystemPrompt();
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
@@ -1770,6 +2950,8 @@ function handleSlash(line: string): void {
           info("Usage: /session name <name>");
         } else {
           state.session.name = arg;
+          titleState = "manual";
+          setMemorySource(arg);
           saveCurrentSession();
           logAction("session_rename", {
             id: state.session.id,
@@ -2294,21 +3476,48 @@ function parseFileReferences(text: string): FileReference[] {
   return refs;
 }
 
+/**
+ * Background shell results are delivered as tool output, not as user turns.
+ * The notice format is minted by onShellBackgrounded, so the prefix is a
+ * reliable structural marker (unlike anything a user might type).
+ */
+function isShellNotice(text: string): boolean {
+  return /^\[shell \d+ finished: /.test(text);
+}
+
 function submitPrompt(text: string): void {
-  const refs = parseFileReferences(text);
+  const shellNotice = isShellNotice(text);
+  const refs = shellNotice ? [] : parseFileReferences(text);
   const blocks: string[] = [];
 
   logAction("prompt", { text: redactSecrets(text, config) });
-  state.entries.push({ kind: "user", text });
+  addEntry({ kind: shellNotice ? "tool" : "user", text });
+  state.suggestions = null;
 
   for (const ref of refs) {
     try {
+      if (isImagePath(ref.path)) {
+        const abs = resolvePath(process.cwd(), ref.path);
+        const note = `[image: ${abs} — shown to the user as a thumbnail in the chat. Its pixels are not returned as text.]`;
+        blocks.push(`Attached image ${ref.path}:\n${note}`);
+        addEntry({
+          kind: "tool",
+          text: note,
+          fileRead: true,
+          imagePath: abs,
+          collapsed: true,
+        });
+        logAction("attach", { path: ref.path, ok: true, image: true });
+        info(`Attached ${ref.raw}`);
+        continue;
+      }
       const output = readFileForPrompt(ref.path, config, process.cwd());
       blocks.push(`Attached file ${ref.path}:\n${redactSecrets(output, config)}`);
-      state.entries.push({
+      addEntry({
         kind: "tool",
         text: redactSecrets(output, config),
         fileRead: true,
+        filePath: ref.path,
         collapsed: true,
       });
       logAction("attach", { path: ref.path, ok: true });
@@ -2325,10 +3534,121 @@ function submitPrompt(text: string): void {
     ? `${text}\n\nAttached files:\n\n${blocks.join("\n\n")}`
     : text;
 
+  // Auto-name the session the moment its first prompt arrives: cut a short
+  // title from the prompt so the resume picker shows something meaningful
+  // right away; refineSessionTitle() polishes it after the first reply.
+  if (titleState === "default" && !state.messages.some((m) => m.role === "user")) {
+    const title = heuristicTitle(text);
+    if (title) {
+      state.session.name = title;
+      titleState = "heuristic";
+      setMemorySource(title);
+      logAction("session_autotitle", { source: "prompt", title });
+    }
+  }
+
   state.messages.push({ role: "user", content });
   drawNow();
   saveCurrentSession();
   void runTurn();
+}
+
+// Which kind of entry went into the queue last: consecutive user additions
+// merge into one queued message; background shell results stay separate.
+let lastQueueSource: "user" | "shell" = "user";
+
+/** Background shell jobs still running; drives the animated status spinner. */
+let activeShellJobs = 0;
+
+/**
+ * Inject everything the user queued (and any finished background shell
+ * output) into the running conversation at a step boundary: after a
+ * completed tool round, or instead of ending the turn on a plain reply.
+ * The model sees them on the next API call rather than after the turn.
+ * Returns true when something was injected.
+ */
+function drainQueueIntoContext(): boolean {
+  if (state.queue.length === 0) return false;
+  for (const message of state.queue.splice(0, state.queue.length)) {
+    addEntry({ kind: isShellNotice(message) ? "tool" : "user", text: message });
+    state.messages.push({ role: "user", content: message });
+    logAction("queue_injected", { message: redactSecrets(message, config) });
+    debugCall(config, "queue", "inject", {
+      message: redactSecrets(message, config),
+    });
+  }
+  lastQueueSource = "user";
+  state.suggestions = null;
+  drawNow();
+  return true;
+}
+
+/**
+ * A shell command outlived the foreground grace: deliver its output when it
+ * lands. While the app is busy the output joins the queue (and is therefore
+ * injected at the next step boundary); when idle it starts a fresh turn.
+ */
+/**
+ * Apply a new zoom/center to the open image popup. The full-fit decode (always
+ * cached while the popup is open) supplies the original dimensions; the crop
+ * is re-decoded at the popup's pixel budget so zooming shows real detail.
+ */
+function adjustPopupView(zoom: number, cx?: number, cy?: number): void {
+  const p = state.imagePopup;
+  if (!p) return;
+  const { pw, ph } = popupBudget();
+  const full = peekImage(p.path, pw, ph);
+  if (!full) return;
+  const view = imageCropFor(
+    full.origW,
+    full.origH,
+    zoom,
+    cx ?? (p.cx || full.origW / 2),
+    cy ?? (p.cy || full.origH / 2),
+  );
+  p.zoom = Math.min(32, Math.max(1, zoom));
+  p.cx = view.cx;
+  p.cy = view.cy;
+  p.crop = p.zoom > 1 ? { x: view.x, y: view.y, w: view.w, h: view.h } : null;
+  if (p.crop) void loadImage(p.path, pw, ph, p.crop).then(() => drawNow());
+  drawNow();
+}
+
+/** Open a file with the OS default handler (full-resolution image viewing). */
+function openImageExternally(path: string): void {
+  try {
+    const launcher =
+      process.platform === "win32"
+        ? ["cmd", "/c", "start", ""]
+        : process.platform === "darwin"
+          ? ["open"]
+          : ["xdg-open"];
+    Bun.spawn([...launcher, path], { stdout: "ignore", stderr: "ignore" });
+    info("Opened in the system viewer.");
+  } catch (error) {
+    info(`Could not open image: ${(error as Error).message}`);
+  }
+}
+
+function onShellBackgrounded(job: ShellJob): void {
+  activeShellJobs += 1;
+  drawNow();
+  void job.finished.then(() => {
+    activeShellJobs = Math.max(0, activeShellJobs - 1);
+    const text = `[shell ${job.id} finished: ${job.command}]\n${job.result}`;
+    if (state.streaming || compacting) {
+      state.queue.push(text);
+      lastQueueSource = "shell";
+      logAction("queue_queued", {
+        prompt: redactSecrets(text, config),
+        pending: state.queue.length,
+        source: "shell",
+      });
+      drawNow();
+    } else {
+      submitPrompt(text);
+    }
+  });
 }
 
 function processQueue(): void {
@@ -2369,6 +3689,7 @@ async function runTurn(): Promise<void> {
   state.firstTokenAt = null;
   state.outputTokens = 0;
   state.speed = 0;
+  startSpeedWorker();
 
   logAction("turn_start", {
     messages: state.messages.length,
@@ -2405,16 +3726,24 @@ async function runTurn(): Promise<void> {
           after: state.tokensUsed,
           triggerTokens,
         });
-        info(
+        chatNote(
           `Context compaction: ${before.toLocaleString("en-US")} -> ` +
             `${state.tokensUsed.toLocaleString("en-US")} tokens.`,
         );
       }
 
       const reasoningEntry: Entry = { kind: "reasoning", text: "" };
-      if (config.showReasoning) state.entries.push(reasoningEntry);
       const assistantEntry: Entry = { kind: "assistant", text: "" };
+      pendingStepEntries = [];
+      if (config.showReasoning) {
+        state.entries.push(reasoningEntry);
+        pendingStepEntries.push(reasoningEntry);
+      }
       state.entries.push(assistantEntry);
+      pendingStepEntries.push(assistantEntry);
+      // Eviction must not touch this step's entries until they are logged.
+      evictFloor = state.entries.length - pendingStepEntries.length;
+      bumpTranscript();
 
       debugCall(config, "api", "request", {
         provider: config.providerUrl,
@@ -2432,12 +3761,13 @@ async function runTurn(): Promise<void> {
           assistantEntry.text += chunk;
           state.outputTokens += estimateTokens(chunk);
           if (state.firstTokenAt === null) state.firstTokenAt = performance.now();
-          const elapsed = Math.max(0.05, (performance.now() - state.firstTokenAt) / 1000);
-          state.speed = state.outputTokens / elapsed;
+          postSpeedSample(false);
+          bumpTranscript();
           requestRender();
         },
         onReasoning: (chunk) => {
           reasoningEntry.text += chunk;
+          bumpTranscript();
           requestRender();
         },
       });
@@ -2452,6 +3782,7 @@ async function runTurn(): Promise<void> {
 
       assistantEntry.text = redactSecrets(result.content, config);
       reasoningEntry.text = redactSecrets(result.reasoning, config);
+      flushStepEntries();
 
       if (result.dsmlTags > 0) {
         info(`DSML tag detected in model output; stripped ${result.dsmlTags} tag(s).`);
@@ -2460,8 +3791,7 @@ async function runTurn(): Promise<void> {
       const usageTotal = result.usage?.total_tokens;
 
       if (result.usage?.completion_tokens !== undefined && state.firstTokenAt !== null) {
-        const elapsed = Math.max(0.05, (performance.now() - state.firstTokenAt) / 1000);
-        state.speed = result.usage.completion_tokens / elapsed;
+        postSpeedSample(true, result.usage.completion_tokens);
       }
 
       const assistantContent = config.reasoningInContext && result.reasoning
@@ -2479,7 +3809,23 @@ async function runTurn(): Promise<void> {
       if (usageTotal !== undefined) state.tokensUsed = usageTotal;
       else state.tokensUsed = estimateContextTokens(state.messages);
 
-      if (result.toolCalls.length === 0) break;
+      if (result.toolCalls.length === 0) {
+        const parsed = parseSuggestions(result.content);
+        state.suggestions = parsed.items.length ? { items: parsed.items, index: 0 } : null;
+        if (parsed.items.length) {
+          // The choices live in the popup; keep only the prose in the
+          // transcript so the list is not shown twice.
+          assistantEntry.text = redactSecrets(parsed.stripped, config);
+          if (!assistantEntry.text.trim()) assistantEntry.hidden = true;
+        }
+        // Queued input keeps the turn alive: the model answers it right away
+        // instead of waiting for a brand-new turn after the turn ends.
+        if (drainQueueIntoContext()) {
+          steps += 1;
+          continue;
+        }
+        break;
+      }
 
       let broke = false;
 
@@ -2503,7 +3849,19 @@ async function runTurn(): Promise<void> {
         repeatCounts.set(signature, currentRepeats + 1);
         toolCallCount += 1;
 
-        state.entries.push({ kind: "tool", text: `${call.function.name}(${redactSecrets(args, config)})` });
+        const callText = formatToolCall(call.function.name, redactSecrets(args, config));
+        const callPath = parseToolArguments(args).path;
+        const callFilePath = typeof callPath === "string" ? callPath : undefined;
+        const callAsBox = callText.split("\n").length > CALL_BOX_LINE_LIMIT;
+        addEntry({
+          kind: "tool",
+          text: callText,
+          fileRead: callAsBox || undefined,
+          collapsed: callAsBox || undefined,
+          toolName: callAsBox ? call.function.name : undefined,
+          filePath: callFilePath,
+          hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
+        });
         logAction("tool_call", {
           name: call.function.name,
           arguments: redactSecrets(args, config),
@@ -2527,7 +3885,7 @@ async function runTurn(): Promise<void> {
                 output = redactSecrets(output, config);
                 logAction("tool_cancelled", { name: call.function.name });
                 debugCall(config, "tool", "cancelled", { name: call.function.name });
-                state.entries.push({ kind: "tool", text: output });
+                addEntry({ kind: "tool", text: output });
                 state.messages.push({
                   role: "tool",
                   tool_call_id: call.id,
@@ -2540,7 +3898,13 @@ async function runTurn(): Promise<void> {
             }
           }
 
-          output = await runTool(call.function.name, args, config, process.cwd());
+          output = await runTool(
+            call.function.name,
+            args,
+            config,
+            process.cwd(),
+            onShellBackgrounded,
+          );
         } catch (error) {
           output = `Tool error: ${(error as Error).message}`;
         }
@@ -2562,12 +3926,21 @@ async function runTurn(): Promise<void> {
           logAction("memory_change", { change: "tool_remember" });
           debugCall(config, "memory", "tool_remember", {});
         }
-        const fileRead = call.function.name === "read_file";
-        state.entries.push({
+        // Every tool result renders as a collapsed box (like read_file) that
+        // the user expands/collapses with a left click.
+        const resultImage =
+          call.function.name === "read_file" && callFilePath && isImagePath(callFilePath)
+            ? resolvePath(process.cwd(), callFilePath)
+            : undefined;
+        addEntry({
           kind: "tool",
           text: output,
-          fileRead,
-          collapsed: fileRead ? true : undefined,
+          fileRead: true,
+          toolName: call.function.name,
+          filePath: callFilePath,
+          imagePath: resultImage,
+          collapsed: true,
+          hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
         });
         state.messages.push({
           role: "tool",
@@ -2579,6 +3952,9 @@ async function runTurn(): Promise<void> {
       }
 
       if (broke) break;
+      // The tool round is complete (every tool result is in the context):
+      // queued messages land here, before the next API call.
+      drainQueueIntoContext();
       steps += 1;
     }
 
@@ -2588,16 +3964,19 @@ async function runTurn(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     logAction("turn_error", { message });
     debugCall(config, "turn", "error", { message });
+    flushStepEntries();
     if (message.toLowerCase().includes("abort")) {
       info("Generation interrupted.");
     } else {
-      state.entries.push({ kind: "error", text: message });
+      addEntry({ kind: "error", text: message });
     }
   } finally {
+    flushStepEntries();
     state.streaming = false;
     escPending = false;
     state.abort = null;
     state.confirm = null;
+    stopSpeedWorker();
     drawNow();
     saveCurrentSession();
     logAction("session_saved", {
@@ -2606,6 +3985,7 @@ async function runTurn(): Promise<void> {
       tokens: state.tokensUsed,
       messages: state.messages.length,
     });
+    refineSessionTitle();
     processQueue();
   }
 }
@@ -2623,7 +4003,23 @@ function attachInput(): void {
 
     stdin.resume();
     stdin.on("data", (buffer: Buffer) => {
-      const text = Buffer.isBuffer(buffer) ? buffer.toString("utf8") : String(buffer);
+      let text = Buffer.isBuffer(buffer) ? buffer.toString("utf8") : String(buffer);
+
+      // Startup graphics probe: swallow only bytes that could be the
+      // capability reply (ESC [ ? ...); anything else the user typed ends the
+      // probe and is replayed as keys immediately, so early input never waits
+      // for the timeout.
+      if (kittyProbe) {
+        kittyProbe.buf += text;
+        const parsed = parseKittyReply(kittyProbe.buf);
+        if (parsed) {
+          finishKittyProbe(parsed.supported, parsed.rest);
+          return;
+        }
+        const partial = "\x1b[?".startsWith(kittyProbe.buf) || kittyProbe.buf.startsWith("\x1b[?");
+        if (!partial || kittyProbe.buf.length > 64) finishKittyProbe(null, kittyProbe.buf);
+        return;
+      }
 
       for (const key of decodeKeys(text)) handleKey(key);
     });
@@ -2646,16 +4042,171 @@ function attachInput(): void {
   });
 }
 
+/**
+ * `cucode --resume <id|name|last>` (or `--resume=<id>`, or the short form
+ * `-r`) resumes a saved session at startup, mirroring the /resume slash
+ * command. The id printed by the exit footer is exactly what this flag
+ * expects. With no id — bare `--resume` / `-r`, or one followed by another
+ * flag — a picker popup opens over the chat listing the most recently
+ * updated sessions. The sessions dir is global (shared across projects and
+ * smoke tests), so silently resuming the single newest snapshot often lands
+ * on a mock test session instead of the one the user meant.
+ */
+function startupResumeArg(): string | null {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--resume" || arg === "-r") {
+      const next = argv[i + 1];
+      return next && !next.startsWith("-") ? next : "";
+    }
+    if (arg.startsWith("--resume=")) return arg.slice("--resume=".length) || "";
+    if (arg.startsWith("-r=")) return arg.slice("-r=".length) || "";
+  }
+  return null;
+}
+
+/**
+ * `cucode "fix the build"` seeds the input box at startup. Every argv token
+ * that is not a flag — and not consumed as the value of --resume — is joined
+ * with spaces and placed in the box, ready for the user to review and press
+ * Enter. Nothing is sent automatically.
+ */
+function startupPositionalPrompt(): string | null {
+  const argv = process.argv.slice(2);
+  const parts: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--resume" || arg === "-r") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) i += 1; // consumed as the resume id
+      continue;
+    }
+    if (arg.startsWith("--resume=") || arg.startsWith("-r=")) continue;
+    if (!arg.startsWith("-")) parts.push(arg);
+  }
+  return parts.length ? parts.join(" ") : null;
+}
+
+const KNOWN_FLAGS = ["--resume", "-r", "--help", "-h", "--version", "-v"];
+
+const USAGE = [
+  "cucode - terminal coding agent (Bun + native TypeScript)",
+  "",
+  "Usage: cucode [options] [prompt]",
+  "",
+  "Options:",
+  "  -r, --resume [id|name|last]  resume a saved session (no id: pick one from a list)",
+  "  -h, --help                   show this help and exit",
+  "  -v, --version                print the version and exit",
+  "",
+  "A bare prompt seeds the input box at launch; press Enter to send it.",
+  "",
+  "Inside cucode, type /help for the full command list.",
+  "",
+].join("\n");
+
+/** `cucode --help` / `-h`: print usage on plain stdout and exit, no TUI. */
+function hasHelpFlag(): boolean {
+  return process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h");
+}
+
+/** `cucode --version` / `-v`: print the package.json version and exit. */
+function hasVersionFlag(): boolean {
+  return process.argv.slice(2).some((arg) => arg === "--version" || arg === "-v");
+}
+
+function appVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    return typeof pkg.version === "string" && pkg.version ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+/** Edit distance, used only to suggest a fix for mistyped flags. */
+function flagDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const curr = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = curr;
+  }
+  return prev[b.length];
+}
+
+/**
+ * Command-line flags cucode does not know about, each annotated with a
+ * "did you mean" hint when a known flag is one or two keystrokes away. They
+ * are reported at startup and then ignored, so a typo like `--resum` does not
+ * silently drop the user into a fresh session.
+ */
+function unknownStartupFlags(): string[] {
+  const notes: string[] = [];
+  for (const arg of process.argv.slice(2)) {
+    if (!arg.startsWith("-")) continue;
+    const name = arg.split("=")[0].toLowerCase();
+    if (KNOWN_FLAGS.includes(name)) continue;
+    const suggestion = KNOWN_FLAGS
+      .map((flag) => ({ flag, distance: flagDistance(name, flag) }))
+      .filter((c) => c.distance <= 2)
+      .sort((a, b) => a.distance - b.distance)[0];
+    notes.push(suggestion ? `${arg} (did you mean ${suggestion.flag}?)` : arg);
+  }
+  return notes;
+}
+
 function start(): void {
+  if (hasHelpFlag()) {
+    // Plain stdout, before any terminal setup: the usage text stays readable
+    // in scrollback and the shell prompt lands right below it.
+    process.stdout.write(USAGE + "\n");
+    setTimeout(() => process.exit(0), 150);
+    return;
+  }
+
+  if (hasVersionFlag()) {
+    process.stdout.write(`cucode ${appVersion()}\n`);
+    setTimeout(() => process.exit(0), 150);
+    return;
+  }
+
   logAction("session_start", {
     id: state.session.id,
     name: state.session.name,
   });
 
   if (useAltScreen) process.stdout.write("\x1b[?1049h\x1b[?25h");
-  process.stdout.write("\x1b[?1000h\x1b[?1006h");
+  applyMouseCapture();
+  const unknownFlags = unknownStartupFlags();
+  if (unknownFlags.length) {
+    info(
+      `Ignoring unknown flag${unknownFlags.length > 1 ? "s" : ""}: ` +
+        `${unknownFlags.join(", ")}. Known: --resume [id], -r, --help, -h, --version, -v.`,
+    );
+  }
+  const resumeArg = startupResumeArg();
+  if (resumeArg !== null) resumeSession(resumeArg);
+  const seedPrompt = startupPositionalPrompt();
+  if (seedPrompt !== null) {
+    state.input = seedPrompt;
+    state.cursor = seedPrompt.length;
+  }
   attachInput();
+  startKittyProbe();
   drawNow();
+
+  // Animated status spinner: while a turn is streaming or background shell
+  // jobs are running, redraw on a slow tick so the braille frame advances.
+  // The render cache makes each tick a single-row update; unref keeps the
+  // timer from holding the process open.
+  const spinnerTick = setInterval(() => {
+    if (state.streaming || compacting || activeShellJobs > 0) drawNow();
+  }, 150);
+  spinnerTick.unref?.();
 
   process.stdout.on("resize", requestRender);
   process.on("exit", cleanup);

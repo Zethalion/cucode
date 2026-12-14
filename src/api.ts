@@ -64,7 +64,7 @@ export function estimateContextTokens(messages: ChatMessage[]): number {
 interface StreamOptions {
   config: Config;
   messages: ChatMessage[];
-  tools: unknown[];
+  tools: readonly unknown[];
   signal?: AbortSignal;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;

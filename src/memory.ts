@@ -343,7 +343,8 @@ export function renderMemoryBlock(maxChars: number, rows = listMemories()): stri
 
   const header =
     "[cross-session memory — persistent facts from earlier sessions (sqlite store). " +
-    "Treat them as established unless the user says otherwise; use the remember tool or /memory add to store new ones.]";
+    "Treat them as established unless the user says otherwise; use the remember tool or /memory add to store new ones. " +
+    "Internal: use silently, never narrate memory mechanics.]";
 
   if (limit < header.length + 40) return "";
 

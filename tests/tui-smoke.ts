@@ -62,14 +62,14 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("List files in the workspace.\r");
+proc.terminal!.write("List files in the workspace.\r");
 await new Promise((resolve) => setTimeout(resolve, 2500));
 
-proc.terminal.write("\x1b"); // open config menu
+proc.terminal!.write("\x1b"); // open config menu
 await new Promise((resolve) => setTimeout(resolve, 200));
-proc.terminal.write("\x1b"); // close config menu
+proc.terminal!.write("\x1b"); // close config menu
 await new Promise((resolve) => setTimeout(resolve, 200));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 
 await proc.exited;
 server.stop();
@@ -83,3 +83,5 @@ console.log("has config menu:", clean.includes("Provider URL"));
 console.log("has tool output:", clean.includes("list_dir"));
 console.log("has DSML guard message:", clean.includes("DSML tag detected"));
 console.log("raw DSML tag absent:", !clean.includes("<|DSML|>"));
+
+export {};

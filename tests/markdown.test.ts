@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { renderTranscript, type Entry } from "../src/ui";
+import { renderTranscript, spinnerFrame, type Entry } from "../src/ui";
 import type { Config } from "../src/config";
 
 const config = { apiKey: "", showReasoning: true } as Config;
@@ -30,7 +30,9 @@ test("inline code renders in color", () => {
 
 test("fenced code blocks render colored and drop fences", () => {
   const lines = render("```ts\nconst x = 1;\n```");
-  expect(lines.some((l) => l.includes("\x1b[32mconst x = 1;"))).toBe(true);
+  expect(lines.some((l) => l.includes("\x1b[35mconst"))).toBe(true); // keyword magenta
+  expect(lines.some((l) => l.includes("\x1b[32m"))).toBe(true); // green base kept
+  expect(lines.some((l) => strip(l).includes("const x = 1;"))).toBe(true);
   expect(lines.some((l) => strip(l).includes("```"))).toBe(false);
 });
 
@@ -59,4 +61,41 @@ test("styled lines wrap to the visible width", () => {
     expect(strip(line).length).toBeLessThanOrEqual(40);
   }
   expect(lines.length).toBeGreaterThan(1);
+});
+
+test("markdown tables render as framed aligned columns", () => {
+  const lines = render("| Name | Value |\n|------|-------|\n| alpha | 1 |");
+  const text = lines.map(strip).join("\n");
+  expect(text).toContain("│ Name  │ Value │"); // header padded to widest cell
+  expect(text).toContain("├");
+  expect(text).toContain("┼");
+  expect(text).toContain("│ alpha │ 1     │"); // body rows share column widths
+  expect(text).toContain("└");
+});
+
+test("table alignment follows the separator row", () => {
+  const lines = render("| num | center |\n|--:|:-:|\n| 5 | x |");
+  const text = lines.map(strip).join("\n");
+  expect(text).toContain("│   5 │"); // right-aligned
+  expect(text).toContain("   x   "); // center-aligned
+});
+
+test("wide tables shrink to the content width", () => {
+  const src =
+    `| ${"x".repeat(60)} | ${"y".repeat(60)} |\n|---|---|\n| a | b |`;
+  const lines = render(src, 40);
+  const text = lines.map(strip).join("\n");
+  expect(text).toContain("│"); // still rendered as a table
+  for (const line of lines) {
+    expect(strip(line).length).toBeLessThanOrEqual(40);
+  }
+});
+
+test("prose with a stray pipe is not treated as a table", () => {
+  const lines = render("a | b and then some text");
+  expect(strip(lines.join("\n"))).toContain("a | b and then some text");
+});
+
+test("status spinner frame advances over time", () => {
+  expect(spinnerFrame(0)).not.toBe(spinnerFrame(120));
 });

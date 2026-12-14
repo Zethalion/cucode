@@ -55,11 +55,11 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal.write("Run the confirm test.\r");
+proc.terminal!.write("Run the confirm test.\r");
 await new Promise((resolve) => setTimeout(resolve, 1200));
-proc.terminal.write("y\r");
+proc.terminal!.write("y\r");
 await new Promise((resolve) => setTimeout(resolve, 1500));
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -69,3 +69,5 @@ console.log("--- checks ---");
 console.log("confirmation shown:", clean.includes("Run shell command?"));
 console.log("shell executed:", clean.includes("hello from confirm"));
 console.log("final content:", clean.includes("Command finished."));
+
+export {};

@@ -11,7 +11,9 @@ row shows the scroll offset when the view is not at the bottom.
 When the transcript overflows the visible area, a scrollbar is drawn on the
 **right edge** of the transcript: track `│`, thumb `█`.
 
-- Transcript text is truncated to `cols - 1` so it never reaches the bar.
+- When the bar is shown the transcript is wrapped to `cols - 2`, leaving one
+  blank column between the text and the bar; without the bar it uses the full
+  terminal width.
 - The bar occupies column `cols`, the last terminal column.
 - The thumb length is proportional to the visible portion; its position tracks
   the current offset.
@@ -59,8 +61,14 @@ the session is resumed.
 The last terminal row always shows:
 
 ```text
-<tok/s>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|streaming>
+<tok/s>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|spinner>
 ```
+
+While a turn is streaming, compaction is running, or background shell jobs are
+still going, the mode slot shows an animated yellow braille spinner
+(`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, one frame per 120 ms) with `streaming`, `working`, or a
+`· <n> bg` job count — so activity is visible even when the transcript is
+quiet. A slow redraw tick only runs while something is actually busy.
 
 When applicable, it also appends:
 
@@ -68,9 +76,19 @@ When applicable, it also appends:
 ·  ↑<scroll-offset>  ·  queue <pending-count>
 ```
 
-The token speed is measured while the model streams a reply. Context usage comes
-from the provider's `usage.total_tokens` when available, otherwise from a local
-estimate.
+Short one-line notices (attach confirmations, copies, renames) trail this
+readout in yellow; a notice too long for the row takes the whole row until it
+expires. Anything the row cannot show whole — multi-line command output like
+`/help` or `/status`, or a line wider than the terminal — is written to the
+chat transcript instead, where it can actually be read and stays in history.
+Turn results worth keeping (compaction outcomes, session titles) go to the
+transcript as `info ›` entries too.
+
+The token speed is measured while the model streams a reply: token samples go to
+a worker thread (`src/speedworker.ts`) that computes the rate and posts back
+throttled updates, so the readout refreshes at a steady pace even when chunks
+arrive in bursts. Context usage comes from the provider's `usage.total_tokens`
+when available, otherwise from a local estimate.
 
 ## Markdown rendering
 
@@ -88,6 +106,7 @@ Transcript entries render Markdown with ANSI styling:
 | `> quote` | dim with `│` bar |
 | `---` rule | dim horizontal bar |
 | `[text](url)` | underlined blue text, dim url |
+| GFM tables (`| a | b |` + `|---|---|`) | framed columns with bold headers, `:---`/`---:`/`:-:` alignment, shrunk to fit the width |
 
 Wrapping measures visible characters, so styled text wraps at the same column as
 plain text. File-read boxes and `@` attachments stay plain.

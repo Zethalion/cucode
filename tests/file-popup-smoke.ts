@@ -59,25 +59,25 @@ const proc = Bun.spawn(["bun", main], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("@ma");
+proc.terminal!.write("@ma");
 await wait(300);
 const cleanMa = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const baseline = output.length;
 
-proc.terminal.write("\x7f");
+proc.terminal!.write("\x7f");
 await wait(200);
 const afterBackspace = output.slice(baseline);
 const cleanBackspace = afterBackspace.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const baseline2 = output.length;
 
-proc.terminal.write("\x1b");
+proc.terminal!.write("\x1b");
 await wait(200);
 const afterEsc = output.slice(baseline2);
 const cleanEsc = afterEsc.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
-proc.terminal.write("\r");
+proc.terminal!.write("\r");
 await wait(500);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
