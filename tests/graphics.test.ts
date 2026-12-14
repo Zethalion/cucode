@@ -8,6 +8,7 @@ import {
   setImageMode,
   setCellPixels,
   previewScale,
+  quantizeMedianCut,
 } from "../src/graphics";
 import type { PixelData } from "../src/image";
 
@@ -94,16 +95,16 @@ describe("encodeSixel", () => {
     // DECSGD before q and DECGRA with pixel size, exactly like opentui sends.
     expect(six.startsWith('\x1bP0;1;0q"1;1;2;2')).toBe(true);
     expect(six.endsWith("\x1b\\")).toBe(true);
-    // Pure red quantizes to cube index 5*36 = 180, declared on WT's percent scale.
-    expect(six).toContain("#180;2;100;0;0");
+    // Pure red becomes the only palette entry (index 0), on WT's percent scale.
+    expect(six).toContain("#0;2;100;0;0");
     // Two columns fully lit in rows 0-1 -> mask 0b000011 = 3 -> char 66 ('B').
     // Single band: no trailing $ and no - (the band is the last one).
-    expect(six).toContain("#180BB\x1b\\");
+    expect(six).toContain("#0BB\x1b\\");
   });
 
   test("run-length compression kicks in for 4+ repeats", () => {
     const six = encodeSixel(solid(10, 1, [0, 255, 0]));
-    expect(six).toContain("#30!10@\x1b\\"); // green cube index 5*6=30, mask 1 -> '@'
+    expect(six).toContain("#0!10@\x1b\\"); // single green -> palette index 0, mask 1 -> '@'
   });
 
   test("two colors produce two palette entries separated by $", () => {
@@ -111,13 +112,50 @@ describe("encodeSixel", () => {
     // Make the second pixel yellow (offset 5 = green channel of pixel 1).
     img.rgba[5] = 255;
     const six = encodeSixel(img);
-    expect(six).toContain("#180;2;100;0;0");
-    expect(six).toContain("#210;2;100;100;0");
-    expect(six).toContain("#180@$#210?@\x1b\\"); // $ between planes; ? advances the raster over gaps
+    expect(six).toContain("#0;2;100;0;0");
+    expect(six).toContain("#1;2;100;100;0");
+    expect(six).toContain("#0@$#1?@\x1b\\"); // $ between planes; ? advances the raster over gaps
   });
 
   test("bands are separated by - but the last band is not", () => {
     const six = encodeSixel(solid(1, 7, [255, 0, 0])); // 7 rows -> two bands
-    expect(six).toContain("#180~-#180@\x1b\\"); // band 1: rows 0-5 (mask 63 -> '~'), band 2 re-declares #180, row 6 (mask 1 -> '@')
+    expect(six).toContain("#0~-#0@\x1b\\"); // band 1: rows 0-5 (mask 63 -> '~'), band 2 re-declares #0, row 6 (mask 1 -> '@')
+  });
+});
+
+describe("quantizeMedianCut", () => {
+  test("keeps exact colors when few are present", () => {
+    const img = solid(2, 1, [255, 0, 0]);
+    img.rgba[5] = 255; // yellow second pixel
+    const { indices, palette } = quantizeMedianCut(img);
+    expect(palette.length).toBe(2);
+    expect(palette).toContain(0xff0000);
+    expect(palette).toContain(0xffff00);
+    expect(indices[0]).not.toBe(indices[1]);
+  });
+
+  test("caps at 255 colors and never uses index 255 for opaque pixels", () => {
+    const w = 256;
+    const h = 2;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let x = 0; x < w; x += 1) {
+      for (let y = 0; y < h; y += 1) {
+        const o = (y * w + x) * 4;
+        rgba[o] = x;
+        rgba[o + 1] = 255 - x;
+        rgba[o + 2] = y;
+        rgba[o + 3] = 255;
+      }
+    }
+    const { indices, palette } = quantizeMedianCut({ w, h, rgba, stride: w * 4, origW: w, origH: h });
+    expect(palette.length).toBe(255);
+    for (const i of indices) expect(i).toBeLessThan(255);
+  });
+
+  test("transparent pixels get index 255", () => {
+    const img = solid(1, 1, [255, 0, 0]);
+    img.rgba[3] = 0;
+    const { indices } = quantizeMedianCut(img);
+    expect(indices[0]).toBe(255);
   });
 });

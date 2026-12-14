@@ -167,16 +167,102 @@ const sixels = new Map<string, SixelPlacement>();
 const sixelsById = new Map<number, SixelPlacement>();
 
 /**
+ * Median-cut quantization to at most 255 palette colors (index 255 is
+ * reserved for transparent pixels, matching opentui). Returns per-pixel
+ * palette indices plus the palette as packed 0xRRGGBB numbers.
+ */
+export function quantizeMedianCut(img: PixelData, maxColors = 255): { indices: Uint8Array; palette: number[] } {
+  const { w, h, rgba, stride } = img;
+  const counts = new Map<number, number>();
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const o = y * stride + x * 4;
+      if (rgba[o + 3] < 128) continue;
+      const key = (rgba[o] << 16) | (rgba[o + 1] << 8) | rgba[o + 2];
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  const colors = [...counts.keys()];
+  const weight = (i: number) => counts.get(colors[i]) ?? 1;
+  let boxes: number[][] = colors.length ? [colors.map((_, i) => i)] : [];
+  while (boxes.length < Math.min(maxColors, colors.length)) {
+    let best = -1;
+    let bestRange = 0;
+    let bestAxis = 0;
+    for (let b = 0; b < boxes.length; b += 1) {
+      if (boxes[b].length < 2) continue;
+      for (let axis = 0; axis < 3; axis += 1) {
+        const shift = 16 - axis * 8;
+        let lo = 255;
+        let hi = 0;
+        for (const i of boxes[b]) {
+          const v = (colors[i] >>> shift) & 255;
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+        if (hi - lo > bestRange) {
+          bestRange = hi - lo;
+          best = b;
+          bestAxis = axis;
+        }
+      }
+    }
+    if (best < 0) break;
+    const box = boxes[best];
+    const shift = 16 - bestAxis * 8;
+    box.sort((a, b) => ((colors[a] >>> shift) & 255) - ((colors[b] >>> shift) & 255) || weight(a) - weight(b));
+    const total = box.reduce((s, i) => s + weight(i), 0);
+    let acc = 0;
+    let split = 0;
+    for (let i = 0; i < box.length - 1; i += 1) {
+      acc += weight(box[i]);
+      split = i;
+      if (acc > total / 2) break;
+    }
+    boxes.splice(best, 1, box.slice(0, split + 1), box.slice(split + 1));
+  }
+  const palette: number[] = [];
+  const index = new Map<number, number>();
+  for (const box of boxes) {
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let tw = 0;
+    for (const i of box) {
+      const c = colors[i];
+      const wt = weight(i);
+      r += ((c >> 16) & 255) * wt;
+      g += ((c >> 8) & 255) * wt;
+      b += (c & 255) * wt;
+      tw += wt;
+    }
+    const rgb = (Math.round(r / tw) << 16) | (Math.round(g / tw) << 8) | Math.round(b / tw);
+    for (const i of box) index.set(colors[i], palette.length);
+    palette.push(rgb);
+  }
+  const indices = new Uint8Array(w * h).fill(255);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const o = y * stride + x * 4;
+      if (rgba[o + 3] < 128) continue;
+      indices[y * w + x] = index.get((rgba[o] << 16) | (rgba[o + 1] << 8) | rgba[o + 2]) ?? 0;
+    }
+  }
+  return { indices, palette };
+}
+
+/**
  * Encode pixels as a sixel image, matching the byte format opentui (and
  * therefore opencode) sends to Windows Terminal, which is strict about it:
- * DECSGD `0;1;0` before the `q`, DECGRA `"1;1;<W>;<H>` with the pixel size,
- * and palette colors on WT's 0-100 percent scale (ColorFromRGB100). Uses
- * the 6x6x6 color cube (216 colors, indices 0..215) with run-length
- * compression. Opaque output: the decode step composites alpha over black.
+ * a real DCS (`ESC P`, not `ESC _ P`), DECSGD `0;1;0` before the `q`,
+ * DECGRA `"1;1;<W>;<H>` with the pixel size, and palette colors on WT's
+ * 0-100 percent scale (ColorFromRGB100). Colors come from median-cut
+ * quantization (up to 255) with run-length compression. Opaque output:
+ * the decode step composites alpha over black.
  */
 export function encodeSixel(img: PixelData): string {
-  const { w, h, rgba, stride } = img;
-  const used = new Set<number>();
+  const { w, h } = img;
+  const { indices, palette } = quantizeMedianCut(img);
   let bands = "";
   for (let y0 = 0; y0 < h; y0 += 6) {
     const masks = new Map<number, Uint8Array>();
@@ -184,11 +270,8 @@ export function encodeSixel(img: PixelData): string {
       const y = y0 + dy;
       if (y >= h) break;
       for (let x = 0; x < w; x += 1) {
-        const o = y * stride + x * 4;
-        const r = ((rgba[o] * 5 + 127) / 255) | 0;
-        const g = ((rgba[o + 1] * 5 + 127) / 255) | 0;
-        const b = ((rgba[o + 2] * 5 + 127) / 255) | 0;
-        const idx = r * 36 + g * 6 + b;
+        const idx = indices[y * w + x];
+        if (idx === 255) continue;
         let m = masks.get(idx);
         if (!m) {
           m = new Uint8Array(w);
@@ -198,8 +281,8 @@ export function encodeSixel(img: PixelData): string {
       }
     }
     let firstPlane = true;
-    for (const [idx, m] of masks) {
-      used.add(idx);
+    for (const idx of [...masks.keys()].sort((a, b) => a - b)) {
+      const m = masks.get(idx)!;
       if (!firstPlane) bands += "$";
       firstPlane = false;
       // Trailing empty columns are dropped; interior gaps emit '?' (mask 0)
@@ -221,11 +304,12 @@ export function encodeSixel(img: PixelData): string {
     if (y0 + 6 < h) bands += "-";
   }
   let pal = "";
-  for (const idx of used) {
-    const r = (((idx / 36) | 0) % 6) * 51;
-    const g = (((idx / 6) | 0) % 6) * 51;
-    const b = (idx % 6) * 51;
-    pal += `#${idx};2;${Math.round((r * 100) / 255)};${Math.round((g * 100) / 255)};${Math.round((b * 100) / 255)}`;
+  for (let i = 0; i < palette.length; i += 1) {
+    const c = palette[i];
+    const r = Math.round((((c >> 16) & 255) * 100) / 255);
+    const g = Math.round((((c >> 8) & 255) * 100) / 255);
+    const b = Math.round(((c & 255) * 100) / 255);
+    pal += `#${i};2;${r};${g};${b}`;
   }
   return `\x1bP0;1;0q"1;1;${w};${h}${pal}${bands}\x1b\\`;
 }

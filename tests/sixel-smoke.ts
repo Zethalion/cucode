@@ -67,7 +67,7 @@ proc.stdin.write("look at the picture\n");
 await new Promise((resolve) => setTimeout(resolve, 2500)); // turn + PS decode + encode
 
 const sixelPainted = /\x1b\[\d+;2H\x1bP0;1;0q"1;1;/.test(output); // positioned inside the box
-const palette = output.includes("#72;2;40;0;0"); // the fixture's dark-red cube color, 0-100 scale
+const palette = output.includes("#0;2;49;0;0"); // the fixture's dark-red source color, 0-100 scale
 const terminated = output.includes("\x1b\\");
 const boxKept = output.includes("image \u00b7");
 const noHalfBlocks = !output.includes("\u2580");
