@@ -1300,8 +1300,12 @@ function drawNow(): void {
       chunks.push(rowUpdate(i + 1, line));
     }
     for (const job of sixelJobs) {
-      const data = sixelData(job.id);
-      if (data) chunks.push(`\x1b[${job.row};2H${data}`);
+      const p = sixelData(job.id);
+      if (p) {
+        for (let b = 0; b < p.bands.length; b += 1) {
+          chunks.push(`\x1b[${job.row + b * p.bandRows};2H${p.bands[b]}`);
+        }
+      }
     }
     process.stdout.write(chunks.join(""));
     lastLines = lines;

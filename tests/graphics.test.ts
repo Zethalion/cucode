@@ -121,6 +121,16 @@ describe("encodeSixel", () => {
     const six = encodeSixel(solid(1, 7, [255, 0, 0])); // 7 rows -> two bands
     expect(six).toContain("#0~-#0@\x1b\\"); // band 1: rows 0-5 (mask 63 -> '~'), band 2 re-declares #0, row 6 (mask 1 -> '@')
   });
+
+  test("tall images split into cell-aligned DCS chunks with their own palettes", () => {
+    setCellPixels(10, 20); // bandRows = ceil(48/20) = 3 -> 60 px per band
+    const six = encodeSixel(solid(4, 130, [255, 0, 0])); // 130 px -> 3 bands
+    expect(six.split("\x1bP").length - 1).toBe(3);
+    expect(six).toContain('q"1;1;4;60'); // full bands
+    expect(six).toContain('q"1;1;4;10'); // remainder band
+    expect(six.split("\x1b\\").length - 1).toBe(3); // each DCS properly terminated
+    setCellPixels(9, 17);
+  });
 });
 
 describe("quantizeMedianCut", () => {

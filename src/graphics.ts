@@ -160,7 +160,8 @@ export function kittyPlacement(key: string): KittyPlacement | null {
 // --- sixel protocol --------------------------------------------------------------
 
 interface SixelPlacement extends KittyPlacement {
-  data: string;
+  bands: string[];
+  bandRows: number;
 }
 
 const sixels = new Map<string, SixelPlacement>();
@@ -252,17 +253,35 @@ export function quantizeMedianCut(img: PixelData, maxColors = 255): { indices: U
 }
 
 /**
- * Encode pixels as a sixel image, matching the byte format opentui (and
+ * Encode pixels as sixel DCS chunks, matching the byte format opentui (and
  * therefore opencode) sends to Windows Terminal, which is strict about it:
  * a real DCS (`ESC P`, not `ESC _ P`), DECSGD `0;1;0` before the `q`,
  * DECGRA `"1;1;<W>;<H>` with the pixel size, and palette colors on WT's
- * 0-100 percent scale (ColorFromRGB100). Colors come from median-cut
- * quantization (up to 255) with run-length compression. Opaque output:
- * the decode step composites alpha over black.
+ * 0-100 percent scale (ColorFromRGB100). Sixel allows at most 255 palette
+ * colors per image, so tall images are split into horizontal bands of
+ * ~48 px (cell-aligned) - each band is its own DCS with its own median-cut
+ * palette, giving effectively true color across the whole image. Bands are
+ * painted at `row + i * bandRows` by drawNow. Opaque output: the decode
+ * step composites alpha over black.
  */
-export function encodeSixel(img: PixelData): string {
-  const { w, h } = img;
-  const { indices, palette } = quantizeMedianCut(img);
+export const SIXEL_BAND_PX = 48;
+
+export function encodeSixelBands(img: PixelData): { bands: string[]; bandRows: number } {
+  const ch = cellPx?.h ?? 16;
+  const bandRows = Math.max(1, Math.ceil(SIXEL_BAND_PX / ch));
+  const bandH = bandRows * ch;
+  const bands: string[] = [];
+  for (let y0 = 0; y0 < img.h; y0 += bandH) {
+    const hh = Math.min(bandH, img.h - y0);
+    bands.push(encodeSixelRegion(img, y0, hh));
+  }
+  return { bands, bandRows };
+}
+
+function encodeSixelRegion(img: PixelData, yOffset: number, h: number): string {
+  const { w, stride } = img;
+  const view: PixelData = { ...img, h, rgba: img.rgba.subarray(yOffset * stride) };
+  const { indices, palette } = quantizeMedianCut(view);
   let bands = "";
   for (let y0 = 0; y0 < h; y0 += 6) {
     const masks = new Map<number, Uint8Array>();
@@ -314,14 +333,21 @@ export function encodeSixel(img: PixelData): string {
   return `\x1bP0;1;0q"1;1;${w};${h}${pal}${bands}\x1b\\`;
 }
 
+/** All bands concatenated; each is a self-contained DCS. */
+export function encodeSixel(img: PixelData): string {
+  return encodeSixelBands(img).bands.join("");
+}
+
 export function sixelRecord(key: string, img: PixelData): SixelPlacement {
   const cw = cellPx?.w ?? 8;
   const ch = cellPx?.h ?? 16;
+  const { bands, bandRows } = encodeSixelBands(img);
   const p: SixelPlacement = {
     id: nextId++,
     cols: Math.max(1, Math.ceil(img.w / cw)),
     rows: Math.max(1, Math.ceil(img.h / ch)),
-    data: encodeSixel(img),
+    bands,
+    bandRows,
   };
   sixels.set(key, p);
   sixelsById.set(p.id, p);
@@ -336,8 +362,8 @@ export function sixelPlacement(key: string): SixelPlacement | null {
   return sixels.get(key) ?? null;
 }
 
-export function sixelData(id: number): string | null {
-  return sixelsById.get(id)?.data ?? null;
+export function sixelData(id: number): SixelPlacement | null {
+  return sixelsById.get(id) ?? null;
 }
 
 // --- shared placement plumbing ----------------------------------------------------
