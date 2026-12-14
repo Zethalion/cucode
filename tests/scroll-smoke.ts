@@ -41,16 +41,16 @@ function statusLine(slice: string): string {
   return lines[lines.length - 1] ?? "";
 }
 
-proc.terminal.write("/help\r");
+proc.terminal!.write("/help\r");
 await wait(500);
 
 const baseline = output.length;
-proc.terminal.write("\x1b[5~");
+proc.terminal!.write("\x1b[5~");
 await wait(200);
 const pageUpShown = statusLine(output.slice(baseline)).includes("↑");
 
 const baseline2 = output.length;
-proc.terminal.write("\x1b[4~");
+proc.terminal!.write("\x1b[4~");
 await wait(200);
 const endShown = !statusLine(output.slice(baseline2)).includes("↑");
 
@@ -60,22 +60,22 @@ const barAfterPageUp = /[│█]/.test(output.slice(baseline, baseline2));
 const barAfterEnd = /[│█]/.test(output.slice(baseline2));
 
 const baseline3 = output.length;
-proc.terminal.write("\x1b[1~");
+proc.terminal!.write("\x1b[1~");
 await wait(200);
 const homeShown = statusLine(output.slice(baseline3)).includes("↑");
 
 const baseline4 = output.length;
-proc.terminal.write("\x1b[4~");
+proc.terminal!.write("\x1b[4~");
 await wait(200);
 const endAgainShown = !statusLine(output.slice(baseline4)).includes("↑");
 
 const baseline5 = output.length;
-proc.terminal.write("\x1b[<64;5;10M");
+proc.terminal!.write("\x1b[<64;5;10M");
 await wait(200);
 const wheelUpShown = statusLine(output.slice(baseline5)).includes("↑");
 
 const baseline6 = output.length;
-proc.terminal.write("\x1b[<65;5;10M");
+proc.terminal!.write("\x1b[<65;5;10M");
 await wait(200);
 const wheelDownShown = !statusLine(output.slice(baseline6)).includes("↑");
 
@@ -89,7 +89,7 @@ const legacyWheelDownParsed =
 const legacyReleaseParsed =
   legacyRelease?.kind === "mouse" && legacyRelease.button === 3 && !legacyRelease.press;
 
-proc.terminal.write("\x03");
+proc.terminal!.write("\x03");
 await proc.exited;
 
 console.log("--- checks ---");

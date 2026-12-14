@@ -58,11 +58,11 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("first prompt\r");
+proc.terminal!.write("first prompt\r");
 await wait(1000);
-proc.terminal.write("second prompt\r");
+proc.terminal!.write("second prompt\r");
 await wait(1200);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -80,3 +80,5 @@ console.log("--- checks ---");
 console.log("automatic compaction requests:", compactionRequests > 0);
 console.log("summary system in next request:", hasSummarySystem);
 console.log("compaction message shown:", clean.includes("Context compaction"));
+
+export {};

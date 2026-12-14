@@ -53,15 +53,15 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("/compactcfg show\r");
+proc.terminal!.write("/compactcfg show\r");
 await wait(200);
-proc.terminal.write("/compactcfg trigger 75\r");
+proc.terminal!.write("/compactcfg trigger 75\r");
 await wait(200);
-proc.terminal.write("/compactcfg keep 1234\r");
+proc.terminal!.write("/compactcfg keep 1234\r");
 await wait(200);
-proc.terminal.write("/compactcfg instr keep task direction and facts\r");
+proc.terminal!.write("/compactcfg instr keep task direction and facts\r");
 await wait(200);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 

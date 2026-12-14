@@ -60,15 +60,15 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-proc.terminal.write("first prompt\r");
+proc.terminal!.write("first prompt\r");
 await wait(1000);
-proc.terminal.write("second prompt\r");
+proc.terminal!.write("second prompt\r");
 await wait(1000);
-proc.terminal.write("/compact\r");
+proc.terminal!.write("/compact\r");
 await wait(1200);
-proc.terminal.write("after compact\r");
+proc.terminal!.write("after compact\r");
 await wait(1000);
-proc.terminal.write("/quit\r");
+proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
@@ -89,3 +89,5 @@ console.log("compaction request sent:", compactionRequest);
 console.log("summary system message present:", hasSummarySystem);
 console.log("after-compact prompt present:", hasAfterPrompt);
 console.log("compaction message shown:", clean.includes("Compaction complete"));
+
+export {};
