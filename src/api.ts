@@ -24,11 +24,24 @@ export interface ChatMessage {
   name?: string;
 }
 
+/**
+ * llama.cpp-style per-request timings, reported by the provider in the
+ * final SSE chunk ("timings": {...}). These are the engine's own numbers,
+ * so they beat our character-based token estimates whenever present.
+ */
+export interface ProviderTimings {
+  promptMs?: number;
+  promptPerSecond?: number;
+  predictedMs?: number;
+  predictedPerSecond?: number;
+}
+
 export interface StreamResult {
   content: string;
   reasoning: string;
   toolCalls: ToolCall[];
   usage?: Usage;
+  timings?: ProviderTimings;
   dsmlTags: number;
 }
 
@@ -161,6 +174,7 @@ interface StreamState {
   rawContent: string;
   rawReasoning: string;
   usage?: Usage;
+  timings?: ProviderTimings;
   toolCalls: Map<number, ToolCall>;
   contentFilter: DSMLStreamFilter;
   reasoningFilter: DSMLStreamFilter;
@@ -170,6 +184,8 @@ interface StreamState {
 
 function applyPayload(payload: any, state: StreamState): void {
   if (payload?.usage) state.usage = payload.usage;
+  const timings = normalizeTimings(payload?.timings);
+  if (timings) state.timings = timings;
 
   const choice = payload?.choices?.[0];
   if (!choice) return;
@@ -194,6 +210,20 @@ function applyPayload(payload: any, state: StreamState): void {
       mergeToolCall(state.toolCalls, call, state.toolCalls.size);
     }
   }
+}
+
+/** Normalize a llama.cpp-style timings object from a provider payload. */
+function normalizeTimings(raw: unknown): ProviderTimings | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const t = raw as Record<string, unknown>;
+  const num = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  return {
+    promptMs: num(t.prompt_ms),
+    promptPerSecond: num(t.prompt_per_second),
+    predictedMs: num(t.predicted_ms),
+    predictedPerSecond: num(t.predicted_per_second),
+  };
 }
 
 function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
@@ -236,6 +266,7 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     reasoning: parsedReasoning.text,
     toolCalls: sanitized.toolCalls,
     usage: payload?.usage,
+    timings: normalizeTimings(payload?.timings),
     dsmlTags: sanitized.tags,
   };
 }
@@ -337,6 +368,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     reasoning: reasoningResult.text,
     toolCalls: sanitized.toolCalls,
     usage: state.usage,
+    timings: state.timings,
     dsmlTags: sanitized.tags,
   };
 }

@@ -218,6 +218,17 @@ interface AppState {
   messages: ChatMessage[];
   tokensUsed: number;
   speed: number | null;
+  /** Recent-window throughput from the speed worker (live mode display). */
+  speedLive: number | null;
+  /**
+   * Prefill (prompt processing) speed of the last request: the provider's
+   * own timings when it reports them, else prompt_tokens / time-to-first-token.
+   */
+  prefillSpeed: number | null;
+  /** streamChat call counter within a turn; keys the speed tracker's reset. */
+  stepIndex: number;
+  /** performance.now() right before the current streamChat call (TTFT base). */
+  requestStartAt: number | null;
   streaming: boolean;
   scrollOffset: number;
   /** Insert/overwrite typing mode, toggled with the Insert key. */
@@ -351,6 +362,10 @@ function createState(name?: string): AppState {
     messages: [{ role: "system", content: config.systemPrompt }],
     tokensUsed: 0,
     speed: null,
+    speedLive: null,
+    prefillSpeed: null,
+    stepIndex: 0,
+    requestStartAt: null,
     streaming: false,
     scrollOffset: 0,
     overwrite: false,
@@ -399,6 +414,10 @@ let cursorBlinkOn = true;
 // Last cursor style written to the terminal, so drawNow only re-emits the
 // DECSCUSR/OSC sequences when the mode actually flips.
 let lastCursorStyle = "";
+// Which tok/s figure the status bar shows: the whole-request average
+// (comparable with the engine's number) or the recent-window live speed.
+// Clicking the tok/s segment flips it.
+let speedMode: "avg" | "live" = "avg";
 let state: AppState = tabs[activeTab];
 
 setMemorySource(state.session.name);
@@ -1462,6 +1481,8 @@ function drawNow(): void {
     menu: state.menu,
     speed: state.speed,
     usedTokens: state.tokensUsed,
+    speedMode,
+    speedLive: state.speedLive,
     overwrite: state.overwrite,
     cursorBlinkOn,
     streaming: state.streaming,
@@ -1623,11 +1644,12 @@ function startSpeedWorker(): void {
   if (speedWorker || speedWorkerBroken) return;
   try {
     const worker = new Worker(new URL("./speedworker.ts", import.meta.url));
-    worker.on("message", (update: { speed: number; final: boolean }) => {
+    worker.on("message", (update: { speed: number; realtime: number; final: boolean }) => {
       // Final values still apply after the turn ends; interim ones do not.
       const target = speedTarget;
       if (!target || (!target.streaming && !update.final)) return;
       target.speed = update.speed;
+      target.speedLive = update.realtime;
       if (target === state) requestRender();
     });
     worker.on("error", () => {
@@ -1669,7 +1691,7 @@ function postSpeedSample(final: boolean, st: AppState = state, tokens: number = 
 
   if (speedWorker) {
     try {
-      speedWorker.postMessage({ tokens, elapsedMs, final });
+      speedWorker.postMessage({ tokens, elapsedMs, seq: st.stepIndex, final });
       return;
     } catch {
       speedWorkerBroken = true;
@@ -1677,7 +1699,9 @@ function postSpeedSample(final: boolean, st: AppState = state, tokens: number = 
     }
   }
 
-  st.speed = tokens / Math.max(0.05, elapsedMs / 1000);
+  const computed = tokens / Math.max(0.05, elapsedMs / 1000);
+  st.speed = computed;
+  st.speedLive = computed;
   if (!final) requestRender();
 }
 
@@ -2932,6 +2956,15 @@ function handleTranscriptClick(x: number, y: number): void {
     (candidate) => y >= candidate.start && y <= candidate.end,
   );
   if (!region) return;
+
+  // The tok/s readout is a button: click to flip between the request
+  // average and the recent-window live speed.
+  if (region.speedToggle) {
+    speedMode = speedMode === "avg" ? "live" : "avg";
+    info(speedMode === "live" ? "Speed readout: live (last 2s window)." : "Speed readout: average (whole request).");
+    drawNow();
+    return;
+  }
 
   if (region.suggestionIndex !== undefined && state.suggestions) {
     state.suggestions.index = region.suggestionIndex;
@@ -4425,7 +4458,8 @@ function handleSlash(line: string): void {
           `shell:      ${config.shell === "bash" ? "bash (Git Bash)" : "pwsh"}`,
           `max ctx:    ${config.maxContext.toLocaleString("en-US")}`,
           `used ctx:   ${state.tokensUsed.toLocaleString("en-US")}`,
-          `tok/s:      ${state.speed === null ? "—" : state.speed.toFixed(1)}`,
+          `tok/s:      ${state.speed === null ? "—" : state.speed.toFixed(1)} avg · ${state.speedLive === null ? "—" : state.speedLive.toFixed(1)} live`,
+          `prefill:    ${state.prefillSpeed === null ? "—" : `${state.prefillSpeed.toFixed(0)} tok/s`}`,
           `reasoning ctx: ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display: ${config.showReasoning ? "show" : "hide"}`,
           `shell mode: ${config.shellMode}`,
@@ -4773,6 +4807,10 @@ async function runTurn(st: AppState = state): Promise<void> {
   st.firstTokenAt = null;
   st.outputTokens = 0;
   st.speed = null;
+  st.speedLive = null;
+  st.prefillSpeed = null;
+  st.stepIndex = 0;
+  st.requestStartAt = null;
   speedTarget = st;
   startSpeedWorker();
 
@@ -4842,6 +4880,12 @@ async function runTurn(st: AppState = state): Promise<void> {
       // freezing until the turn's usage report lands.
       st.promptTokens = estimateContextTokens(st.messages);
       st.tokensUsed = st.promptTokens;
+      // Speed is measured per provider request (that is what the engine's
+      // own numbers cover too): new step, new clock and token counter.
+      st.stepIndex += 1;
+      st.firstTokenAt = null;
+      st.outputTokens = 0;
+      st.requestStartAt = performance.now();
       const result = await streamChat({
         config,
         messages: st.messages,
@@ -4905,6 +4949,19 @@ async function runTurn(st: AppState = state): Promise<void> {
 
       if (usageTotal !== undefined) st.tokensUsed = usageTotal;
       else st.tokensUsed = estimateContextTokens(st.messages);
+
+      // Prefer the engine's own measurements over our estimates: llama.cpp
+      // reports exact prefill/decode speeds in the final chunk's timings.
+      if (result.timings?.predictedPerSecond) st.speed = result.timings.predictedPerSecond;
+      const ttftMs =
+        st.firstTokenAt !== null && st.requestStartAt !== null
+          ? st.firstTokenAt - st.requestStartAt
+          : null;
+      st.prefillSpeed =
+        result.timings?.promptPerSecond ??
+        (result.usage?.prompt_tokens !== undefined && ttftMs && ttftMs > 0
+          ? (result.usage.prompt_tokens / ttftMs) * 1000
+          : null);
 
       if (result.toolCalls.length === 0) {
         const parsed = parseSuggestions(result.content);

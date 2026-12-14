@@ -61,8 +61,21 @@ the session is resumed.
 The last terminal row always shows:
 
 ```text
-<tok/s>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|spinner>
+<tok/s> <avg|live>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|spinner>
 ```
+
+The speed readout is a button: clicking it flips between **avg** (tokens /
+time over the whole provider request — the figure comparable with the
+engine's own rate) and **live** (throughput over the last 2 seconds, so
+bursts and stalls show at once). Samples before 250 ms of generation are
+ignored — dividing a handful of tokens by a few dozen milliseconds used to
+paint a huge optimistic spike at stream start. When the request ends, the
+number is calibrated with the provider's real counts: usage `completion_tokens`
+and, on llama.cpp-style servers, the exact `timings` reported in the final
+chunk. That same `timings.prompt_per_second` gives the **prefill speed**
+(when the server does not report it, cucode estimates it from
+`prompt_tokens / time-to-first-token`); `/status` shows avg, live and
+prefill together.
 
 Both readouts are live while a turn streams: `tok/s` is computed off-thread
 from token samples (about ten updates a second, `—` until the first tokens

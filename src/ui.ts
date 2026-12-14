@@ -34,6 +34,8 @@ export interface ClickRegion {
   start: number;
   end: number;
   entryIndex: number;
+  /** Set on the status row's tok/s segment: clicking toggles live/avg. */
+  speedToggle?: boolean;
   /** Set when the region belongs to a suggestion popup row, not a transcript entry. */
   suggestionIndex?: number;
   /** Menu popup hit region: index of the submenu (group) this row belongs to. */
@@ -190,6 +192,10 @@ export interface ScreenState {
   cursor: number;
   menu: MenuState | null;
   speed: number | null;
+  /** Recent-window throughput (live mode); mirrors the speed worker. */
+  speedLive?: number | null;
+  /** Which figure the status bar shows; toggled by clicking the readout. */
+  speedMode?: "avg" | "live";
   usedTokens: number;
   streaming: boolean;
   /** Background shell jobs still running; drives the animated status spinner. */
@@ -1130,8 +1136,22 @@ export function spinnerFrame(now = Date.now()): string {
   return SPINNER_FRAMES[Math.floor(now / 120) % SPINNER_FRAMES.length];
 }
 
+/**
+ * The status bar's speed readout: value + unit + mode tag. Shared with
+ * renderScreen, which sizes the click region that toggles the mode.
+ */
+export function speedSegmentText(state: {
+  speed: number | null;
+  speedLive?: number | null;
+  speedMode?: "avg" | "live";
+}): string {
+  const live = state.speedMode === "live";
+  const shown = live ? state.speedLive ?? state.speed : state.speed;
+  return `${shown === null ? "—" : shown.toFixed(1)} tok/s ${live ? "live" : "avg"}`;
+}
+
 function renderStatus(state: ScreenState, cols: number): string {
-  const speed = state.speed === null ? "— tok/s" : `${state.speed.toFixed(1)} tok/s`;
+  const speed = speedSegmentText(state);
   const ctx = `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`;
   const shell = state.config.shell === "bash" ? "bash (git)" : "pwsh";
   // While a turn is streaming or background shell jobs are still running, the
@@ -2234,6 +2254,19 @@ export function renderScreen(state: ScreenState): {
   const inputStart = lines.length;
   for (const line of inputBox.lines) lines.push(line);
   lines.push(renderStatus(state, cols));
+  // The tok/s segment at the left of the status row is a toggle button.
+  {
+    const seg = speedSegmentText(state);
+    const row = lines.length; // 1-based row of the status line just pushed
+    clickRegions.push({
+      start: row,
+      end: row,
+      xStart: 1,
+      xEnd: displayWidth(seg) + 1,
+      entryIndex: -1,
+      speedToggle: true,
+    });
+  }
 
   return {
     lines,
