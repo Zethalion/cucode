@@ -41,7 +41,7 @@ import { Worker } from "node:worker_threads";
 import { CONFIG_FILE, loadConfig, saveConfig, type Config } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
-import { isDangerousCommand, type ShellJob } from "./shell";
+import { isDangerousCommand, findListeningPid, KILL_VERB_RE, type ShellJob } from "./shell";
 import { redactSecrets } from "./redact";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import {
@@ -3728,6 +3728,43 @@ function parseToolArguments(raw: string): Record<string, unknown> {
   }
 }
 
+// --- shell approval: protected processes ---------------------------------------
+// Auto mode runs everything except genuinely destructive commands, but a kill
+// must never silently take out cucode itself or the local inference server it
+// is talking to; those PIDs still confirm.
+let inferencePidCache: { port: number; pid: number | null; at: number } | null = null;
+
+function inferenceServerPid(cfg: Config): number | null {
+  try {
+    const url = new URL(cfg.providerUrl);
+    const host = url.hostname;
+    if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]" && host !== "::1") return null;
+    const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+    if (!Number.isFinite(port) || port <= 0) return null;
+    const now = Date.now();
+    if (inferencePidCache && inferencePidCache.port === port && now - inferencePidCache.at < 5000) {
+      return inferencePidCache.pid;
+    }
+    const pid = findListeningPid(port);
+    inferencePidCache = { port, pid, at: now };
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
+function protectedShellTargets(cfg: Config, command: string): { pids: Set<number>; names: Set<string> } {
+  const pids = new Set<number>([process.pid]);
+  const names = new Set<string>();
+  const selfName = (process.execPath ?? "").split(/[\\/]/).pop()?.toLowerCase();
+  if (selfName) names.add(selfName);
+  if (KILL_VERB_RE.test(command)) {
+    const pid = inferenceServerPid(cfg);
+    if (pid) pids.add(pid);
+  }
+  return { pids, names };
+}
+
 function askConfirmation(prompt: string): Promise<boolean> {
   return new Promise((resolve) => {
     state.confirm = { prompt, resolve };
@@ -3932,7 +3969,7 @@ async function runTurn(): Promise<void> {
           if (call.function.name === "shell") {
             const parsedArgs = parseToolArguments(args);
             const command = String(parsedArgs.command ?? "");
-            if (config.shellMode === "confirm" || isDangerousCommand(command)) {
+            if (config.shellMode === "confirm" || isDangerousCommand(command, protectedShellTargets(config, command))) {
               const approved = await askConfirmation(`Run shell command? ${command}`);
               if (!approved) {
                 output = "Shell command cancelled by user.";

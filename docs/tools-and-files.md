@@ -33,9 +33,11 @@ a workspace path.
 `bash` always means the installed Git Bash, not WSL's
 `C:\Windows\System32\bash.exe`.
 
-Dangerous commands are confirmed even in `auto` mode; `/shellmode confirm` asks
-before every command. Commands containing `allow-8080` or
-`OPENCODE_ALLOW_8080_KILL=1` bypass the dangerous-command prompt.
+In `auto` mode only genuinely destructive commands confirm: disk format,
+shutdown, `git reset --hard`, recursive deletes outside `tmp`/`temp` paths,
+and process kills that target cucode's own PID or the local inference
+server's PID (kills of anything else, including `kill %1` of the agent's
+own jobs, run freely). `/shellmode confirm` asks before every command.
 
 ## Attaching files with `@`
 

@@ -114,6 +114,7 @@ Boolean variables accept `1|true|yes|include|on` and `0|false|no|exclude|off`.
 | Memory inject | on | Put cross-session memory into the system prompt |
 | Memory chars | 4000 | Character budget for the injected memory block |
 
-`/guard` prints the current values. Dangerous shell commands are always
-confirmed, even in `auto` mode; commands containing `allow-8080` or
-`OPENCODE_ALLOW_8080_KILL=1` bypass that prompt.
+`/guard` prints the current values. In `auto` mode only destructive commands
+confirm (format, shutdown, `git reset --hard`, recursive deletes of non-temp
+paths, and kills aimed at cucode's own PID or the local inference server's
+PID); everything else runs without asking.

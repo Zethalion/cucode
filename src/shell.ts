@@ -55,24 +55,119 @@ export function shellCommand(shell: ShellChoice, command: string): string[] {
   return [pwshPath(), "-NoProfile", "-Command", command];
 }
 
-const DANGEROUS_PATTERNS = [
-  /\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b/i,
-  /\b(?:del|rd|rmdir)\s+.*\/s\b/i,
-  /\bRemove-Item\b.*-Recurse\b/i,
+// Approval gate for the shell tool. `auto` mode (the default) only confirms
+// commands that are genuinely destructive or irreversible; everything else
+// runs without asking. Kill commands are fine as long as they do not target
+// a protected process (cucode itself, or the local inference server).
+const ALWAYS_DANGEROUS = [
   /\b(?:format|mkfs)\b/i,
+  /\b(?:shutdown|Restart-Computer|poweroff)\b/i,
   /\bgit\s+reset\s+--hard\b/i,
-  /\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*\b/i,
-  /\b(?:Stop-Process|taskkill|kill|pkill|Stop-Service)\b/i,
-  /\b(?:shutdown|Restart-Computer)\b/i,
-  /\b(?:curl|wget)\b.*\|\s*(?:bash|sh|pwsh|powershell)\b/i,
 ];
 
-export function isDangerousCommand(command: string): boolean {
-  // Explicit override marker used by the user's OpenCode rules.
-  if (command.includes("allow-8080") || command.includes("OPENCODE_ALLOW_8080_KILL=1")) {
-    return false;
+const RECURSIVE_DELETE_RE = [
+  /\brm\s+(?:-\S+\s+)*-\w*[rf]\w*\b/i,
+  /\b(?:del|rd|rmdir)\s+.*\/s\b/i,
+  /\bRemove-Item\b.*-Recurse\b/i,
+];
+
+export const KILL_VERB_RE = /\b(?:taskkill|pkill|kill|Stop-Process|Stop-Service)\b/i;
+
+// Paths under a tmp/temp directory are throwaway by convention; deleting
+// those recursively is harmless and must not prompt.
+const TEMP_PATH_RE =
+  /^(?:\.?tmp[\\/]|\.?tmp$|\/tmp\/|\/var\/tmp\/|[A-Za-z]:[\\/][^|;&]{0,120}[\\/](?:tmp|temp)(?:[\\/]|$)|%TEMP%[\\/]|[$]env:\s*(?:TMPDIR|TEMP|TMP)[\\/]|[$]\{(?:TMPDIR|TEMP)\}[\\/])/i;
+
+const DELETE_VERBS = /^(?:rm|del|rd|rmdir|remove-item)$/i;
+
+function deletePathArgs(command: string): string[] {
+  const unix = /\brm\b/i.test(command);
+  const paths: string[] = [];
+  for (const raw of command.split(/\s+/)) {
+    const token = raw.replace(/^["'`]+|["'`;|&)]+$/g, "");
+    if (!token || /^\d+$/.test(token) || token.startsWith("-")) continue;
+    if (DELETE_VERBS.test(token)) continue;
+    if (!unix && /^\/[a-z]$/i.test(token)) continue; // del /s /q flags
+    paths.push(token);
   }
-  return DANGEROUS_PATTERNS.some((pattern) => pattern.test(command));
+  return paths;
+}
+
+interface ProtectedTargets {
+  pids: Set<number>;
+  names: Set<string>; // lowercase image names, e.g. "bun.exe"
+}
+
+// Does a kill-family command target one of the protected processes? A kill
+// with no resolvable target (filter strings, broad patterns) stays dangerous.
+function killTargetsProtected(command: string, prot: ProtectedTargets): boolean {
+  if (/\bkill\s+%\d/.test(command)) return false; // job specs are the agent's own shell jobs
+  const selfNames = [...prot.names];
+  const haystack = [process.execPath ?? "", process.argv.join(" ")].map((s) => s.toLowerCase());
+
+  let foundTarget = false;
+  for (const match of command.matchAll(/(?:\/pid\b|--pid\b|-id\b)\s*[:=]?\s*([\d,\s]+)/gi)) {
+    foundTarget = true;
+    for (const part of match[1].split(/[,\s]+/)) {
+      const pid = Number(part);
+      if (Number.isFinite(pid) && pid > 0 && prot.pids.has(pid)) return true;
+    }
+  }
+  const bareKill = command.match(/\bkill\b\s+(?:-\S+\s+)*?(\d+)/i);
+  if (bareKill) {
+    foundTarget = true;
+    if (prot.pids.has(Number(bareKill[1]))) return true;
+  }
+  const nameTargets = [
+    ...command.matchAll(/(?:\/im\b|--image\b|-name\b)\s+([\w.*-]+)/gi),
+    ...command.matchAll(/\bpkill\b\s+(?:-\S+\s+)*(\S+)/gi),
+  ];
+  for (const match of nameTargets) {
+    const pattern = match[1].toLowerCase().replace(/\*.*$/, "").trim();
+    if (!pattern || pattern.startsWith("-")) continue;
+    foundTarget = true;
+    for (const name of selfNames) {
+      const stem = name.replace(/\.exe$/, "");
+      if (name.startsWith(pattern) || pattern.startsWith(stem)) return true;
+    }
+    if (pattern.length > 2 && haystack.some((text) => text.includes(pattern))) return true;
+  }
+  return !foundTarget; // kill verb with no PID or name we can reason about: confirm
+}
+
+export function isDangerousCommand(command: string, prot?: ProtectedTargets): boolean {
+  if (ALWAYS_DANGEROUS.some((pattern) => pattern.test(command))) return true;
+  if (RECURSIVE_DELETE_RE.some((pattern) => pattern.test(command))) {
+    const paths = deletePathArgs(command);
+    if (paths.length === 0 || !paths.every((path) => TEMP_PATH_RE.test(path))) return true;
+  }
+  if (KILL_VERB_RE.test(command)) {
+    if (!prot) return true; // no protection info: stay conservative
+    return killTargetsProtected(command, prot);
+  }
+  return false;
+}
+
+/**
+ * PID of the process listening on a local TCP port (netstat on Windows, ss
+ * elsewhere); null when it cannot be determined.
+ */
+export function findListeningPid(port: number): number | null {
+  try {
+    if (process.platform === "win32") {
+      const result = Bun.spawnSync({ cmd: ["netstat", "-ano", "-p", "tcp"], stdout: "pipe", stderr: "ignore" });
+      for (const line of (result.stdout?.toString() ?? "").split(/\r?\n/)) {
+        const match = line.match(/\s(\S+:\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i);
+        if (match && match[1].endsWith(`:${port}`)) return Number(match[2]);
+      }
+      return null;
+    }
+    const result = Bun.spawnSync({ cmd: ["ss", "-ltnH", `sport = :${port}`], stdout: "pipe", stderr: "ignore" });
+    const match = (result.stdout?.toString() ?? "").match(/\spid=(\d+)/);
+    return match ? Number(match[1]) : null;
+  } catch {
+    return null;
+  }
 }
 
 function truncate(text: string, limit: number): string {
