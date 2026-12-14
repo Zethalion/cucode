@@ -2,7 +2,7 @@
 // opens the config menu; the About tab shows version, build, the GitHub page
 // and the release-check verdict. The mock plays GitHub's releases API.
 export {};
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -63,7 +63,16 @@ try {
   check("about tab shown", output.includes("[About]"));
   check("github page listed", output.includes("github.com/Zethalion/cucode"));
   check("newer release reported", output.includes("NEW v9.9.9"));
-  check("version row present", /\bVersion\b\s+0\.1\.0/.test(output.replace(/\x1b\[[0-9;]*m/g, "")));
+  // Version row must show whatever package.json currently says, so the
+  // check survives future version bumps.
+  const pkgVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string })
+    .version;
+  check(
+    "version row present",
+    new RegExp(`\\bVersion\\b\\s+${pkgVersion.replace(/\./g, "\\.")}`).test(
+      output.replace(/\x1b\[[0-9;]*m/g, ""),
+    ),
+  );
 
   // Clicking the wordmark again closes the menu (discarding edits).
   const beforeClose = output.length;
