@@ -98,6 +98,7 @@ export type MenuFieldKey =
   | "systemPrompt"
   | "userNick"
   | "imageVision"
+  | "visionLowRes"
   | "about";
 
 export interface MenuField {

@@ -39,6 +39,32 @@ export interface ImageCrop {
 }
 
 /**
+ * Validate a model-supplied crop tool argument: finite non-negative integers
+ * with a positive size. Anything else (absent, malformed) means "no crop".
+ */
+export function parseImageCrop(value: unknown): ImageCrop | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { x, y, w, h } = value as Record<string, unknown>;
+  if (
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    typeof w !== "number" ||
+    typeof h !== "number" ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    x < 0 ||
+    y < 0 ||
+    w < 1 ||
+    h < 1
+  ) {
+    return null;
+  }
+  return { x: Math.floor(x), y: Math.floor(y), w: Math.floor(w), h: Math.floor(h) };
+}
+
+/**
  * Zoom/pan geometry, in the spirit of opencode's viewer: zoom 1 shows the
  * whole image; higher zoom crops a source-shaped region of 1/zoom the size
  * around (cx, cy), clamped inside the source so the crop never runs off the
@@ -205,6 +231,11 @@ export function imageKnown(path: string, maxW: number, maxH: number, crop?: Imag
 
 // --- vision encoding -----------------------------------------------------------
 
+/** Long-side px for the first-pass overview attach (small: fast + few tokens). */
+export const VISION_OVERVIEW_SIDE = 512;
+/** Long-side px for detail attaches: crops and full-res single-pass mode. */
+export const VISION_DETAIL_SIDE = 1024;
+
 // null value = encode attempted and failed (prevents retry storms).
 const visionCache = new Map<string, string | null>();
 
@@ -345,9 +376,10 @@ export function statsFromPixels(data: PixelData, bytes: number): ImageStats {
   };
 }
 
-/** Decode (cached) and analyze an image file; null when it cannot be read. */
-export async function analyzeImage(path: string): Promise<ImageStats | null> {
-  const data = await loadImage(path, IMAGE_THUMB_W, IMAGE_THUMB_H);
+/** Decode (cached) and analyze an image file; null when it cannot be read.
+ * With a crop, the statistics cover just that source-pixel region. */
+export async function analyzeImage(path: string, crop?: ImageCrop | null): Promise<ImageStats | null> {
+  const data = await loadImage(path, IMAGE_THUMB_W, IMAGE_THUMB_H, crop);
   if (!data) return null;
   let bytes = 0;
   try {

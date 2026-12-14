@@ -11,7 +11,7 @@ export const SHELL_GRACE_MS = Math.max(
   Number(process.env.CUCODE_SHELL_GRACE ?? 5_000) || 0,
 );
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
-import { analyzeImage, formatImageStats, isImagePath } from "./image";
+import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
 
 export const IMAGE_READ_NOTE =
   "The file is an image: it is shown to the user as a thumbnail in the chat (they can click it to expand). Its pixels are not returned as text — describe what you need to see, or ask the user.";
@@ -26,17 +26,34 @@ function imageFormat(path: string): string {
  * read_file result for an image path: a thumbnail notice for the user plus a
  * measured content summary (dimensions, brightness, dominant colors) for the
  * model. With image vision on, main.ts also attaches the picture itself to
- * the tool message so the model's vision tower analyses the content.
+ * the tool message so the model's vision tower analyses the content: a
+ * low-res overview first (visionLowRes), then high-res crops the model
+ * requests itself via the crop argument — its own magnifying glass.
  */
-export async function imageReadResult(abs: string, config: Config): Promise<string> {
-  const thumb = "Shown to the user as a clickable thumbnail in the chat (click to expand).";
-  const stats = await analyzeImage(abs);
+export async function imageReadResult(
+  abs: string,
+  config: Config,
+  crop?: ImageCrop | null,
+): Promise<string> {
+  const thumb = "Shown to the user as a clickable thumbnail in the chat (click to expand; s sends a zoomed view back).";
+  const stats = await analyzeImage(abs, crop);
+  const region = crop ? `crop ${crop.w}x${crop.h} at (${crop.x},${crop.y}) of ` : "";
   const head = stats
-    ? `[image: ${abs} — ${formatImageStats(stats, imageFormat(abs))}. ${thumb}`
+    ? `[image: ${abs} — ${region}${formatImageStats(stats, imageFormat(abs))}. ${thumb}`
     : `[image: ${abs} — image file; the pixels could not be decoded, so no summary is available. ${thumb}`;
-  const tail = config.imageVision
-    ? "The picture is attached to this result: analyse its content with your vision before answering."
-    : "Its pixels are not sent to you (image vision is off) — describe what you need to see, or ask the user.";
+  let tail: string;
+  if (!config.imageVision) {
+    tail = "Its pixels are not sent to you (image vision is off) — describe what you need to see, or ask the user.";
+  } else if (crop) {
+    tail = "This region is attached at full detail resolution: describe the details visible in it.";
+  } else if (config.visionLowRes) {
+    tail =
+      "A low-resolution overview is attached for a quick first read: analyse the whole scene, " +
+      "then call read_file again on this path with crop {x,y,w,h} (source pixels, see the dimensions above) " +
+      "to inspect any point of interest at full detail.";
+  } else {
+    tail = "The picture is attached to this result: analyse its content with your vision before answering.";
+  }
   return `${head} ${tail}]`;
 }
 
@@ -46,13 +63,25 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "read_file",
       description:
-        "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace. Image files (png/jpg/...) always show a clickable thumbnail to the user and return a measured content summary (dimensions, brightness, dominant colors); with image vision on the picture itself is attached so you can analyse it.",
+        "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace. Image files (png/jpg/...) always show a clickable thumbnail to the user and return a measured content summary (dimensions, brightness, dominant colors); with image vision on the picture is attached too — first a low-res overview, then pull a high-res crop with the crop argument to inspect any point of interest.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "File path, relative to the workspace or absolute." },
           offset: { type: "integer", description: "1-based first line to read. Default 1." },
           limit: { type: "integer", description: "Maximum number of lines to read. Default 200." },
+          crop: {
+            type: "object",
+            description:
+              "Images only: source-pixel region to inspect at full detail (a second, high-res look at a point of interest). x,y = top-left, w,h = size in source pixels; keep the aspect ratio roughly square and inside the image bounds.",
+            properties: {
+              x: { type: "integer" },
+              y: { type: "integer" },
+              w: { type: "integer" },
+              h: { type: "integer" },
+            },
+            required: ["x", "y", "w", "h"],
+          },
         },
         required: ["path"],
       },
@@ -267,7 +296,7 @@ export async function runTool(
       if (!path) throw new Error("read_file requires a path");
       const abs = resolvePath(cwd, path, config);
       if (isImagePath(abs)) {
-        return await imageReadResult(abs, config);
+        return await imageReadResult(abs, config, parseImageCrop(args.crop));
       }
       const content = await Bun.file(abs).text();
       const lines = content.split(/\r?\n/);

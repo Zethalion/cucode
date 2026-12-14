@@ -2,19 +2,42 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-// End-to-end image vision: the model calls read_file on a real PNG; the
+// End-to-end image vision: the model calls read_file on a real image; the
 // follow-up request must carry the picture as an OpenAI image_url content
 // part (the vision tower's input), next to the measured text summary.
-// With CUCODE_IMAGE_VISION=off the summary stays but no image is attached.
+// With visionLowRes on (default) that first attach is a small overview and
+// the model pulls a high-res crop itself via the crop argument; with
+// CUCODE_IMAGE_VISION=off no image is attached at all.
 
 const encoder = new TextEncoder();
 const PORT = 43292;
 
-// Canonical 1x1 red PNG.
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
+// 1200x1200 24bpp BMP, top half red / bottom half blue: big enough that the
+// 512px overview and the 1000px detail crop are distinguishable by their
+// JPEG headers, and trivial to encode without an image library.
+function makeBmp(w: number, h: number): Buffer {
+  const rowBytes = w * 3; // 1200*3 % 4 === 0: no padding needed
+  const size = 54 + rowBytes * h;
+  const buf = Buffer.alloc(size);
+  buf.write("BM", 0);
+  buf.writeUInt32LE(size, 2);
+  buf.writeUInt32LE(54, 10);
+  buf.writeUInt32LE(40, 14); // BITMAPINFOHEADER
+  buf.writeInt32LE(w, 18);
+  buf.writeInt32LE(h, 22); // top-down
+  buf.writeUInt16LE(1, 26);
+  buf.writeUInt16LE(24, 28);
+  buf.writeUInt32LE(rowBytes * h, 34);
+  for (let y = 0; y < h; y += 1) {
+    const base = 54 + y * rowBytes;
+    for (let x = 0; x < w; x += 1) {
+      const o = base + x * 3;
+      if (y < h / 2) buf[o] = 0; // red top (B,G,R)
+      else buf[o + 2] = 255; // blue bottom
+    }
+  }
+  return buf;
+}
 
 function sse(lines: string[]): Response {
   const stream = new ReadableStream({
@@ -26,7 +49,7 @@ function sse(lines: string[]): Response {
   return new Response(stream, { headers: { "content-type": "text/event-stream" } });
 }
 
-const toolCall = (imgPath: string) =>
+const toolCall = (imgPath: string, crop?: { x: number; y: number; w: number; h: number }) =>
   sse([
     `data: ${JSON.stringify({
       choices: [
@@ -36,7 +59,7 @@ const toolCall = (imgPath: string) =>
             role: "assistant",
             content: "",
             tool_calls: [
-              { index: 0, id: "call_img", type: "function", function: { name: "read_file", arguments: "" } },
+              { index: 0, id: `call_${crop ? "crop" : "full"}`, type: "function", function: { name: "read_file", arguments: "" } },
             ],
           },
         },
@@ -45,7 +68,17 @@ const toolCall = (imgPath: string) =>
     "\n",
     `data: ${JSON.stringify({
       choices: [
-        { index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify({ path: imgPath }) } }] } },
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                function: { arguments: JSON.stringify(crop ? { path: imgPath, crop } : { path: imgPath }) },
+              },
+            ],
+          },
+        },
       ],
     })}`,
     "\n",
@@ -59,7 +92,7 @@ const toolCall = (imgPath: string) =>
 
 const plain = () =>
   sse([
-    'data: {"choices":[{"index":0,"delta":{"content":"a red pixel"}}]}',
+    'data: {"choices":[{"index":0,"delta":{"content":"a red and blue square"}}]}',
     "\n",
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1400,"completion_tokens":5,"total_tokens":1405}}',
     "\n",
@@ -80,7 +113,10 @@ async function runScenario(vision: boolean, imgPath: string) {
         return new Response("{}", { status: 404 });
       }
       chatRequests.push(body);
-      return chatRequests.length === 1 ? toolCall(imgPath) : plain();
+      const toolMsgs = (body.messages ?? []).filter((m: any) => m.role === "tool").length;
+      if (toolMsgs === 0) return toolCall(imgPath); // overview read
+      if (toolMsgs === 1) return toolCall(imgPath, { x: 0, y: 0, w: 1000, h: 1000 }); // detail pull
+      return plain();
     },
   });
 
@@ -108,11 +144,13 @@ async function runScenario(vision: boolean, imgPath: string) {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   await wait(600); // startup + graphics probe
   proc.terminal!.write("look at the image\r");
-  await wait(6000); // two model calls + pwsh decode + vision encode
+  await wait(13000); // two tool turns: overview decode+encode, crop decode+encode
 
   if (vision) {
-    // The screen is painted row by row with \x1b[<row>;1H markers (no
-    // newlines), so read a row's latest content by its addressing marker.
+    // TUI zoom -> model: click the thumbnail box to open the popup, zoom in
+    // once, then press "s" to send that view back to the model. The screen
+    // is painted row by row with \x1b[<row>;1H markers (no newlines), so
+    // read a row's latest content by its addressing marker.
     const lastRowText = (row: number): string => {
       const re = new RegExp(`\\x1b\\[${row};1H`, "g");
       let m: RegExpExecArray | null;
@@ -128,7 +166,7 @@ async function runScenario(vision: boolean, imgPath: string) {
     // are multi-byte and can split across terminal data chunks).
     let boxTop = 0;
     for (let r = 2; r <= 30; r += 1) {
-      if (lastRowText(r).includes("vision-test.png")) {
+      if (lastRowText(r).includes("vision-test.bmp")) {
         boxTop = r;
         break;
       }
@@ -139,55 +177,92 @@ async function runScenario(vision: boolean, imgPath: string) {
       proc.terminal!.write("+"); // zoom 150%: a real crop appears
       await wait(1500); // crop decode
       proc.terminal!.write("s"); // send this view to the model
-      await wait(9000); // vision encode of the crop + third model call
+      await wait(10000); // vision encode of the crop + next model call
     }
   }
 
+  // Teardown: /quit exits when idle, but the Enter handler queues it while a
+  // turn is still streaming — so follow with Ctrl-C (interrupt) + /quit, then
+  // fall back to kill. The profile dir must be released before rmSync, hence
+  // awaiting the exit at every step.
+  let exited = false;
+  proc.exited.then(() => {
+    exited = true;
+  });
   proc.terminal!.write("/quit\r");
-  await Promise.race([proc.exited, wait(3000)]); // let it release the profile dir
-  try {
-    proc.kill();
-  } catch {}
+  await Promise.race([proc.exited, wait(2500)]);
+  if (!exited) {
+    proc.terminal!.write("\x03/quit\r");
+    await Promise.race([proc.exited, wait(2000)]);
+  }
+  if (!exited) proc.kill();
+  await Promise.race([proc.exited, wait(3000)]);
   server.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch {
+    // a leaked temp dir beats a crashed smoke run
+  }
   return chatRequests;
 }
 
+// Read the pixel size out of a JPEG's SOF marker (C0..CF, skipping the
+// DHT/DAC/DRI family) — proves which resolution tier was encoded.
+function jpegSize(dataUrl: string): { w: number; h: number } | null {
+  const buf = Buffer.from(dataUrl.split(",")[1] ?? "", "base64");
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  for (let i = 2; i + 9 < buf.length; ) {
+    if (buf[i] !== 0xff) {
+      i += 1;
+      continue;
+    }
+    const marker = buf[i + 1];
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+    }
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
+const partText = (msg: any) =>
+  Array.isArray(msg?.content)
+    ? msg.content.find((p: any) => p.type === "text")?.text
+    : msg?.content;
+const partImage = (msg: any) =>
+  Array.isArray(msg?.content) ? msg.content.find((p: any) => p.type === "image_url") : undefined;
+
 const profile0 = mkdtempSync(join(tmpdir(), "cucode-vision-img-"));
-const imgPath = join(profile0, "vision-test.png");
-writeFileSync(imgPath, PNG);
+const imgPath = join(profile0, "vision-test.bmp");
+writeFileSync(imgPath, makeBmp(1200, 1200));
 
 const on = await runScenario(true, imgPath);
 const off = await runScenario(false, imgPath);
 rmSync(profile0, { recursive: true, force: true });
 
-const toolMsg = (requests: any[]) =>
-  requests.at(-1)?.messages?.find((m: any) => m.role === "tool");
-
-const onMsg = toolMsg(on);
-const offMsg = toolMsg(off);
-const textPart = Array.isArray(onMsg?.content)
-  ? onMsg.content.find((p: any) => p.type === "text")?.text
-  : onMsg?.content;
-const imagePart = Array.isArray(onMsg?.content)
-  ? onMsg.content.find((p: any) => p.type === "image_url")
-  : undefined;
+const overviewMsg = on[1]?.messages?.find((m: any) => m.role === "tool");
+// Request 3 carries both tool results; the crop read is the last of them.
+const detailMsg = on[2]?.messages?.filter((m: any) => m.role === "tool").at(-1);
+const offMsg = off.at(-1)?.messages?.find((m: any) => m.role === "tool");
+// Teardown may add extra drained-turn requests, so scan every request.
+const sentMsg = on
+  .flatMap((r) => r.messages ?? [])
+  .find(
+    (m: any) =>
+      m.role === "user" &&
+      Array.isArray(m.content) &&
+      m.content.some((p: any) => p.type === "text" && p.text.includes("image detail")),
+  );
+const overviewSize = partImage(overviewMsg) ? jpegSize(partImage(overviewMsg).image_url.url) : null;
+const detailSize = partImage(detailMsg) ? jpegSize(partImage(detailMsg).image_url.url) : null;
 
 console.log("--- checks ---");
-console.log("vision on: two chat requests:", on.length >= 2);
-console.log("tool result carries measured summary:", typeof textPart === "string" && textPart.includes("1x1 PNG"));
-console.log("tool result asks for vision analysis:", typeof textPart === "string" && textPart.includes("vision"));
-console.log("image_url part attached:", !!imagePart?.image_url?.url?.startsWith("data:image/jpeg;base64,"));
-console.log("off: summary still present:", typeof offMsg?.content === "string" && offMsg.content.includes("1x1 PNG"));
-console.log("off: no image attached:", offMsg && !Array.isArray(offMsg.content));
-
-// The popup "s" key: a third request whose user message carries the zoomed
-// crop as an image_url part.
-const sentMsg = on.at(-1)?.messages?.find(
-  (m: any) => m.role === "user" && Array.isArray(m.content) &&
-    m.content.some((p: any) => p.type === "text" && p.text.includes("image detail")),
-);
-console.log("popup send: third request exists:", on.length >= 3);
-console.log("popup send: crop view attached as image_url:", !!sentMsg?.content?.some(
-  (p: any) => p.type === "image_url" && p.image_url?.url?.startsWith("data:image/jpeg;base64,"),
-));
+console.log("three chat requests:", on.length >= 3);
+console.log("overview: measured summary:", String(partText(overviewMsg) ?? "").includes("1200x1200 BMP"));
+console.log("overview: low-res strategy explained:", String(partText(overviewMsg) ?? "").includes("low-resolution overview"));
+console.log("overview: image attached at 512px:", overviewSize?.w === 512 && overviewSize?.h === 512);
+console.log("detail: crop summary:", String(partText(detailMsg) ?? "").includes("crop 1000x1000 at (0,0)"));
+console.log("detail: crop attached at 1000px:", detailSize?.w === 1000 && detailSize?.h === 1000);
+console.log("off: summary still present:", String(offMsg?.content ?? "").includes("1200x1200 BMP"));
+console.log("off: no image attached:", !!offMsg && !Array.isArray(offMsg.content));
+console.log("popup send: crop view attached as image_url:", !!partImage(sentMsg)?.image_url?.url?.startsWith("data:image/jpeg;base64,"));

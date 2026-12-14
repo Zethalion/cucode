@@ -18,7 +18,10 @@ import {
   isImagePath,
   loadImage,
   loadVisionImage,
+  parseImageCrop,
   peekImage,
+  VISION_DETAIL_SIDE,
+  VISION_OVERVIEW_SIDE,
 } from "./image";
 import type { ImageCrop, PixelData } from "./image";
 import { decodeKey } from "./image";
@@ -1955,6 +1958,13 @@ function openMenu(): void {
             cycle: ["on", "off"],
             hint: "on: reading an image attaches the picture itself to the result so the model analyses its content with its vision tower (needs a multimodal model). off: text-only summary of dimensions and colors.",
           },
+          {
+            key: "visionLowRes",
+            label: "Vision low-res",
+            value: config.visionLowRes ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: "on (faster): the first attach is a small low-res overview, and the model pulls high-res crops of points of interest itself (read_file crop argument). off: every attach goes out at full detail resolution.",
+          },
         ],
       },
       {
@@ -2526,6 +2536,12 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const lowresValue = get("visionLowRes").trim().toLowerCase();
+  if (lowresValue !== "on" && lowresValue !== "off") {
+    menu.notice = "Vision low-res must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
   const wheelValue = Number(get("wheelScrollLines").trim());
   if (!Number.isInteger(wheelValue) || wheelValue < 1 || wheelValue > 20) {
     menu.notice = "Wheel scroll must be an integer 1-20.";
@@ -2585,6 +2601,7 @@ function saveMenu(): void {
   config.ambiguousWide = ambiguousValue === "on";
   config.mouseCapture = mouseValue === "on";
   config.imageVision = visionValue === "on";
+  config.visionLowRes = lowresValue === "on";
   config.wheelScrollLines = wheelValue;
   config.maxSteps = agentValues.get("maxSteps")!;
   config.maxToolCalls = agentValues.get("maxToolCalls")!;
@@ -4985,7 +5002,7 @@ function sendPopupViewToModel(): void {
     ? `a ${crop.w}x${crop.h}px crop at (${crop.x},${crop.y}) of ${full ? `${full.origW}x${full.origH}` : "the full image"}, zoom ${zoomPct}%`
     : `the full picture, zoom ${zoomPct}%`;
   const text = `[image detail: ${p.path} — ${where} of the same file. The picture is attached: describe the details visible in this region.]`;
-  void loadVisionImage(p.path, 1024, crop ?? null)
+  void loadVisionImage(p.path, VISION_DETAIL_SIDE, crop ?? null)
     .then((url) => {
       if (!url) {
         info("Could not encode this view for the model.");
@@ -5433,6 +5450,11 @@ async function runTurn(st: AppState = state): Promise<void> {
           call.function.name === "read_file" && callFilePath && isImagePath(callFilePath)
             ? resolvePath(process.cwd(), callFilePath)
             : undefined;
+        // Two-phase vision: a crop argument means the model is pulling a
+        // high-res detail pass; otherwise the attach is the (optionally
+        // low-res) overview.
+        const resultCrop =
+          call.function.name === "read_file" ? parseImageCrop(parseToolArguments(args).crop) : null;
         addEntry({
           kind: "tool",
           text: output,
@@ -5448,7 +5470,9 @@ async function runTurn(st: AppState = state): Promise<void> {
         // per file version. The text summary stays in `content` either way.
         let visionImages: string[] | undefined;
         if (resultImage && config.imageVision) {
-          const url = await loadVisionImage(resultImage);
+          const side =
+            resultCrop || !config.visionLowRes ? VISION_DETAIL_SIDE : VISION_OVERVIEW_SIDE;
+          const url = await loadVisionImage(resultImage, side, resultCrop);
           if (url) visionImages = [url];
         }
         st.messages.push({

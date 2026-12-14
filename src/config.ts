@@ -49,6 +49,11 @@ export interface Config {
    * the tool result (OpenAI image_url part) so the model's vision tower can
    * analyse its content. When false the model only gets the text summary. */
   imageVision: boolean;
+  /** Two-phase vision: the first attach is a small low-res overview (fast
+   * encode, few vision tokens) and the model pulls high-res crops of the
+   * points of interest with read_file's crop argument. When false every
+   * attach goes out at full detail resolution. */
+  visionLowRes: boolean;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -97,6 +102,7 @@ const DEFAULTS: Config = {
   mouseCapture: true,
   wheelScrollLines: 3,
   imageVision: true,
+  visionLowRes: true,
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -178,6 +184,7 @@ export function loadConfig(): Config {
         config.wheelScrollLines = Math.min(20, Math.max(1, Math.floor(saved.wheelScrollLines)));
       }
       if (typeof saved.imageVision === "boolean") config.imageVision = saved.imageVision;
+      if (typeof saved.visionLowRes === "boolean") config.visionLowRes = saved.visionLowRes;
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -254,6 +261,9 @@ export function loadConfig(): Config {
   }
   if (process.env.CUCODE_IMAGE_VISION !== undefined) {
     config.imageVision = envBool("CUCODE_IMAGE_VISION", config.imageVision);
+  }
+  if (process.env.CUCODE_VISION_LOWRES !== undefined) {
+    config.visionLowRes = envBool("CUCODE_VISION_LOWRES", config.visionLowRes);
   }
 
   return config;
