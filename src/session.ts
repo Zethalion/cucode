@@ -14,6 +14,8 @@ export interface SessionMeta {
   updatedAt: string;
 }
 
+export type TitleState = "default" | "heuristic" | "model" | "manual";
+
 export interface SessionRecord extends SessionMeta {
   model: string;
   providerUrl: string;
@@ -24,6 +26,8 @@ export interface SessionRecord extends SessionMeta {
   pagedBase?: number;
   history: string[];
   queue: string[];
+  /** Auto-naming state, persisted so resumed sessions keep titling. */
+  titleState?: TitleState;
 }
 
 const SESSION_DIR = join(homedir(), ".cucode", "sessions");

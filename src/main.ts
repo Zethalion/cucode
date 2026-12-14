@@ -60,6 +60,7 @@ import {
   sessionLogLines,
   sessionLogPath,
   titleExcerpt,
+  type TitleState,
   type SessionMeta,
   type SessionRecord,
 } from "./session";
@@ -187,10 +188,10 @@ interface ConfirmState {
   resolve: (approved: boolean) => void;
 }
 
-// Session auto-naming state: "default" = still the generated timestamp name,
-// "heuristic" = titled from the first prompt (a model call may refine it),
-// "model" = titled by the model, "manual" = user renamed it (auto stops).
-type TitleState = "default" | "heuristic" | "model" | "manual";
+// Session auto-naming state (TitleState, from session.ts): "default" = still
+// the generated timestamp name, "heuristic" = titled from the first prompt (a
+// model call may refine it), "model" = titled by the model, "manual" = user
+// renamed it (auto stops).
 
 interface AppState {
   /** Unique id; keys the transcript render cache so tabs never collide. */
@@ -421,6 +422,7 @@ function saveCurrentSession(st: AppState = state): void {
     pagedBase: st.pagedBase,
     history: st.history,
     queue: st.queue,
+    titleState: st.titleState,
   };
 
   st.session.updatedAt = updatedAt;
@@ -434,7 +436,17 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
-  st.titleState = isDefaultSessionName(record.name) ? "default" : "manual";
+  // The persisted state keeps auto-titling alive across resumes: a session
+  // the model titled keeps tracking the conversation. Legacy records predate
+  // the field: a still-unnamed session that already has conversation is
+  // upgraded to "heuristic" so the titler names it from its recent exchanges
+  // (previously such sessions stayed timestamp-named forever, because the
+  // prompt-cut title only ever fired on a session's very first prompt).
+  st.titleState =
+    record.titleState ?? (isDefaultSessionName(record.name) ? "default" : "manual");
+  if (st.titleState === "default" && record.messages.some((m) => m.role === "user")) {
+    st.titleState = "heuristic";
+  }
 
   st.messages = record.messages.length
     ? record.messages
@@ -462,6 +474,8 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
   st.confirm = null;
   st.abort = null;
   st.compacting = false;
+  // An unnamed session with history: name it now, from its last exchanges.
+  if (st.titleState === "heuristic") refineSessionTitle(st);
 }
 
 /**
@@ -3806,7 +3820,7 @@ function submitPrompt(text: string, st: AppState = state): void {
   // Auto-name the session the moment its first prompt arrives: cut a short
   // title from the prompt so the resume picker shows something meaningful
   // right away; refineSessionTitle() polishes it after the first reply.
-  if (st.titleState === "default" && !st.messages.some((m) => m.role === "user")) {
+  if (st.titleState === "default") {
     const title = stripControls(heuristicTitle(text));
     if (title) {
       st.session.name = title;

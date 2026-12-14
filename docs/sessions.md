@@ -128,4 +128,7 @@ A manual
 `/session name <name>` — or an explicit `/new <name>` — wins permanently: it
 stops further renaming, and a rename that lands while the model title is in
 flight beats it too. If the titling call fails, the previous name simply
-stays. Every rename is recorded in the session log as `session_autotitle`.
+stays. The naming state is saved with the session, so a resumed session keeps
+auto-tracking; a session that predates auto-naming (still timestamp-named but
+already carrying history) gets titled from its recent exchanges the moment it
+is resumed. Every rename is recorded in the session log as `session_autotitle`.
