@@ -1,23 +1,24 @@
 /**
- * Native-pixel image display via the kitty graphics protocol.
+ * Native-pixel image display, protocol ladder in the spirit of opencode's
+ * media module: capability probe -> kitty > sixel > half-block fallback.
  *
- * Inspired by opencode's media module (capability probe -> protocol ladder ->
- * blocks fallback): Windows Terminal 1.22+ and every modern terminal (kitty,
- * WezTerm, ghostty, Konsole) implement the kitty graphics protocol, which
- * paints real screen pixels over a rectangle of cells instead of faking them
- * with half-block glyphs. When the startup probe gets no reply (tmux, older
- * terminals) cucode keeps the half-block renderer from image.ts.
+ * - kitty graphics protocol (ESC_G ...): kitty, WezTerm, ghostty, Konsole.
+ *   Images transmit once as cached RGBA (a=t,d=c,f=32, base64 chunks <=4096)
+ *   and re-place each frame with a=p,p=1,i=<id>,c=<cols>,r=<rows>; the
+ *   terminal scales the bitmap to the cell rectangle.
+ * - Sixel (ESC P q ... ESC \): Windows Terminal (DA1 answers `;4`). Sixel
+ *   works in pixels, so previews decode at the cell size reported by the
+ *   16t query (WT: exactly the virtual grid its sixel renderer uses), which
+ *   keeps images aligned to cells.
+ * - Neither: truecolor half-block glyphs from image.ts, which work anywhere.
  *
- * Flow: probe `ESC[?u` -> reply `ESC[?1;1u` means supported. Images are
- * transmitted once as cached RGBA (a=t,d=c,f=32, chunked base64 <=4096 chars
- * per the protocol limit) and then placed each frame with a tiny
- * `a=p,p=1,i=<id>,c=<cols>,r=<rows>` escape; the terminal scales the bitmap
- * to the cell rectangle, so alignment never depends on guessing font metrics.
- * Every frame starts with `a=d,d=3` (clear viewport images) because the
- * row-diff renderer may move an image to different rows.
+ * The startup probe sends all three queries (`ESC[?u`, `ESC[c`, `ESC[16t`)
+ * and swallows only bytes that could begin a reply; any other input ends the
+ * probe and replays as keys, so typing is never delayed by the timeout.
  */
+import type { PixelData } from "./image";
 
-export type ImageMode = "blocks" | "kitty";
+export type ImageMode = "blocks" | "kitty" | "sixel";
 
 let mode: ImageMode = "blocks";
 
@@ -29,30 +30,92 @@ export function setImageMode(next: ImageMode): void {
   mode = next;
 }
 
-/** Graphics capability query; supporting terminals answer `ESC[?1;1u`. */
+// --- startup probe -------------------------------------------------------------
+
 export const KITTY_QUERY = "\x1b[?u";
+export const DA1_QUERY = "\x1b[c";
+export const CELL_SIZE_QUERY = "\x1b[16t";
+
+export interface ProbeResult {
+  kitty: boolean;
+  sixel: boolean;
+  cellW: number;
+  cellH: number;
+  done: boolean;
+}
+
+export function createProbeResult(): ProbeResult {
+  return { kitty: false, sixel: false, cellW: 0, cellH: 0, done: false };
+}
+
+const KITTY_RE = /\x1b\[\?1;(\d+)u/;
+const DA1_RE = /\x1b\[\?([\d;]*)c/;
+const CELL_RE = /\x1b\[6;(\d+);(\d+)t/;
+
+/**
+ * Strip any complete query replies out of raw stdin text, recording what
+ * they say. Returns the text that is left over (user input to replay).
+ */
+export function feedProbeReplies(res: ProbeResult, text: string): string {
+  let rest = text.replace(KITTY_RE, (_all, supported: string) => {
+    res.kitty = supported !== "0";
+    return "";
+  });
+  rest = rest.replace(DA1_RE, (_all, params: string) => {
+    res.sixel = params.split(";").includes("4");
+    return "";
+  });
+  rest = rest.replace(CELL_RE, (_all, height: string, width: string) => {
+    res.cellH = Number(height);
+    res.cellW = Number(width);
+    return "";
+  });
+  res.done = res.kitty || (res.sixel && res.cellW > 0 && res.cellH > 0);
+  return rest;
+}
+
+/** True while the buffer could still grow into one of the query replies. */
+export function couldBeReplyPrefix(buf: string): boolean {
+  return /^\x1b(\[?\??[0-9;]*)?$/.test(buf);
+}
+
+export function decideMode(res: ProbeResult): ImageMode {
+  if (res.kitty) return "kitty";
+  if (res.sixel && res.cellW > 0 && res.cellH > 0) return "sixel";
+  return "blocks";
+}
+
+// --- cell geometry --------------------------------------------------------------
+
+let cellPx: { w: number; h: number } | null = null;
+
+export function setCellPixels(w: number, h: number): void {
+  if (w > 0 && h > 0) cellPx = { w, h };
+}
+
+export function cellPixels(): { w: number; h: number } | null {
+  return cellPx;
+}
+
+/**
+ * Pixels per cell that a preview decode should target for the active mode.
+ * Blocks fake one pixel per column and two per row; kitty assumes a coarse
+ * 4x8 (the terminal rescales to cells anyway); sixel needs the real size.
+ */
+export function previewScale(): { w: number; h: number } {
+  if (mode === "kitty") return { w: KITTY_PX_PER_COL, h: KITTY_PX_PER_ROW };
+  if (mode === "sixel") return cellPx ?? { w: 8, h: 16 };
+  return { w: 1, h: 2 };
+}
+
+// --- kitty protocol -------------------------------------------------------------
 
 /** Delete every image currently in the viewport (cache survives). */
 export const KITTY_DELETE_VIEWPORT = "\x1b_Ga=d,d=3\x1b\\";
 
-const REPLY_RE = /\x1b\[\?1;(\d+)u/;
-
-/**
- * Pull a capability reply out of raw stdin text. Returns null when the text
- * holds no (complete) reply, so the caller can keep buffering.
- */
-export function parseKittyReply(
-  text: string,
-): { supported: boolean; rest: string } | null {
-  const m = REPLY_RE.exec(text);
-  if (!m) return null;
-  return {
-    supported: m[1] !== "0",
-    rest: text.slice(0, m.index) + text.slice(m.index + m[0].length),
-  };
-}
-
-// --- transmission cache -------------------------------------------------------
+/** Pixels per cell we decode toward; the terminal scales to the cell rect. */
+export const KITTY_PX_PER_COL = 4;
+export const KITTY_PX_PER_ROW = 8;
 
 export interface KittyPlacement {
   id: number;
@@ -60,23 +123,10 @@ export interface KittyPlacement {
   rows: number;
 }
 
-// decode key (image.ts cacheKey) -> placement; insertion order = eviction order.
 const placements = new Map<string, KittyPlacement>();
 let nextId = 1;
 const MAX_CACHED = 24;
 
-/** Pixels per cell we decode toward; the terminal scales to the cell rect. */
-export const KITTY_PX_PER_COL = 4;
-export const KITTY_PX_PER_ROW = 8;
-
-export function kittyCellSize(pxW: number, pxH: number): { cols: number; rows: number } {
-  return {
-    cols: Math.max(1, Math.round(pxW / KITTY_PX_PER_COL)),
-    rows: Math.max(1, Math.round(pxH / KITTY_PX_PER_ROW)),
-  };
-}
-
-/** Escape frames transmitting `rgba` as cached f=32 data under a fresh id. */
 export function kittyTransmitFrames(id: number, rgba: Uint8Array): string[] {
   const b64 = Buffer.from(rgba).toString("base64");
   const limit = 4096;
@@ -94,17 +144,12 @@ export function kittyTransmitFrames(id: number, rgba: Uint8Array): string[] {
   return out;
 }
 
-/** Remember a transmitted image so the renderer can place it by key. */
 export function kittyRecord(key: string, pxW: number, pxH: number): KittyPlacement {
-  const { cols, rows } = kittyCellSize(pxW, pxH);
+  const cols = Math.max(1, Math.round(pxW / KITTY_PX_PER_COL));
+  const rows = Math.max(1, Math.round(pxH / KITTY_PX_PER_ROW));
   const p = { id: nextId++, cols, rows };
   placements.set(key, p);
-  while (placements.size > MAX_CACHED) {
-    const [oldKey, old] = placements.entries().next().value as [string, KittyPlacement];
-    placements.delete(oldKey);
-    // Drop the cached image from the terminal too.
-    process.stdout.write(`\x1b_Ga=d,i=${old.id},d=2\x1b\\`);
-  }
+  evictOldest(placements, (old) => `\x1b_Ga=d,i=${old.id},d=2\x1b\\`);
   return p;
 }
 
@@ -112,26 +157,153 @@ export function kittyPlacement(key: string): KittyPlacement | null {
   return placements.get(key) ?? null;
 }
 
+// --- sixel protocol --------------------------------------------------------------
+
+interface SixelPlacement extends KittyPlacement {
+  data: string;
+}
+
+const sixels = new Map<string, SixelPlacement>();
+const sixelsById = new Map<number, SixelPlacement>();
+
+/**
+ * Encode pixels as a sixel image using the 6x6x6 color cube palette (216
+ * colors, indices 0..215) with run-length compression. Opaque output: the
+ * decode step already composites alpha over black.
+ */
+export function encodeSixel(img: PixelData): string {
+  const { w, h, rgba, stride } = img;
+  const used = new Set<number>();
+  let bands = "";
+  for (let y0 = 0; y0 < h; y0 += 6) {
+    const masks = new Map<number, Uint8Array>();
+    for (let dy = 0; dy < 6; dy += 1) {
+      const y = y0 + dy;
+      if (y >= h) break;
+      for (let x = 0; x < w; x += 1) {
+        const o = y * stride + x * 4;
+        const r = ((rgba[o] * 5 + 127) / 255) | 0;
+        const g = ((rgba[o + 1] * 5 + 127) / 255) | 0;
+        const b = ((rgba[o + 2] * 5 + 127) / 255) | 0;
+        const idx = r * 36 + g * 6 + b;
+        let m = masks.get(idx);
+        if (!m) {
+          m = new Uint8Array(w);
+          masks.set(idx, m);
+        }
+        m[x] |= 1 << dy;
+      }
+    }
+    for (const [idx, m] of masks) {
+      used.add(idx);
+      let run = "";
+      let x = 0;
+      while (x < w) {
+        const mask = m[x];
+        if (!mask) {
+          x += 1;
+          continue;
+        }
+        let n = 1;
+        while (x + n < w && m[x + n] === mask) n += 1;
+        const ch = String.fromCharCode(63 + mask);
+        run += n > 2 ? `!${n}${ch}` : ch.repeat(n);
+        x += n;
+      }
+      bands += `#${idx}${run}$`;
+    }
+    bands += "-";
+  }
+  let pal = "";
+  for (const idx of used) {
+    const r = (((idx / 36) | 0) % 6) * 51;
+    const g = (((idx / 6) | 0) % 6) * 51;
+    const b = (idx % 6) * 51;
+    pal += `#${idx};2;${r};${g};${b}`;
+  }
+  return `\x1b_Pq"1;1;0${pal}${bands}\x1b\\`;
+}
+
+export function sixelRecord(key: string, img: PixelData): SixelPlacement {
+  const cw = cellPx?.w ?? 8;
+  const ch = cellPx?.h ?? 16;
+  const p: SixelPlacement = {
+    id: nextId++,
+    cols: Math.max(1, Math.ceil(img.w / cw)),
+    rows: Math.max(1, Math.ceil(img.h / ch)),
+    data: encodeSixel(img),
+  };
+  sixels.set(key, p);
+  sixelsById.set(p.id, p);
+  evictOldest(sixels, (old) => {
+    sixelsById.delete(old.id);
+    return "";
+  });
+  return p;
+}
+
+export function sixelPlacement(key: string): SixelPlacement | null {
+  return sixels.get(key) ?? null;
+}
+
+export function sixelData(id: number): string | null {
+  return sixelsById.get(id)?.data ?? null;
+}
+
+// --- shared placement plumbing ----------------------------------------------------
+
+function evictOldest<T>(map: Map<string, T>, cleanup: (old: T) => string): void {
+  while (map.size > MAX_CACHED) {
+    const first = map.entries().next().value as [string, T];
+    map.delete(first[0]);
+    const esc = cleanup(first[1]);
+    if (esc) process.stdout.write(esc);
+  }
+}
+
+/** Placement for a decoded preview key, whichever protocol recorded it. */
+export function placementFor(key: string): KittyPlacement | null {
+  return placements.get(key) ?? sixels.get(key) ?? null;
+}
+
 /**
  * Zero-width marker embedded in a rendered line at the image's top-left cell.
- * drawNow expands it into the placement escape right before writing, so the
- * width-aware line machinery never has to measure the escape itself.
+ * drawNow consumes it: kitty expands it into a placement escape inline, sixel
+ * collects it and paints the DCS after the frame's text (so printed spaces
+ * can never overwrite the image).
  */
 export function kittyMarker(p: KittyPlacement): string {
   return `\x01K${p.id};${p.cols};${p.rows}\x01`;
 }
 
+const MARKER_RE = /\x01K(\d+);(\d+);(\d+)\x01/g;
+
 export function expandKittyMarkers(line: string): string {
-  return line.replace(/\x01K(\d+);(\d+);(\d+)\x01/g, (_all, id, cols, rows) =>
+  return line.replace(MARKER_RE, (_all, id, cols, rows) =>
     `\x1b_Ga=p,p=1,i=${id},c=${cols},r=${rows}\x1b\\`,
   );
 }
 
+/** Strip sixel markers from a line, recording where they sat (col 2 = inside the box border). */
+export function collectSixelMarkers(
+  line: string,
+  row: number,
+  out: { row: number; id: number }[],
+): string {
+  return line.replace(MARKER_RE, (_all, id) => {
+    out.push({ row, id: Number(id) });
+    return "";
+  });
+}
+
 /** Free viewport images and the transmission cache (quit cleanup). */
-export function kittyCleanup(): void {
-  if (mode !== "kitty") return;
-  let out = KITTY_DELETE_VIEWPORT;
-  for (const p of placements.values()) out += `\x1b_Ga=d,i=${p.id},d=2\x1b\\`;
+export function graphicsCleanup(): void {
+  if (mode === "kitty") {
+    let out = KITTY_DELETE_VIEWPORT;
+    for (const p of placements.values()) out += `\x1b_Ga=d,i=${p.id},d=2\x1b\\`;
+    process.stdout.write(out);
+  }
   placements.clear();
-  process.stdout.write(out);
+  sixels.clear();
+  sixelsById.clear();
 }

@@ -15,18 +15,27 @@ import type { ImageCrop, PixelData } from "./image";
 import { decodeKey } from "./image";
 import {
   KITTY_DELETE_VIEWPORT,
-  KITTY_PX_PER_COL,
-  KITTY_PX_PER_ROW,
   KITTY_QUERY,
+  CELL_SIZE_QUERY,
+  DA1_QUERY,
+  collectSixelMarkers,
+  createProbeResult,
+  couldBeReplyPrefix,
+  decideMode,
   expandKittyMarkers,
+  feedProbeReplies,
+  graphicsCleanup,
   imageMode,
-  kittyCleanup,
-  kittyPlacement,
   kittyRecord,
   kittyTransmitFrames,
-  parseKittyReply,
+  placementFor,
+  previewScale,
+  setCellPixels,
   setImageMode,
+  sixelData,
+  sixelRecord,
 } from "./graphics";
+import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
 import { CONFIG_FILE, loadConfig, saveConfig, type Config } from "./config";
@@ -1108,62 +1117,73 @@ function maxScrollOffset(): number {
   return Math.max(0, lines.length - area);
 }
 
-// --- kitty graphics protocol ---------------------------------------------------
-// Startup probe: ask the terminal whether it paints pixels (Windows Terminal
-// 1.22+ and every modern terminal answer `ESC[?1;1u` to `ESC[?u`). While
-// waiting, the reply bytes are swallowed from stdin; any other input typed in
-// that window is replayed once the probe settles. No answer -> half-blocks.
-let kittyProbe: { buf: string; timer: ReturnType<typeof setTimeout> } | null = null;
+// --- graphics protocol probe -----------------------------------------------------
+// Startup asks the terminal three questions at once: do you speak kitty
+// (ESC[?u), do you speak sixel (DA1 answers ";4"), and how big is a cell in
+// pixels (16t). Reply bytes are swallowed; anything else the user typed ends
+// the probe and replays as keys, so early input is never delayed.
+let graphicsProbe: { res: ProbeResult; buf: string; timer: ReturnType<typeof setTimeout> } | null = null;
+let graphicsForced: ImageMode | null = null;
 
-function startKittyProbe(): void {
-  const forced = (process.env.CUCODE_IMAGE_PROTOCOL ?? "").trim().toLowerCase();
-  if (forced === "blocks" || forced === "kitty") {
-    if (forced !== imageMode()) {
-      setImageMode(forced);
-      bumpTranscript(); // cached half-block thumbnail lines are now wrong
-    }
-    return;
-  }
-  if (!useAltScreen || !rawMode) return;
-  const timer = setTimeout(() => finishKittyProbe(null, kittyProbe?.buf ?? ""), 600);
-  timer.unref?.();
-  kittyProbe = { buf: "", timer };
-  process.stdout.write(KITTY_QUERY);
-}
-
-function finishKittyProbe(supported: boolean | null, leftover: string): void {
-  if (!kittyProbe) return;
-  clearTimeout(kittyProbe.timer);
-  kittyProbe = null;
-  if (supported) {
-    setImageMode("kitty");
+function applyGraphicsMode(next: ImageMode): void {
+  if (next !== imageMode()) {
+    setImageMode(next);
     bumpTranscript(); // cached half-block thumbnail lines are now wrong
   }
-  if (leftover) for (const key of decodeKeys(leftover)) handleKey(key);
+}
+
+function startGraphicsProbe(): void {
+  const forced = (process.env.CUCODE_IMAGE_PROTOCOL ?? "").trim().toLowerCase();
+  if (forced === "blocks" || forced === "kitty" || forced === "sixel") {
+    graphicsForced = forced;
+    applyGraphicsMode(forced);
+    if (forced === "blocks") return;
+  }
+  if (!useAltScreen || !rawMode) return;
+  const timer = setTimeout(() => finishGraphicsProbe(), 600);
+  timer.unref?.();
+  graphicsProbe = { res: createProbeResult(), buf: "", timer };
+  process.stdout.write(`${KITTY_QUERY}${DA1_QUERY}${CELL_SIZE_QUERY}`);
+}
+
+function finishGraphicsProbe(): void {
+  if (!graphicsProbe) return;
+  clearTimeout(graphicsProbe.timer);
+  const { res, buf } = graphicsProbe;
+  graphicsProbe = null;
+  if (res.cellW > 0 && res.cellH > 0) setCellPixels(res.cellW, res.cellH);
+  if (!graphicsForced) applyGraphicsMode(decideMode(res));
+  if (buf) for (const key of decodeKeys(buf)) handleKey(key);
   drawNow();
 }
 
-/** Pixel budget for previews: kitty wants real pixels, blocks want cells. */
+/** Pixel budget for previews: cells times the active protocol's px-per-cell. */
 function thumbBudget(): { w: number; h: number } {
-  return imageMode() === "kitty"
-    ? { w: IMAGE_THUMB_W * KITTY_PX_PER_COL, h: IMAGE_THUMB_H * KITTY_PX_PER_ROW }
-    : { w: IMAGE_THUMB_W, h: IMAGE_THUMB_H };
+  const s = previewScale();
+  // IMAGE_THUMB_H is a pixel budget (2px per cell row in blocks mode), so
+  // height scales from cell rows: IMAGE_THUMB_H / 2.
+  return { w: IMAGE_THUMB_W * s.w, h: (IMAGE_THUMB_H / 2) * s.h };
 }
 
 function popupBudget(): { pw: number; ph: number } {
-  const c = cols();
-  const r = rows();
-  return imageMode() === "kitty"
-    ? { pw: Math.max(40, (c - 10) * KITTY_PX_PER_COL), ph: Math.max(40, (r - 10) * KITTY_PX_PER_ROW) }
-    : { pw: Math.max(20, c - 10), ph: Math.max(20, (r - 10) * 2) };
+  const s = previewScale();
+  return {
+    pw: Math.max(40, (cols() - 10) * s.w),
+    ph: Math.max(40, (rows() - 10) * s.h),
+  };
 }
 
+
 /** Send decoded pixels to the terminal once and remember where to place them. */
-function kittyTransmit(key: string, data: PixelData | null): void {
-  if (!data || imageMode() !== "kitty" || kittyPlacement(key)) return;
-  const p = kittyRecord(key, data.w, data.h);
+function graphicsTransmit(key: string, data: PixelData | null): void {
+  if (!data || imageMode() === "blocks" || placementFor(key)) return;
   try {
-    process.stdout.write(kittyTransmitFrames(p.id, data.rgba).join(""));
+    if (imageMode() === "kitty") {
+      const p = kittyRecord(key, data.w, data.h);
+      process.stdout.write(kittyTransmitFrames(p.id, data.rgba).join(""));
+    } else {
+      sixelRecord(key, data);
+    }
   } catch {
     // stdout closed mid-quit: the placement stays recorded, nothing retries.
   }
@@ -1183,19 +1203,19 @@ function drawNow(): void {
   // popup at its current pixel budget. Each resolve redraws; imageKnown
   // prevents retry storms, including for files that failed to decode. In
   // kitty mode a cached decode is not enough: the pixels must also be
-  // transmitted to the terminal once (kittyTransmit records the placement).
+  // transmitted to the terminal once (graphicsTransmit records the placement).
   for (const entry of state.entries) {
     if (!entry.imagePath) continue;
     const { w, h } = thumbBudget();
     const key = decodeKey(entry.imagePath, w, h);
     if (imageKnown(entry.imagePath, w, h)) {
-      if (imageMode() === "kitty" && !kittyPlacement(key)) {
-        kittyTransmit(key, peekImage(entry.imagePath, w, h));
+      if (imageMode() !== "blocks" && !placementFor(key)) {
+        graphicsTransmit(key, peekImage(entry.imagePath, w, h));
       }
       continue;
     }
     void loadImage(entry.imagePath, w, h).then((data) => {
-      kittyTransmit(key, data);
+      graphicsTransmit(key, data);
       bumpTranscript();
       drawNow();
     });
@@ -1205,12 +1225,12 @@ function drawNow(): void {
     const crop = state.imagePopup.crop;
     const key = decodeKey(state.imagePopup.path, pw, ph, crop);
     if (imageKnown(state.imagePopup.path, pw, ph, crop)) {
-      if (imageMode() === "kitty" && !kittyPlacement(key)) {
-        kittyTransmit(key, peekImage(state.imagePopup.path, pw, ph, crop));
+      if (imageMode() !== "blocks" && !placementFor(key)) {
+        graphicsTransmit(key, peekImage(state.imagePopup.path, pw, ph, crop));
       }
     } else {
       void loadImage(state.imagePopup.path, pw, ph, crop).then((data) => {
-        kittyTransmit(key, data);
+        graphicsTransmit(key, data);
         drawNow();
       });
     }
@@ -1255,12 +1275,24 @@ function drawNow(): void {
     ? applySelection(screenLines, selection, c)
     : screenLines;
 
-  if (imageMode() === "kitty") {
-    // Images float above the cells, so every frame clears the viewport's
-    // images and re-places them: row diffs would strand placements when the
-    // transcript scrolls. Markers expand into placement escapes at write time.
-    const chunks = [KITTY_DELETE_VIEWPORT, "\x1b[H\x1b[2J"];
-    for (let i = 0; i < lines.length; i += 1) chunks.push(rowUpdate(i + 1, expandKittyMarkers(lines[i])));
+  if (imageMode() !== "blocks") {
+    // Images float above the cells, so every frame clears and repaints them:
+    // row diffs would strand placements when the transcript scrolls. Kitty
+    // expands its markers inline; sixel paints after the text so printed
+    // spaces can never overwrite the image.
+    const sixelJobs: { row: number; id: number }[] = [];
+    const chunks = [imageMode() === "kitty" ? KITTY_DELETE_VIEWPORT : "", "\x1b[H\x1b[2J"];
+    for (let i = 0; i < lines.length; i += 1) {
+      const line =
+        imageMode() === "kitty"
+          ? expandKittyMarkers(lines[i])
+          : collectSixelMarkers(lines[i], i + 1, sixelJobs);
+      chunks.push(rowUpdate(i + 1, line));
+    }
+    for (const job of sixelJobs) {
+      const data = sixelData(job.id);
+      if (data) chunks.push(`\x1b[${job.row};2H${data}`);
+    }
     process.stdout.write(chunks.join(""));
     lastLines = lines;
     lastRows = r;
@@ -1720,7 +1752,7 @@ function cleanup(): void {
   }
 
   process.stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l");
-  kittyCleanup();
+  graphicsCleanup();
   process.stdout.write("\x1b[?25h");
   if (useAltScreen) {
     process.stdout.write("\x1b[?1049l");
@@ -4005,19 +4037,17 @@ function attachInput(): void {
     stdin.on("data", (buffer: Buffer) => {
       let text = Buffer.isBuffer(buffer) ? buffer.toString("utf8") : String(buffer);
 
-      // Startup graphics probe: swallow only bytes that could be the
-      // capability reply (ESC [ ? ...); anything else the user typed ends the
-      // probe and is replayed as keys immediately, so early input never waits
-      // for the timeout.
-      if (kittyProbe) {
-        kittyProbe.buf += text;
-        const parsed = parseKittyReply(kittyProbe.buf);
-        if (parsed) {
-          finishKittyProbe(parsed.supported, parsed.rest);
-          return;
+      // Startup graphics probe: swallow only bytes that could be query
+      // replies; anything else ends the probe and replays as keys instantly.
+      // An empty buffer keeps waiting (replies may arrive chunk by chunk);
+      // the 600ms timer settles terminals that answer partially or not at all.
+      if (graphicsProbe) {
+        graphicsProbe.buf += text;
+        graphicsProbe.buf = feedProbeReplies(graphicsProbe.res, graphicsProbe.buf);
+        const p = graphicsProbe;
+        if (p.res.done || (p.buf.length > 0 && !couldBeReplyPrefix(p.buf))) {
+          finishGraphicsProbe();
         }
-        const partial = "\x1b[?".startsWith(kittyProbe.buf) || kittyProbe.buf.startsWith("\x1b[?");
-        if (!partial || kittyProbe.buf.length > 64) finishKittyProbe(null, kittyProbe.buf);
         return;
       }
 
@@ -4196,7 +4226,7 @@ function start(): void {
     state.cursor = seedPrompt.length;
   }
   attachInput();
-  startKittyProbe();
+  startGraphicsProbe();
   drawNow();
 
   // Animated status spinner: while a turn is streaming or background shell

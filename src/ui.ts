@@ -5,11 +5,10 @@ import { charWidth, clusterWidth, displayWidth, graphemeClusters } from "./text"
 import { IMAGE_THUMB_H, IMAGE_THUMB_W, decodeKey, peekImage, renderHalfBlocks } from "./image";
 import type { ImageCrop } from "./image";
 import {
-  KITTY_PX_PER_COL,
-  KITTY_PX_PER_ROW,
   imageMode,
   kittyMarker,
-  kittyPlacement,
+  placementFor,
+  previewScale,
 } from "./graphics";
 import type { Config } from "./config";
 
@@ -531,12 +530,13 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
   const lines: string[] = [];
 
   // Image reads show a preview instead of text: native pixels through the
-  // kitty graphics protocol when the terminal paints them, half-block
-  // truecolor otherwise. Both live inside the same box chrome.
+  // kitty/sixel protocol when the terminal paints them, half-block truecolor
+  // otherwise. Both live inside the same box chrome.
   if (entry.imagePath) {
-    const kitty = imageMode() === "kitty";
-    const tw = kitty ? IMAGE_THUMB_W * KITTY_PX_PER_COL : IMAGE_THUMB_W;
-    const th = kitty ? IMAGE_THUMB_H * KITTY_PX_PER_ROW : IMAGE_THUMB_H;
+    const gfx = imageMode() !== "blocks";
+    const s = previewScale();
+    const tw = IMAGE_THUMB_W * s.w;
+    const th = (IMAGE_THUMB_H / 2) * s.h;
     const img = peekImage(entry.imagePath, tw, th);
     const name = imageBaseName(entry.imagePath);
     if (!img) {
@@ -546,7 +546,7 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
       return lines;
     }
     lines.push(fileBoxTopBorder(`image · ${name} · ${img.origW}×${img.origH}`, boxWidth));
-    const place = kitty ? kittyPlacement(decodeKey(entry.imagePath, tw, th)) : null;
+    const place = gfx ? placementFor(decodeKey(entry.imagePath, tw, th)) : null;
     if (place) {
       // The image floats over these cells; the text under it must be blank.
       const inner = Math.max(1, boxWidth - 2);
@@ -1394,11 +1394,12 @@ function renderImagePopup(
   rows: number,
 ): string[] {
   const name = imageBaseName(popup.path);
-  const kitty = imageMode() === "kitty";
-  const pw = kitty ? (cols - 10) * KITTY_PX_PER_COL : cols - 10;
-  const ph = kitty ? (rows - 10) * KITTY_PX_PER_ROW : (rows - 10) * 2;
+  const gfx = imageMode() !== "blocks";
+  const s = previewScale();
+  const pw = Math.max(40, (cols - 10) * s.w);
+  const ph = Math.max(40, (rows - 10) * s.h);
   const img = peekImage(popup.path, pw, ph, popup.crop ?? null);
-  const place = kitty ? kittyPlacement(decodeKey(popup.path, pw, ph, popup.crop ?? null)) : null;
+  const place = gfx ? placementFor(decodeKey(popup.path, pw, ph, popup.crop ?? null)) : null;
   const boxWidth = Math.max(20, Math.min(cols - 4, ((place?.cols ?? img?.w) ?? 40) + 2));
   const lines: string[] = [];
   if (!img) {

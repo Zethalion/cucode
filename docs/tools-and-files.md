@@ -59,12 +59,16 @@ read" block in the prompt; they do not crash the turn.
 `@`-references and `read_file` results for image files (`.png`, `.jpg`,
 `.jpeg`, `.gif`, `.webp`) are shown differently: the model receives a short
 text note (it cannot see pixels), while **you** get the picture rendered in
-the chat. Cucode asks the terminal at startup whether it paints real pixels
-(the kitty graphics protocol — answered by Windows Terminal 1.22+, kitty,
-WezTerm, ghostty, Konsole); when it does, previews are sent as actual screen
-pixels. Otherwise they fall back to truecolor half-block glyphs, which work
-in any terminal. Force one or the other with `CUCODE_IMAGE_PROTOCOL=kitty`
-or `=blocks`.
+the chat. Cucode probes the terminal at startup and picks the best protocol
+it answers to:
+
+| Protocol | Terminals | How |
+| -------- | --------- | --- |
+| kitty graphics | kitty, WezTerm, ghostty, Konsole | cached RGBA images placed over cell rectangles (`ESC[?u` probe) |
+| Sixel | Windows Terminal (DA1 answers `;4`) | pixel bands at the cell grid from the `16t` size query |
+| half-blocks | everything else | truecolor `▀` glyphs, 1px per column, 2px per row |
+
+Pin one with `CUCODE_IMAGE_PROTOCOL=kitty|sixel|blocks`.
 
 | Action | Result |
 | ------ | ------ |

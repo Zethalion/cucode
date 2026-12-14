@@ -1,0 +1,90 @@
+// Sixel smoke: with CUCODE_IMAGE_PROTOCOL=sixel (what Windows Terminal gets
+// from the probe), image previews are painted as sixel DCS images after the
+// frame's text, at the cell grid. Runs with stdout as a pipe: ConPTY swallows
+// neither DCS here, but the pty capture path is unreliable for graphics
+// sequences, so assert against the raw stream.
+import { writeFileSync } from "node:fs";
+
+const encoder = new TextEncoder();
+const PORT = 43254;
+const PNG = "tmp/img-sixel-smoke.png";
+// 1x1 red PNG.
+writeFileSync(
+  PNG,
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  ),
+);
+
+let requestCount = 0;
+
+const server = Bun.serve({
+  port: PORT,
+  async fetch(req) {
+    if (req.method !== "POST") return new Response("not found", { status: 404 });
+    const body = await req.json();
+    requestCount += 1;
+    if (requestCount === 1) {
+      return new Response(
+        encoder.encode(
+          'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\\"path\\":\\"tmp/img-sixel-smoke.png\\"}"}}]}}]}\n\n' +
+            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
+        ),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    return new Response(
+      encoder.encode(
+        'data: {"choices":[{"index":0,"delta":{"content":"a red pixel"}}]}\n\n' +
+          'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}\n\n' +
+          "data: [DONE]\n\n",
+      ),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  },
+});
+
+let output = "";
+const proc = Bun.spawn(["bun", "src/main.ts"], {
+  cwd: process.cwd(),
+  env: {
+    ...process.env,
+    CUCODE_PROVIDER_URL: `http://127.0.0.1:${PORT}/v1`,
+    CUCODE_MODEL: "mock-model",
+    CUCODE_MAX_CONTEXT: "4096",
+    CUCODE_IMAGE_PROTOCOL: "sixel",
+  },
+  stdin: "pipe",
+  stdout: "pipe",
+  stderr: "ignore",
+});
+void (async () => {
+  for await (const chunk of proc.stdout) output += Buffer.from(chunk as Uint8Array).toString("utf8");
+})();
+
+proc.stdin.write("look at the picture\n");
+await new Promise((resolve) => setTimeout(resolve, 2500)); // turn + PS decode + encode
+
+const sixelPainted = /\x1b\[\d+;2H\x1b_Pq"1;1;0/.test(output); // positioned inside the box
+const palette = output.includes("#72;2;102;0;0"); // the fixture's dark-red cube color
+const terminated = output.includes("\x1b\\");
+const boxKept = output.includes("image \u00b7");
+const noHalfBlocks = !output.includes("\u2580");
+
+proc.stdin.write("/quit\n");
+await proc.exited;
+server.stop();
+
+console.log("--- checks ---");
+console.log("sixel painted at box cell:", sixelPainted);
+console.log("palette declares source color:", palette);
+console.log("DCS terminated:", terminated);
+console.log("box chrome kept:", boxKept);
+console.log("half-blocks not used:", noHalfBlocks);
+
+process.exit(
+  sixelPainted && palette && terminated && boxKept && noHalfBlocks ? 0 : 1,
+);
+
+export {};
