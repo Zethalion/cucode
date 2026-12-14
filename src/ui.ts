@@ -198,6 +198,8 @@ export interface ScreenState {
   queueCount: number;
   /** Merged queued message shown as a strip above the input box. */
   queued?: string | null;
+  /** Running background shell jobs of the active tab: live monitor strip. */
+  jobs?: { id: number; command: string; tail: string; elapsedS: number }[];
   confirm: string | null;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
@@ -1010,6 +1012,8 @@ export interface TabInfo {
   jobId?: number;
   /** Session tab index that owns a shell job. */
   owner?: number;
+  /** Running background shell jobs owned by this session tab. */
+  jobs?: number;
 }
 
 export interface HeaderRegion {
@@ -1088,9 +1092,18 @@ export function renderHeaderTabs(
   };
   if (overflow) arrow("◀", canLeft, "left");
   for (const t of tabs.slice(first, last + 1)) {
-    const label = truncatePlain(t.label, labelMax);
+    // A session tab with running background jobs shows it: spinner mark
+    // (activity) plus a ·$N count, so the tab to monitor is obvious.
+    const suffix = t.kind === "session" && t.jobs ? `·$${t.jobs}` : "";
+    const label = `${truncatePlain(t.label, Math.max(1, labelMax - suffix.length))}${suffix}`;
     const lw = displayWidth(label);
-    const mark = t.waiting ? "!" : t.streaming ? spinnerFrame() : t.kind === "shell" ? "$" : "o";
+    const mark = t.waiting
+      ? "!"
+      : t.streaming || t.jobs
+        ? spinnerFrame()
+        : t.kind === "shell"
+          ? "$"
+          : "o";
     const style = t.active ? "\x1b[7m" : "\x1b[90m";
     line += `${style}${mark} ${label} ×${RESET} `;
     // Body region covers the mark, the label, and the gap before the × so
@@ -1935,6 +1948,31 @@ function renderQueued(queued: string, cols: number): string[] {
   return out;
 }
 
+/**
+ * Live monitor strip for the background shell jobs owned by the active tab:
+ * one line per job with its command, elapsed seconds and the last output
+ * line seen so far. Opening the tab that runs a job is how you watch it.
+ */
+function renderJobMonitor(
+  jobs: NonNullable<ScreenState["jobs"]>,
+  cols: number,
+): string[] {
+  const out: string[] = [];
+  for (const job of jobs.slice(0, 3)) {
+    const command = truncatePlain(job.command.replace(/\s+/g, " "), 30);
+    const tail = job.tail || "(no output yet)";
+    const line =
+      `\x1b[33m$ shell ${job.id}${RESET}` +
+      `\x1b[90m · ${command} · ${job.elapsedS}s${RESET}` +
+      `  ↳ \x1b[37m${tail}${RESET}`;
+    out.push(fitVisible(line, cols));
+  }
+  if (jobs.length > 3) {
+    out.push(`\x1b[90m  ${truncatePlain(`\u2026 +${jobs.length - 3} more job(s)`, cols - 2)}${RESET}`);
+  }
+  return out;
+}
+
 export function renderScreen(state: ScreenState): {
   lines: string[];
   cursorRow: number;
@@ -2104,10 +2142,13 @@ export function renderScreen(state: ScreenState): {
   // Queued messages sit just above the input box; shift-↑ moves them back
   // for editing (see handleKey). The transcript gives up those rows.
   const queueLines = state.queued?.trim() ? renderQueued(state.queued, cols) : [];
+  // Background jobs of this tab get a live strip between the transcript and
+  // the queue/input area; the spinner tick redraws it as output arrives.
+  const jobLines = state.jobs?.length ? renderJobMonitor(state.jobs, cols) : [];
 
   const area = Math.max(
     0,
-    rows - 2 - popupLines.length - inputBox.lines.length - queueLines.length,
+    rows - 2 - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length,
   );
   const transcriptDetails =
     state.transcript ?? fitTranscript(state.entries, cols, state.config, area);
@@ -2162,7 +2203,7 @@ export function renderScreen(state: ScreenState): {
     }
   }
 
-  const beforeInput = rows - 1 - inputBox.lines.length - queueLines.length;
+  const beforeInput = rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length;
   const popupStart = Math.max(lines.length, beforeInput - popupLines.length);
   while (lines.length < popupStart) lines.push("");
   if (suggestionPopup) {
@@ -2187,6 +2228,7 @@ export function renderScreen(state: ScreenState): {
     }
   }
   while (lines.length < beforeInput) lines.push("");
+  for (const line of jobLines) lines.push(line);
   for (const line of queueLines) lines.push(line);
 
   const inputStart = lines.length;

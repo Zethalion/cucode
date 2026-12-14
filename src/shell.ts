@@ -306,6 +306,13 @@ export interface ShellJob {
   extendTimeout(ms: number): void;
   /** True when the user closed the job's tab; suppresses result delivery. */
   killed: boolean;
+  /**
+   * Last non-empty output line produced so far. Updated as the streams
+   * arrive, so the owning tab can show a live monitor strip.
+   */
+  tail: string;
+  /** Date.now() at spawn; the monitor shows elapsed time from this. */
+  startedAt: number;
   /** Terminate the process; the finished promise still settles (exit code). */
   kill(): void;
 }
@@ -343,6 +350,8 @@ export function startShell(
     result: "",
     finished: null as unknown as Promise<string>,
     killed: false,
+    tail: "",
+    startedAt: Date.now(),
     kill() {
       job.killed = true;
       try {
@@ -367,9 +376,40 @@ export function startShell(
     },
   };
 
+  // Stream both pipes incrementally: the final texts are assembled as
+  // before, but every arriving chunk refreshes job.tail so the owning
+  // tab's monitor strip shows progress while the job runs.
+  let live = "";
+  const note = (chunk: string): void => {
+    live += chunk;
+    if (live.length > 8_000) live = live.slice(-4_000);
+    const lines = live.replace(/\r\n/g, "\n").split("\n");
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (line) {
+        job.tail = line.length > 100 ? `${line.slice(0, 100)}…` : line;
+        return;
+      }
+    }
+  };
+  const collect = async (stream: ReadableStream<Uint8Array>): Promise<string> => {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const chunk = decoder.decode(value, { stream: true });
+      text += chunk;
+      note(chunk);
+    }
+    return text;
+  };
+
   job.finished = Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
+    collect(proc.stdout as unknown as ReadableStream<Uint8Array>),
+    collect(proc.stderr as unknown as ReadableStream<Uint8Array>),
     proc.exited,
   ]).then(([stdout, stderr, exitCode]) => {
     if (timer) clearTimeout(timer);

@@ -103,12 +103,19 @@ of the current session and drops the queue; the snapshot on disk is overwritten.
 
 The header row shows one tab per open session plus one per running background
 shell job (a subtask). Each tab shows up to 18 characters of its session name;
-when the strip cannot fit every tab, the trailing ones collapse into a `+N`
-marker. Click a tab body to switch to it; click its `×` to
+when the strip cannot fit every tab, 3-column `◀`/`▶` arrows scroll it. Click
+a tab body to switch to it; click its `×` to
 close it (a subtask's `×` kills the process instead). Closing a session tab
 saves its snapshot and leaves it resumable; it never kills anything. A tab
 whose turn is streaming shows the spinner as its mark; a tab waiting on a
 shell-approval prompt shows `!`.
+
+A session tab that is running background shell jobs advertises them: spinner
+mark plus a `·$N` count on its label. Open that tab to monitor the work —
+while jobs run, a live strip sits above the input box, one line per job:
+`$ shell 7 · <command> · 42s  ↳ <last output line>`. The strip refreshes as
+the job prints and disappears when the last job finishes; its result then
+lands in the chat (or in the next step boundary if a turn is still running).
 
 ## Naming
 

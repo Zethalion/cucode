@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test";
+import { loadConfig } from "../src/config";
+import { renderScreen, type ScreenState } from "../src/ui";
+
+const config = loadConfig();
+
+const base: ScreenState = {
+  cols: 100,
+  rows: 30,
+  config,
+  entries: [{ kind: "assistant", text: "hi" }],
+  input: "",
+  cursor: 0,
+  speed: null,
+  usedTokens: 10,
+  streaming: false,
+  activeJobs: 0,
+  scrollOffset: 0,
+  queueCount: 0,
+  queued: null,
+  confirm: null,
+  filePopup: null,
+  suggestions: null,
+  statusNote: "",
+  imagePopup: null,
+  tabs: [{ kind: "session", label: "new", index: 0, active: true, streaming: false }],
+  tabScroll: 0,
+  sessionPopup: null,
+  menu: null,
+};
+
+const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+
+describe("background job monitor strip", () => {
+  test("shows id, command, elapsed and live tail above the input", () => {
+    const screen = renderScreen({
+      ...base,
+      activeJobs: 1,
+      jobs: [{ id: 7, command: "bun test --watch", tail: "PASS 12 tests", elapsedS: 42 }],
+    });
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("$ shell 7");
+    expect(text).toContain("bun test --watch");
+    expect(text).toContain("42s");
+    expect(text).toContain("↳ PASS 12 tests");
+  });
+
+  test("no strip when no jobs run", () => {
+    const screen = renderScreen(base);
+    expect(screen.lines.map(strip).join("\n")).not.toContain("$ shell");
+  });
+
+  test("many jobs collapse to three lines plus a count", () => {
+    const screen = renderScreen({
+      ...base,
+      activeJobs: 5,
+      jobs: Array.from({ length: 5 }, (_, i) => ({
+        id: i,
+        command: `cmd${i}`,
+        tail: "",
+        elapsedS: i,
+      })),
+    });
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("… +2 more job(s)");
+    expect(text).toContain("(no output yet)");
+  });
+
+  test("the strip costs the transcript rows, not the input box", () => {
+    const idle = renderScreen(base);
+    const busy = renderScreen({
+      ...base,
+      activeJobs: 1,
+      jobs: [{ id: 1, command: "sleep 10", tail: "", elapsedS: 3 }],
+    });
+    // Same total line count; the input box lines still sit at the bottom.
+    expect(busy.lines.length).toBe(idle.lines.length);
+    // (last line = status, second-to-last = input box)
+    const lastOf = (lines: string[]) => strip(lines[lines.length - 2] ?? "");
+    expect(lastOf(busy.lines)).toContain("❯");
+    // The strip line sits directly above the input box.
+    expect(strip(busy.lines[busy.lines.length - 3])).toContain("$ shell 1");
+  });
+});

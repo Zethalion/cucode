@@ -606,6 +606,12 @@ function sessionTabLabel(st: AppState): string {
 
 /** The header strip: every open session tab, then running shell subtasks. */
 function headerTabs(): TabInfo[] {
+  // Count running background jobs per owning tab so the session tab itself
+  // advertises them (spinner + ·$N): open that tab to monitor the work.
+  const jobCounts = new Map<AppState, number>();
+  for (const { owner } of shellJobs.values()) {
+    jobCounts.set(owner, (jobCounts.get(owner) ?? 0) + 1);
+  }
   const list: TabInfo[] = tabs.map((t, i) => ({
     kind: "session" as const,
     label: sessionTabLabel(t),
@@ -613,6 +619,7 @@ function headerTabs(): TabInfo[] {
     active: i === activeTab,
     streaming: t.streaming || t.compacting,
     waiting: !!t.confirm,
+    jobs: jobCounts.get(t) ?? 0,
   }));
   for (const { job, owner } of shellJobs.values()) {
     const ownerIndex = tabs.indexOf(owner);
@@ -1459,6 +1466,14 @@ function drawNow(): void {
     cursorBlinkOn,
     streaming: state.streaming,
     activeJobs: shellJobs.size,
+    jobs: [...shellJobs.values()]
+      .filter((entry) => entry.owner === state)
+      .map(({ job }) => ({
+        id: job.id,
+        command: job.command,
+        tail: job.tail,
+        elapsedS: Math.max(0, Math.round((Date.now() - job.startedAt) / 1000)),
+      })),
     scrollOffset: state.scrollOffset,
     queueCount: state.queue.length,
     queued: state.queue.length ? state.queue.join("\n") : null,

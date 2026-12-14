@@ -10,6 +10,17 @@ const session = (label: string, index: number): TabInfo => ({
 });
 
 describe("header tab strip", () => {
+  test("a session tab with running background jobs advertises them", () => {
+    const busy: TabInfo = { ...session("build", 0), jobs: 2 };
+    const idle = session("chat", 1);
+    const { line } = renderHeaderTabs([busy, idle], 100);
+    const plain = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    expect(plain).toContain("build·$2");
+    // The busy tab's mark is an activity spinner, the idle tab's stays "o".
+    expect(plain).toMatch(/[⠁-⣿] build·\$2/);
+    expect(plain).toContain("o chat ×");
+  });
+
   test("fits: no arrows, bold + button right of the tabs", () => {
     const { line, regions } = renderHeaderTabs([session("first", 0), session("second", 1)], 100);
     const actions = regions.map((r) => r.action).filter(Boolean);
