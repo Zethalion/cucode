@@ -86,6 +86,10 @@ describe("shell approval gate (auto mode)", () => {
       "rm -rf /tmp/cucode-build",
       "rm -rf C:\\Apps\\cucode\\tmp",
       "Remove-Item $env:TEMP\\scratch -Recurse -Force",
+      "rm -f tmp_test.txt", // force alone is not recursive
+      "bun run test && rm -f tmp_test.txt && git status", // the real-world sweep
+      "bun run test && rm -rf tmp/x", // paths come from the rm segment only
+      "echo \"rm -rf /\" && bun test", // quoted verb text is data
     ]) {
       expect(isDangerousCommand(cmd, PROT), cmd).toBe(false);
     }
@@ -93,5 +97,6 @@ describe("shell approval gate (auto mode)", () => {
 
   test("mixed temp and real paths confirm", () => {
     expect(isDangerousCommand("rm -rf tmp/x src/y", PROT)).toBe(true);
+    expect(isDangerousCommand("bun run test && rm -rf src/x", PROT)).toBe(true);
   });
 });

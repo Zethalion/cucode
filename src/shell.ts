@@ -65,8 +65,9 @@ const ALWAYS_DANGEROUS = [
   /\bgit\s+reset\s+--hard\b/i,
 ];
 
+// Only the recursive flag counts: plain `rm -f file` is a normal delete.
 const RECURSIVE_DELETE_RE = [
-  /\brm\s+(?:-\S+\s+)*-\w*[rf]\w*\b/i,
+  /\brm\s+(?:-\S+\s+)*-\w*r\w*\b/i,
   /\b(?:del|rd|rmdir)\s+.*\/s\b/i,
   /\bRemove-Item\b.*-Recurse\b/i,
 ];
@@ -80,15 +81,61 @@ const TEMP_PATH_RE =
 
 const DELETE_VERBS = /^(?:rm|del|rd|rmdir|remove-item)$/i;
 
+/** Split a command line into pipeline/chain segments, respecting quotes. */
+function commandSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      current += ch;
+      if (quote === '"' && ch === "\\" && i + 1 < command.length) {
+        current += command[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    const next = command[i + 1];
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      segments.push(current);
+      current = "";
+      i += 1;
+      continue;
+    }
+    if (ch === "|" || ch === ";" || ch === "\n") {
+      segments.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  segments.push(current);
+  return segments;
+}
+
 function deletePathArgs(command: string): string[] {
-  const unix = /\brm\b/i.test(command);
   const paths: string[] = [];
-  for (const raw of command.split(/\s+/)) {
-    const token = raw.replace(/^["'`]+|["'`;|&)]+$/g, "");
-    if (!token || /^\d+$/.test(token) || token.startsWith("-")) continue;
-    if (DELETE_VERBS.test(token)) continue;
-    if (!unix && /^\/[a-z]$/i.test(token)) continue; // del /s /q flags
-    paths.push(token);
+  // Only the segment that actually runs a delete verb contributes paths:
+  // in `bun test && rm -rf tmp/x` the words "bun test" are not delete targets.
+  for (const segment of commandSegments(command)) {
+    const verbs = segment.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+    if (!/\b(?:rm|del|rd|rmdir|remove-item)\b/i.test(verbs)) continue;
+    const unix = /\brm\b/i.test(verbs);
+    for (const raw of segment.trim().split(/\s+/)) {
+      const token = raw.replace(/^["'`]+|["'`;|&)]+$/g, "");
+      if (!token || /^\d+$/.test(token) || token.startsWith("-")) continue;
+      if (DELETE_VERBS.test(token)) continue;
+      if (!unix && /^\/[a-z]$/i.test(token)) continue; // del /s /q flags
+      paths.push(token);
+    }
   }
   return paths;
 }
