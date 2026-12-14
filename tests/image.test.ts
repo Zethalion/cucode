@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { imageCropFor, isImagePath, renderHalfBlocks, type PixelData } from "../src/image";
+import {
+  formatImageStats,
+  imageCropFor,
+  isImagePath,
+  renderHalfBlocks,
+  statsFromPixels,
+  type PixelData,
+} from "../src/image";
 
 function img(w: number, h: number, pixels: number[][]): PixelData {
   const rgba = new Uint8Array(w * h * 4);
@@ -90,5 +97,45 @@ describe("imageCropFor", () => {
     for (let i = 0; i < 20; i += 1) v = imageCropFor(1000, 800, 2, v.cx + 100, v.cy);
     expect(v.x + v.w).toBe(1000); // pinned to the right edge, not past it
     expect(Number.isFinite(v.cx)).toBe(true);
+  });
+});
+
+describe("statsFromPixels", () => {
+  test("solid image: one color bucket, exact brightness and average", () => {
+    const s = statsFromPixels(img(2, 2, [[10, 10, 10, 255], [10, 10, 10, 255], [10, 10, 10, 255], [10, 10, 10, 255]]), 2048);
+    expect(s.buckets).toBe(1);
+    expect(s.brightness).toBe(10);
+    expect(s.avgColor).toBe("#0a0a0a");
+    // The bucket representative is the 4-bit bucket center, not the exact hue.
+    expect(s.colors[0]).toEqual({ hex: "#000000", share: 100 });
+    expect(s.bytes).toBe(2048);
+  });
+
+  test("two-tone image reports both colors with their shares", () => {
+    const s = statsFromPixels(img(2, 1, [[255, 0, 0, 255], [0, 0, 255, 255]]), 100);
+    expect(s.buckets).toBe(2);
+    const red = s.colors.find((c) => c.hex === "#ff0000");
+    const blue = s.colors.find((c) => c.hex === "#0000ff");
+    expect(red?.share).toBe(50);
+    expect(blue?.share).toBe(50);
+  });
+
+  test("brightness follows the luma weights, not the raw channel mean", () => {
+    // Pure green is dark to the eye (luma weight 0.7152) yet has a high G mean.
+    const s = statsFromPixels(img(1, 1, [[0, 255, 0, 255]]), 1);
+    expect(s.brightness).toBe(Math.round(0.7152 * 255));
+    expect(s.avgColor).toBe("#00ff00");
+  });
+});
+
+describe("formatImageStats", () => {
+  test("summarizes dimensions, size, brightness and palette", () => {
+    const s = statsFromPixels(img(2, 2, [[0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255], [128, 128, 128, 255]]), 2048);
+    const line = formatImageStats(s, "PNG");
+    expect(line).toContain("2x2 PNG");
+    expect(line).toContain("2 KB");
+    expect(line).toContain("aspect 1:1");
+    expect(line).toContain("dark");
+    expect(line).toContain("#000000");
   });
 });

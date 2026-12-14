@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { streamChat } from "../src/api";
+import {
+  estimateContextTokens,
+  streamChat,
+  toWireMessage,
+  IMAGE_TOKEN_COST,
+} from "../src/api";
 import { loadConfig, type Config } from "../src/config";
 
 const encoder = new TextEncoder();
@@ -50,5 +55,75 @@ test("streamChat retries a 500 response", async () => {
 
   expect(result.content).toBe("ok");
   expect(calls).toBe(2);
+  server.stop();
+});
+
+test("toWireMessage keeps plain messages as-is", () => {
+  expect(toWireMessage({ role: "user", content: "hi" })).toEqual({
+    role: "user",
+    content: "hi",
+  });
+});
+
+test("toWireMessage turns images into image_url content parts", () => {
+  const wire = toWireMessage({
+    role: "tool",
+    content: "summary",
+    tool_call_id: "c1",
+    name: "read_file",
+    images: ["data:image/jpeg;base64,AAAA"],
+  }) as any;
+  expect(wire.tool_call_id).toBe("c1");
+  expect(wire.images).toBeUndefined();
+  expect(wire.content).toEqual([
+    { type: "text", text: "summary" },
+    { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+  ]);
+});
+
+test("estimateContextTokens charges a fixed cost per attached image", () => {
+  const text = [{ role: "user" as const, content: "hi" }];
+  const withImage = [{ role: "user" as const, content: "hi", images: ["data:image/jpeg;base64,AAAA"] }];
+  expect(estimateContextTokens(withImage) - estimateContextTokens(text)).toBe(IMAGE_TOKEN_COST);
+});
+
+test("streamChat sends the wire form with image parts", async () => {
+  let body: any;
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      body = await req.json();
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"content":"seen"}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    },
+  });
+
+  const config: Config = {
+    ...loadConfig(),
+    providerUrl: `http://127.0.0.1:${server.port}/v1`,
+    apiKey: "",
+    model: "mock-model",
+    maxContext: 4096,
+    maxRetries: 0,
+  };
+
+  const result = await streamChat({
+    config,
+    messages: [
+      { role: "user", content: "what is this?", images: ["data:image/jpeg;base64,AAAA"] },
+    ],
+    tools: [],
+  });
+
+  expect(result.content).toBe("seen");
+  expect(body.messages[0].content[1]).toEqual({
+    type: "image_url",
+    image_url: { url: "data:image/jpeg;base64,AAAA" },
+  });
   server.stop();
 });

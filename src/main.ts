@@ -17,6 +17,7 @@ import {
   imageKnown,
   isImagePath,
   loadImage,
+  loadVisionImage,
   peekImage,
 } from "./image";
 import type { ImageCrop, PixelData } from "./image";
@@ -1947,6 +1948,13 @@ function openMenu(): void {
             value: config.userNick,
             hint: "Your display name in the transcript (/nick). Empty keeps the default \"user\"; the label is drawn in a fixed 8-cell column, so long names clip.",
           },
+          {
+            key: "imageVision",
+            label: "Image vision",
+            value: config.imageVision ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: "on: reading an image attaches the picture itself to the result so the model analyses its content with its vision tower (needs a multimodal model). off: text-only summary of dimensions and colors.",
+          },
         ],
       },
       {
@@ -2512,6 +2520,12 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const visionValue = get("imageVision").trim().toLowerCase();
+  if (visionValue !== "on" && visionValue !== "off") {
+    menu.notice = "Image vision must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
   const wheelValue = Number(get("wheelScrollLines").trim());
   if (!Number.isInteger(wheelValue) || wheelValue < 1 || wheelValue > 20) {
     menu.notice = "Wheel scroll must be an integer 1-20.";
@@ -2570,6 +2584,7 @@ function saveMenu(): void {
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
   config.mouseCapture = mouseValue === "on";
+  config.imageVision = visionValue === "on";
   config.wheelScrollLines = wheelValue;
   config.maxSteps = agentValues.get("maxSteps")!;
   config.maxToolCalls = agentValues.get("maxToolCalls")!;
@@ -4783,6 +4798,7 @@ function submitPrompt(text: string, st: AppState = state): void {
   const shellNotice = isShellNotice(text);
   const refs = shellNotice ? [] : parseFileReferences(text);
   const blocks: string[] = [];
+  const attachedImages: string[] = [];
 
   logAction("prompt", { text: redactSecrets(text, config) });
   addEntry({ kind: shellNotice ? "tool" : "user", text }, st);
@@ -4792,7 +4808,10 @@ function submitPrompt(text: string, st: AppState = state): void {
     try {
       if (isImagePath(ref.path)) {
         const abs = resolvePath(process.cwd(), ref.path);
-        const note = `[image: ${abs} — shown to the user as a thumbnail in the chat. Its pixels are not returned as text.]`;
+        attachedImages.push(abs);
+        const note = config.imageVision
+          ? `[image: ${abs} — shown to the user as a thumbnail in the chat. The picture is attached to this message: analyse its content with your vision.]`
+          : `[image: ${abs} — shown to the user as a thumbnail in the chat. Its pixels are not returned as text.]`;
         blocks.push(`Attached image ${ref.path}:\n${note}`);
         addEntry({
           kind: "tool",
@@ -4841,10 +4860,23 @@ function submitPrompt(text: string, st: AppState = state): void {
     }
   }
 
-  st.messages.push({ role: "user", content });
+  const userMessage: ChatMessage = { role: "user", content };
+  st.messages.push(userMessage);
   drawNow();
   saveCurrentSession(st);
-  void runTurn(st);
+  if (attachedImages.length && config.imageVision) {
+    // The model is meant to see attached pictures: encode them first so the
+    // vision tower actually receives them, then start the turn.
+    void Promise.all(attachedImages.map((p) => loadVisionImage(p)))
+      .then((urls) => {
+        const good = urls.filter((u): u is string => u !== null);
+        if (good.length) userMessage.images = good;
+        void runTurn(st);
+      })
+      .catch(() => void runTurn(st));
+  } else {
+    void runTurn(st);
+  }
 }
 
 /** Background shell jobs still running, keyed by id; each remembers the
@@ -5365,11 +5397,20 @@ async function runTurn(st: AppState = state): Promise<void> {
           collapsed: true,
           hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
         });
+        // Image vision (default on): hand the picture itself to the model's
+        // vision tower as an image_url part, scaled + JPEG-encoded and cached
+        // per file version. The text summary stays in `content` either way.
+        let visionImages: string[] | undefined;
+        if (resultImage && config.imageVision) {
+          const url = await loadVisionImage(resultImage);
+          if (url) visionImages = [url];
+        }
         st.messages.push({
           role: "tool",
           tool_call_id: call.id,
           name: call.function.name,
           content: output,
+          ...(visionImages ? { images: visionImages } : {}),
         });
         drawNow();
       }

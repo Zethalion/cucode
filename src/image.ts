@@ -203,9 +203,174 @@ export function imageKnown(path: string, maxW: number, maxH: number, crop?: Imag
   return cache.has(cacheKey(path, maxW, maxH, crop));
 }
 
+// --- vision encoding -----------------------------------------------------------
+
+// null value = encode attempted and failed (prevents retry storms).
+const visionCache = new Map<string, string | null>();
+
+function buildVisionScript(path: string, maxSide: number): string {
+  const p = path.replace(/'/g, "''");
+  return `Add-Type -AssemblyName System.Drawing
+try {
+  $img = [System.Drawing.Image]::FromFile('${p}')
+  $w = $img.Width; $h = $img.Height
+  $scale = ${maxSide} / [Math]::Max($w, $h)
+  if ($scale -gt 1) { $scale = 1 }
+  $tw = [Math]::Max(1, [int][Math]::Round($w * $scale))
+  $th = [Math]::Max(1, [int][Math]::Round($h * $scale))
+  $bmp = New-Object System.Drawing.Bitmap $tw, $th, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g.Clear([System.Drawing.Color]::Black)
+  $g.DrawImage($img, 0, 0, $tw, $th)
+  $g.Dispose()
+  $ms = New-Object System.IO.MemoryStream
+  $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  $bmp.Dispose(); $img.Dispose()
+  [Convert]::ToBase64String($ms.ToArray())
+  $ms.Dispose()
+} catch {
+  "ERROR $($_.Exception.Message)"
+}`;
+}
+
+async function visionEncode(path: string, maxSide: number): Promise<string | null> {
+  for (const exe of ["pwsh", "powershell.exe"]) {
+    const out = await runShell(exe, buildVisionScript(path, maxSide));
+    if (!out) continue;
+    const b64 = out.replace(/\s+/g, "");
+    if (!b64 || b64.startsWith("ERROR") || b64.length < 16) continue;
+    return `data:image/jpeg;base64,${b64}`;
+  }
+  return null;
+}
+
+/**
+ * Scale + JPEG-encode an image for the model's vision tower, returned as an
+ * OpenAI `image_url` data URL. Separate from the RGBA cache: the provider
+ * wants an encoded file, not raw pixels. Transparent areas composite on
+ * black, like the terminal preview.
+ */
+export async function loadVisionImage(path: string, maxSide = 1024): Promise<string | null> {
+  let stamp = "";
+  try {
+    const st = statSync(path);
+    stamp = `${st.mtimeMs}|${st.size}`;
+  } catch {
+    return null;
+  }
+  const key = `${path}|${stamp}|v${maxSide}`;
+  const hit = visionCache.get(key);
+  if (hit !== undefined) return hit;
+  try {
+    const url = await visionEncode(path, maxSide);
+    visionCache.set(key, url);
+    return url;
+  } catch {
+    visionCache.set(key, null);
+    return null;
+  }
+}
+
 function pixel(img: PixelData, x: number, y: number): [number, number, number] {
   const o = y * img.stride + x * 4;
   return [img.rgba[o], img.rgba[o + 1], img.rgba[o + 2]];
+}
+
+export interface ImageStats {
+  bytes: number;
+  origW: number;
+  origH: number;
+  /** Mean luminance, 0-255. */
+  brightness: number;
+  /** Mean color, #rrggbb. */
+  avgColor: string;
+  /** Most common colors (4-bit-per-channel buckets) with their pixel share. */
+  colors: { hex: string; share: number }[];
+  /** Distinct bucket count: low = flat graphic, high = photo. */
+  buckets: number;
+}
+
+const hex3 = (r: number, g: number, b: number): string =>
+  `#${[r, g, b]
+    .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"))
+    .join("")}`;
+
+/** Pure pixel statistics: the content analysis handed to the model. */
+export function statsFromPixels(data: PixelData, bytes: number): ImageStats {
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let lum = 0;
+  const buckets = new Map<number, number>();
+  for (let y = 0; y < data.h; y += 1) {
+    for (let x = 0; x < data.w; x += 1) {
+      const o = y * data.stride + x * 4;
+      const r = data.rgba[o];
+      const g = data.rgba[o + 1];
+      const b = data.rgba[o + 2];
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      lum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      buckets.set(key, (buckets.get(key) ?? 0) + 1);
+    }
+  }
+  const n = data.w * data.h;
+  const colors = [...buckets.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([k, c]) => ({
+      hex: hex3(((k >> 8) & 15) * 17, ((k >> 4) & 15) * 17, (k & 15) * 17),
+      share: Math.round((c / n) * 100),
+    }));
+  return {
+    bytes,
+    origW: data.origW,
+    origH: data.origH,
+    brightness: Math.round(lum / n),
+    avgColor: hex3(sumR / n, sumG / n, sumB / n),
+    colors,
+    buckets: buckets.size,
+  };
+}
+
+/** Decode (cached) and analyze an image file; null when it cannot be read. */
+export async function analyzeImage(path: string): Promise<ImageStats | null> {
+  const data = await loadImage(path, IMAGE_THUMB_W, IMAGE_THUMB_H);
+  if (!data) return null;
+  let bytes = 0;
+  try {
+    bytes = statSync(path).size;
+  } catch {
+    // raced away: report 0 KB rather than fail the read
+  }
+  return statsFromPixels(data, bytes);
+}
+
+function aspectRatio(w: number, h: number): string {
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+  const g = gcd(w, h) || 1;
+  const rw = w / g;
+  const rh = h / g;
+  return rw <= 32 && rh <= 32 ? `${rw}:${rh}` : `${(w / h).toFixed(2)}:1`;
+}
+
+/** One-line content summary for the tool result (format from the extension). */
+export function formatImageStats(s: ImageStats, format: string): string {
+  const size =
+    s.bytes >= 1024 * 1024
+      ? `${(s.bytes / 1024 / 1024).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(s.bytes / 1024))} KB`;
+  const light = s.brightness < 64 ? "dark" : s.brightness < 192 ? "mid" : "bright";
+  const palette = s.buckets <= 8 ? "flat/simple" : s.buckets <= 64 ? "limited" : "rich";
+  const colors = s.colors.map((c) => `${c.hex} ${c.share}%`).join(", ");
+  return (
+    `${s.origW}x${s.origH} ${format}, ${size}, aspect ${aspectRatio(s.origW, s.origH)} · ` +
+    `brightness ${s.brightness}/255 (${light}) · avg ${s.avgColor} · ` +
+    `top colors: ${colors} · ${s.buckets} color buckets (${palette} palette)`
+  );
 }
 
 /**

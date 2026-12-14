@@ -19,9 +19,32 @@ export interface ToolCall {
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /**
+   * Vision input: image data URLs (image/jpeg etc.). When present, the
+   * request sends this message's content as an OpenAI content-part array
+   * (text + image_url parts) so a multimodal model's vision tower can see
+   * the picture. Text-only consumers keep using `content` unchanged.
+   */
+  images?: string[];
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
+}
+
+/** Rough prompt-token cost of one attached image (vision patch tokens). */
+export const IMAGE_TOKEN_COST = 1024;
+
+/** Wire form of a message: images become image_url content parts. */
+export function toWireMessage(message: ChatMessage): unknown {
+  const { images, ...rest } = message;
+  if (!images?.length) return rest;
+  return {
+    ...rest,
+    content: [
+      { type: "text", text: message.content },
+      ...images.map((url) => ({ type: "image_url", image_url: { url } })),
+    ],
+  };
 }
 
 /**
@@ -68,6 +91,7 @@ export function estimateContextTokens(messages: ChatMessage[]): number {
   let total = 0;
   for (const message of messages) {
     total += estimateTokens(message.content) + 4;
+    if (message.images?.length) total += message.images.length * IMAGE_TOKEN_COST;
     if (message.name) total += 1;
     if (message.tool_calls) total += estimateTokens(JSON.stringify(message.tool_calls));
   }
@@ -287,7 +311,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       headers,
       body: JSON.stringify({
         model: config.model,
-        messages,
+        messages: messages.map(toWireMessage),
         tools,
         tool_choice: "auto",
         stream: true,

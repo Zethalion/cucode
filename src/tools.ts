@@ -11,10 +11,34 @@ export const SHELL_GRACE_MS = Math.max(
   Number(process.env.CUCODE_SHELL_GRACE ?? 5_000) || 0,
 );
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
-import { isImagePath } from "./image";
+import { analyzeImage, formatImageStats, isImagePath } from "./image";
 
 export const IMAGE_READ_NOTE =
   "The file is an image: it is shown to the user as a thumbnail in the chat (they can click it to expand). Its pixels are not returned as text — describe what you need to see, or ask the user.";
+
+/** Uppercase format tag for the image summary, taken from the extension. */
+function imageFormat(path: string): string {
+  const m = path.match(/\.(\w+)$/);
+  return (m?.[1] ?? "image").toUpperCase();
+}
+
+/**
+ * read_file result for an image path: a thumbnail notice for the user plus a
+ * measured content summary (dimensions, brightness, dominant colors) for the
+ * model. With image vision on, main.ts also attaches the picture itself to
+ * the tool message so the model's vision tower analyses the content.
+ */
+export async function imageReadResult(abs: string, config: Config): Promise<string> {
+  const thumb = "Shown to the user as a clickable thumbnail in the chat (click to expand).";
+  const stats = await analyzeImage(abs);
+  const head = stats
+    ? `[image: ${abs} — ${formatImageStats(stats, imageFormat(abs))}. ${thumb}`
+    : `[image: ${abs} — image file; the pixels could not be decoded, so no summary is available. ${thumb}`;
+  const tail = config.imageVision
+    ? "The picture is attached to this result: analyse its content with your vision before answering."
+    : "Its pixels are not sent to you (image vision is off) — describe what you need to see, or ask the user.";
+  return `${head} ${tail}]`;
+}
 
 export const TOOL_DEFINITIONS = [
   {
@@ -22,7 +46,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "read_file",
       description:
-        "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace. Image files (png/jpg/...) are shown to the user as a clickable thumbnail instead of text.",
+        "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace. Image files (png/jpg/...) always show a clickable thumbnail to the user and return a measured content summary (dimensions, brightness, dominant colors); with image vision on the picture itself is attached so you can analyse it.",
       parameters: {
         type: "object",
         properties: {
@@ -243,7 +267,7 @@ export async function runTool(
       if (!path) throw new Error("read_file requires a path");
       const abs = resolvePath(cwd, path, config);
       if (isImagePath(abs)) {
-        return `[image: ${abs} — shown to the user as a thumbnail in the chat (click to expand). ${IMAGE_READ_NOTE}]`;
+        return await imageReadResult(abs, config);
       }
       const content = await Bun.file(abs).text();
       const lines = content.split(/\r?\n/);

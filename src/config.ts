@@ -45,6 +45,10 @@ export interface Config {
   mouseCapture: boolean;
   /** Transcript lines one mouse-wheel notch scrolls, up or down (1-20). */
   wheelScrollLines: number;
+  /** When true, reading an image file also attaches the picture itself to
+   * the tool result (OpenAI image_url part) so the model's vision tower can
+   * analyse its content. When false the model only gets the text summary. */
+  imageVision: boolean;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -92,6 +96,7 @@ const DEFAULTS: Config = {
   userNick: "",
   mouseCapture: true,
   wheelScrollLines: 3,
+  imageVision: true,
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -172,6 +177,7 @@ export function loadConfig(): Config {
       if (typeof saved.wheelScrollLines === "number" && Number.isFinite(saved.wheelScrollLines)) {
         config.wheelScrollLines = Math.min(20, Math.max(1, Math.floor(saved.wheelScrollLines)));
       }
+      if (typeof saved.imageVision === "boolean") config.imageVision = saved.imageVision;
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -245,6 +251,9 @@ export function loadConfig(): Config {
     if (Number.isFinite(n) && n >= 1) {
       config.wheelScrollLines = Math.min(20, Math.floor(n));
     }
+  }
+  if (process.env.CUCODE_IMAGE_VISION !== undefined) {
+    config.imageVision = envBool("CUCODE_IMAGE_VISION", config.imageVision);
   }
 
   return config;
