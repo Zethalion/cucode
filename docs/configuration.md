@@ -5,7 +5,10 @@
 `ESC` (when idle), `/config`, or a click on the `cucode` wordmark at the top
 left opens the config menu (click the wordmark again to close it): a centered
 popup window, up to 100 columns wide. `Tab` / `↑` / `↓` move between fields,
-`←` / `→` switch submenus, `Enter` saves, `ESC` discards.
+`←` / `→` switch submenus, `Enter` saves, `ESC` discards. The box keeps the
+same height for every submenu, so switching tabs never makes it jump; a
+fixed hint strip above the bottom border explains the selected option in up
+to four lines (a validation error temporarily replaces the hint, in red).
 
 Boolean and choice settings are **clickable switches** — a `●`/`○` pill shows
 the current state, and `Space` or a click on the row flips it (the change is

@@ -55,18 +55,20 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const click = (x: number, y: number) => `\x1b[<0;${x};${y}M`; // SGR left-button press
 
 // Geometry for a 100x30 terminal: popup is 94 wide, left margin 3, and the
-// 6-row box is centered at rows 12..17. Tab labels start at column 6:
+// box has a CONSTANT height (field area sized to the largest submenu + a
+// 4-row hint strip), so it sits at rows 7..22 no matter which tab is open.
+// Tab labels start at column 6:
 // [Connection] 6-17, Context 21-27, Compaction 31-41, Memory 45-50,
 // Debug 54-58, Agent 62-66, About 70-74.
 proc.terminal!.write("\x1b"); // open config menu
 await wait(200);
 
-proc.terminal!.write(click(47, 13)); // click the "Memory" submenu tab
+proc.terminal!.write(click(47, 8)); // click the "Memory" submenu tab
 await wait(200);
 const afterTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const tabSwitched = afterTab.includes("Memory inject") && afterTab.includes("Memory chars");
 
-proc.terminal!.write(click(40, 16)); // click the "Memory chars" field row
+proc.terminal!.write(click(40, 11)); // click the "Memory chars" field row
 await wait(200);
 
 // Replace the default "4000" with "2500" and save.
@@ -79,15 +81,15 @@ await wait(300);
 // the tab row at row 13).
 proc.terminal!.write("\x1b");
 await wait(200);
-proc.terminal!.write(click(56, 13)); // click the "Debug" submenu tab
+proc.terminal!.write(click(56, 8)); // click the "Debug" submenu tab
 await wait(200);
 const afterDebugTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const debugTabSwitched =
   afterDebugTab.includes("Debug log") && afterDebugTab.includes("Debug chans");
 
-// Click the "Debug log" switch row (row 15): the click itself flips the
+// Click the "Debug log" switch row (row 10): the click itself flips the
 // default "off" to "on"; typing is ignored on switch rows. Save with Enter.
-proc.terminal!.write(click(40, 15));
+proc.terminal!.write(click(40, 10));
 await wait(200);
 proc.terminal!.write("\x7f\x7f\x7f");
 await wait(100);

@@ -94,6 +94,8 @@ export interface MenuField {
    * state). Replaces free-text editing for booleans and small enums.
    */
   cycle?: string[];
+  /** One-paragraph explanation shown in the popup's hint strip. */
+  hint?: string;
 }
 
 export interface MenuGroup {
@@ -1109,6 +1111,26 @@ export interface MenuRegion {
   field: number;
 }
 
+/** Word-wrap plain text into lines no wider than `width` cells. */
+function wrapPlain(text: string, width: number): string[] {
+  const out: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (!line) line = word;
+    else if (line.length + 1 + word.length <= width) line += ` ${word}`;
+    else {
+      out.push(line);
+      line = word;
+    }
+    while (line.length > width) {
+      out.push(line.slice(0, width));
+      line = line.slice(width);
+    }
+  }
+  out.push(line || " ");
+  return out;
+}
+
 function renderMenu(
   menu: MenuState,
   cols: number,
@@ -1124,12 +1146,19 @@ function renderMenu(
   const left = Math.max(0, Math.floor((cols - width) / 2));
   const inner = width - 2;
 
-  const noticeLines = menu.notice ? 1 : 0;
-  const chrome = 4 + noticeLines; // top border, tab row, separator, bottom border
+  // Constant box height: the field area is sized to the largest submenu
+  // (short groups pad with blanks) and the hint strip below it is fixed,
+  // so switching submenus — or a notice appearing — never moves the box
+  // vertically.
+  const maxGroupFields = Math.max(1, ...menu.groups.map((g) => g.fields.length));
+  const hintRows = Math.max(1, Math.min(4, rows - 10));
+  const chrome = 5 + hintRows; // top border, tab row, separator, hint separator, bottom border
   const maxFieldRows = Math.max(1, rows - 3 - 2 - chrome);
-  const visible = Math.max(1, Math.min(fields.length, maxFieldRows));
-  const start = Math.max(0, Math.min(menu.index - Math.floor(visible / 2), fields.length - visible));
+  const visible = Math.max(1, Math.min(maxGroupFields, maxFieldRows));
   const showBar = fields.length > visible;
+  const start = showBar
+    ? Math.max(0, Math.min(menu.index - Math.floor(visible / 2), fields.length - visible))
+    : 0;
 
   // Plain-text width available between the left padding and the scrollbar.
   const textWidth = Math.max(8, inner - 1 - (showBar ? 2 : 0));
@@ -1194,7 +1223,11 @@ function renderMenu(
   // Field rows (scroll window around the selection).
   for (let i = start; i < start + visible; i += 1) {
     const field = fields[i];
-    if (!field) break;
+    if (!field) {
+      // Padding row: keeps every submenu the same height.
+      lines.push(row("", "\x1b[90m", i - start, i - start >= thumbTop && i - start < thumbTop + thumbLen));
+      continue;
+    }
     const selected = i === menu.index;
     let value = field.value;
     if (!selected && field.key === "apiKey" && value) value = "********";
@@ -1222,9 +1255,18 @@ function renderMenu(
     }
   }
 
-  // Notice row.
-  if (menu.notice) {
-    lines.push(row(`! ${menu.notice}`, "\x1b[31m", showBar ? 0 : -1, false));
+  // Hint strip: a fixed-height area explaining the selected option, set
+  // off by its own separator. A validation/save notice temporarily
+  // replaces the hint (in red), which keeps the box the same size either way.
+  const selected = fields[Math.min(menu.index, Math.max(0, fields.length - 1))];
+  const hintText = menu.notice
+    ? `! ${menu.notice}`
+    : selected?.hint ?? "This option has no description.";
+  const hintColor = menu.notice ? "\x1b[31m" : "\x1b[90m";
+  lines.push(`${padLeft}\x1b[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
+  const hintLines = wrapPlain(hintText, textWidth);
+  for (let h = 0; h < hintRows; h += 1) {
+    lines.push(row(hintLines[h] ?? "", hintColor, -1, false));
   }
 
   // Bottom border.

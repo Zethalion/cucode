@@ -4,7 +4,11 @@ import { renderScreen, type MenuState } from "../src/ui";
 
 const config = loadConfig();
 
-const menuWith = (groups: MenuState["groups"], groupIndex = 0): any => ({
+const menuWith = (
+  groups: MenuState["groups"],
+  groupIndex = 0,
+  notice = "",
+): any => ({
   cols: 140,
   rows: 30,
   config,
@@ -27,7 +31,7 @@ const menuWith = (groups: MenuState["groups"], groupIndex = 0): any => ({
   tabs: [{ kind: "session", label: "new", index: 0, active: true, streaming: false }],
   tabScroll: 0,
   sessionPopup: null,
-  menu: { open: true, groups, groupIndex, index: 0, notice: "" },
+  menu: { open: true, groups, groupIndex, index: 0, notice },
 });
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
@@ -86,5 +90,78 @@ describe("config menu popup", () => {
     const row = screen.lines.map(strip).find((l) => l.includes("Shell mode"))!;
     expect(row).toContain("▸"); // selectable
     expect(row).not.toContain("▏"); // but not free-text editable
+  });
+
+  test("box top stays put when switching submenus of different sizes", () => {
+    const groups: MenuState["groups"] = [
+      {
+        name: "Small",
+        fields: [
+          { key: "model", label: "Model", value: "m" },
+          { key: "apiKey", label: "API key", value: "" },
+        ],
+      },
+      {
+        name: "Big",
+        fields: Array.from({ length: 8 }, (_, i) => ({
+          key: "maxSteps" as const,
+          label: `F${i}`,
+          value: String(i),
+        })),
+      },
+    ];
+    const topOf = (groupIndex: number) =>
+      renderScreen(menuWith(groups, groupIndex)).lines.findIndex((l) =>
+        strip(l).includes("┌"),
+      );
+    expect(topOf(0)).toBe(topOf(1));
+  });
+
+  test("hint strip explains the selected option", () => {
+    const screen = renderScreen(
+      menuWith([
+        {
+          name: "Context",
+          fields: [
+            {
+              key: "shellMode",
+              label: "Shell mode",
+              value: "auto",
+              cycle: ["auto", "confirm"],
+              hint: "auto runs commands without asking first.",
+            },
+          ],
+        },
+      ]),
+    );
+    expect(screen.lines.map(strip).join("\n")).toContain(
+      "auto runs commands without asking first.",
+    );
+  });
+
+  test("a notice temporarily replaces the hint", () => {
+    const screen = renderScreen(
+      menuWith(
+        [
+          {
+            name: "Context",
+            fields: [
+              {
+                key: "shellMode",
+                label: "Shell mode",
+                value: "auto",
+                cycle: ["auto", "confirm"],
+                hint: "unique hint text here",
+              },
+            ],
+          },
+        ],
+        0,
+        "Shell mode must be 'auto' or 'confirm'.",
+      ),
+    );
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("! Shell mode must be 'auto' or 'confirm'.");
+    expect(text).not.toContain("unique hint text here");
   });
 });
