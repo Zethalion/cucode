@@ -606,6 +606,24 @@ export function extractSelectedText(
 const FILE_BOX_BORDER = "\x1b[90m";
 const FILE_BOX_MAX_LINES = 8;
 
+// Text tool task boxes (read/write/edit/shell output) sit on a dark blue
+// band instead of a lined border. Image boxes keep the border: the frame
+// separates the preview from the chat and the pixels would fight the
+// background.
+const TOOL_BOX_BG = "\x1b[48;5;17m";
+const TOOL_BOX_HEAD = "\x1b[1;97m";
+const TOOL_BOX_HINT = "\x1b[38;5;81m";
+
+/** One full-width band line: dark blue background, padded, no borders. */
+function toolBoxLine(text: string, width: number): string {
+  const clipped = fitVisible(text, width - 2);
+  const pad = Math.max(0, width - 2 - visibleLength(clipped));
+  // Highlighting ends with a full reset; re-arm the background after it so
+  // the band survives inner escape codes.
+  const body = clipped.replace(/\x1b\[0m/g, `\x1b[0m${TOOL_BOX_BG}`);
+  return `${TOOL_BOX_BG} ${body}${" ".repeat(pad)} ${RESET}`;
+}
+
 function fileBoxTopBorder(label: string, width: number): string {
   const text = ` ${truncatePlain(label, width - 6)} `;
   const fill = Math.max(0, width - 3 - text.length);
@@ -696,25 +714,27 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     // Collapsed lines are clipped to the box; expanded ones wrap. So even
     // with no hidden lines there is more to see when a line is too wide.
     const clipped = rawLines.some((l) => displayWidth(l) > boxWidth - 2);
-    lines.push(fileBoxTopBorder(`${name} · ${rawLines.length} lines`, boxWidth));
+    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines\x1b[0m`, boxWidth));
     for (const line of shown) {
-      lines.push(fileBoxContentLine(highlightCodeLine(line, lang), boxWidth));
+      lines.push(toolBoxLine(highlightCodeLine(line, lang), boxWidth));
     }
     const hint =
       hidden > 0 ? `LMB expand · ${hidden} more` : clipped ? "LMB expand" : "";
-    lines.push(fileBoxBottomBorder(hint, boxWidth));
+    if (hint) lines.push(toolBoxLine(`${TOOL_BOX_HINT}${hint}\x1b[0m`, boxWidth));
     return lines;
   }
 
-  lines.push(fileBoxTopBorder(`${name} · ${rawLines.length} lines · expanded`, boxWidth));
+  lines.push(
+    toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines · expanded\x1b[0m`, boxWidth),
+  );
   const innerWidth = boxWidth - 2;
   for (const raw of rawLines) {
     const wrapped = wrapText(highlightCodeLine(raw, lang), innerWidth);
     for (const chunk of wrapped) {
-      lines.push(fileBoxContentLine(chunk, boxWidth));
+      lines.push(toolBoxLine(chunk, boxWidth));
     }
   }
-  lines.push(fileBoxBottomBorder("LMB collapse", boxWidth));
+  lines.push(toolBoxLine(`${TOOL_BOX_HINT}LMB collapse\x1b[0m`, boxWidth));
   return lines;
 }
 

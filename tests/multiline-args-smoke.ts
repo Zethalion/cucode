@@ -108,7 +108,8 @@ const callBoxShown =
 // Scoped to the call box span: the result box legitimately shows the absolute
 // Windows path (...\note.txt), whose "\n" is a path separator, not an escape.
 const callBoxStart = cleanScreen.indexOf("write_file · 11 lines");
-const callBoxEnd = cleanScreen.indexOf("└", callBoxStart);
+// The band's last line is the hint; text boxes no longer draw a └ border.
+const callBoxEnd = cleanScreen.indexOf("LMB expand", callBoxStart);
 const callBoxSpan = callBoxStart >= 0 && callBoxEnd > callBoxStart
   ? cleanScreen.slice(callBoxStart, callBoxEnd)
   : "";

@@ -135,6 +135,11 @@ plain text. File-read boxes and `@` attachments stay plain.
 up to 8 file lines. Click the box with the **left mouse button** to expand it;
 click again to collapse it. The collapsed footer shows how many lines are hidden.
 
+Text tool boxes (read/write/edit/shell output) are drawn as a dark blue band —
+header, content and hint lines all sit on the background, no lined border.
+Image boxes keep the lined frame, and so does the expanded image preview
+popup: the graphics would fight the background.
+
 ## Hidden reasoning
 
 Reasoning streamed by the model is shown in its own transcript entry while it
