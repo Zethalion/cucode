@@ -41,6 +41,24 @@ export interface Config {
   contextReserve: number;
   maxToolOutputChars: number;
   maxRetries: number;
+  /**
+   * `repeat_penalty` forwarded to the provider when > 0 (0 = omit from the
+   * request). Local llama.cpp-style engines honor it; it is the cheapest
+   * brake on verbatim repetition loops.
+   */
+  repeatPenalty: number;
+  /**
+   * Abort a response whose thinking stream passes this many characters
+   * (0 = no cap). Quantized models degrade in long reasoning first, so a
+   * runaway thinking blob is treated as a fault, not as progress.
+   */
+  maxReasoningChars: number;
+  /**
+   * When thinking is kept in context, re-inject at most this many
+   * characters of it (head + tail around a trim marker; 0 = full thinking).
+   * Keeps 50k-character ramblings from becoming permanent prompt context.
+   */
+  reasoningContextChars: number;
   compactTriggerPercent: number;
   compactKeepTokens: number;
   compactInstructions: string;
@@ -147,6 +165,9 @@ const DEFAULTS: Config = {
   contextReserve: 2_048,
   maxToolOutputChars: 6_000,
   maxRetries: 2,
+  repeatPenalty: 0,
+  maxReasoningChars: 24_000,
+  reasoningContextChars: 8_000,
   compactTriggerPercent: 80,
   compactKeepTokens: 8_192,
   compactInstructions:
@@ -227,6 +248,15 @@ export function loadConfig(): Config {
       }
       if (typeof saved.maxToolOutputChars === "number" && saved.maxToolOutputChars > 0) {
         config.maxToolOutputChars = Math.floor(saved.maxToolOutputChars);
+      }
+      if (typeof saved.repeatPenalty === "number" && saved.repeatPenalty >= 0 && saved.repeatPenalty <= 2) {
+        config.repeatPenalty = saved.repeatPenalty;
+      }
+      if (typeof saved.maxReasoningChars === "number" && saved.maxReasoningChars >= 0) {
+        config.maxReasoningChars = Math.floor(saved.maxReasoningChars);
+      }
+      if (typeof saved.reasoningContextChars === "number" && saved.reasoningContextChars >= 0) {
+        config.reasoningContextChars = Math.floor(saved.reasoningContextChars);
       }
       if (typeof saved.maxRetries === "number" && saved.maxRetries >= 0) {
         config.maxRetries = Math.floor(saved.maxRetries);
@@ -342,6 +372,12 @@ export function loadConfig(): Config {
   config.contextReserve = envNumber("CUCODE_CONTEXT_RESERVE", config.contextReserve);
   config.maxToolOutputChars = envNumber("CUCODE_MAX_TOOL_OUTPUT_CHARS", config.maxToolOutputChars);
   config.maxRetries = envNumber("CUCODE_MAX_RETRIES", config.maxRetries);
+  config.maxReasoningChars = envLimit("CUCODE_MAX_REASONING_CHARS", config.maxReasoningChars);
+  config.reasoningContextChars = envLimit("CUCODE_REASONING_CONTEXT_CHARS", config.reasoningContextChars);
+  if (process.env.CUCODE_REPEAT_PENALTY !== undefined) {
+    const penalty = Number(process.env.CUCODE_REPEAT_PENALTY);
+    if (Number.isFinite(penalty) && penalty >= 0 && penalty <= 2) config.repeatPenalty = penalty;
+  }
   config.compactTriggerPercent = Math.min(
     100,
     envNumber("CUCODE_COMPACT_TRIGGER_PERCENT", config.compactTriggerPercent),

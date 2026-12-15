@@ -166,6 +166,7 @@ import {
   setAmbiguousWide,
   snapToCluster,
   stripControls,
+  trimReasoningForContext,
 } from "./text";
 
 // CUCODE_TRACE_STDOUT tees every stdout write (timestamped, JSON-escaped) to
@@ -2192,7 +2193,17 @@ function startModelDetection(force = false): Promise<string | null> {
   return detectProviderModel(probedUrl).then((name) => {
     if (!name || config.providerUrl !== probedUrl) return null;
     const current = config.model.trim();
-    if (!force && current && current !== DEFAULT_MODEL) return null;
+    if (!force && current && current !== DEFAULT_MODEL) {
+      // A hand-picked name is never replaced silently, but a server that
+      // now answers with a different model is worth saying out loud: it is
+      // how a session ends up running on something other than what the
+      // user thinks they are testing.
+      if (name !== current) {
+        debugCall(config, "api", "model_mismatch", { served: name, configured: current });
+        info(`Provider now serves "${name}", but cucode requests "${current}". /model adopts the served one.`);
+      }
+      return null;
+    }
     if (name === current) return name;
     config.model = name;
     saveConfig(config);
@@ -2648,6 +2659,26 @@ function openMenu(): void {
             value: String(config.maxRetries),
             numeric: { min: 0, max: 10 },
             hint: "Automatic retries when a provider request fails (dropped connection, 5xx). 0 disables retrying.",
+          },
+          {
+            key: "repeatPenalty",
+            label: "Repeat penalty",
+            value: String(config.repeatPenalty),
+            hint: "repeat_penalty forwarded to the provider (0 = omit). 1.05-1.15 helps low-bit quants escape verbatim loops; the watchdog also raises it on a retry.",
+          },
+          {
+            key: "maxReasoningChars",
+            label: "Thinking cap",
+            value: String(config.maxReasoningChars),
+            numeric: { min: 0, max: 200_000, step: 1_000 },
+            hint: "Stop a response whose thinking passes this many characters (0 = no cap) and retry once with a nudge. Quantized models degrade in long reasoning first.",
+          },
+          {
+            key: "reasoningContextChars",
+            label: "Thinking in ctx",
+            value: String(config.reasoningContextChars),
+            numeric: { min: 0, max: 200_000, step: 1_000 },
+            hint: "Re-inject at most this many characters of thinking into later turns, head + tail (0 = full thinking). Keeps rambling from becoming permanent context.",
           },
           {
             key: "showReasoning",
@@ -3374,6 +3405,8 @@ function saveMenu(): void {
     ["contextReserve", "Ctx reserve", 1, Infinity],
     ["maxToolOutputChars", "Tool chars", 1, Infinity],
     ["maxRetries", "API retries", 0, Infinity],
+    ["maxReasoningChars", "Thinking cap", 0, Infinity],
+    ["reasoningContextChars", "Thinking in ctx", 0, Infinity],
   ];
   const agentValues = new Map<MenuField["key"], number>();
   for (const [key, label, min, , unlimitedOk] of agentInts) {
@@ -3389,6 +3422,12 @@ function saveMenu(): void {
       return;
     }
     agentValues.set(key, n);
+  }
+  const repeatPenaltyValue = Number(get("repeatPenalty").trim());
+  if (!Number.isFinite(repeatPenaltyValue) || repeatPenaltyValue < 0 || repeatPenaltyValue > 2) {
+    menu.notice = "Repeat penalty must be a number 0-2 (0 = off).";
+    drawNow();
+    return;
   }
   const thinkValue = get("showReasoning").trim().toLowerCase();
   if (thinkValue !== "show" && thinkValue !== "hide") {
@@ -3469,6 +3508,9 @@ function saveMenu(): void {
   config.contextReserve = agentValues.get("contextReserve")!;
   config.maxToolOutputChars = agentValues.get("maxToolOutputChars")!;
   config.maxRetries = agentValues.get("maxRetries")!;
+  config.maxReasoningChars = agentValues.get("maxReasoningChars")!;
+  config.reasoningContextChars = agentValues.get("reasoningContextChars")!;
+  config.repeatPenalty = Math.round(repeatPenaltyValue * 100) / 100;
   config.showReasoning = thinkValue === "show";
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
@@ -6503,6 +6545,8 @@ async function runTurn(st: AppState = state): Promise<void> {
         toolCalls: result.toolCalls.length,
         usage: result.usage,
         dsmlTags: result.dsmlTags,
+        loopAborted: result.loopAborted,
+        attempt: result.attempt,
       });
 
       assistantEntry.text = redactSecrets(result.content, config);
@@ -6511,6 +6555,20 @@ async function runTurn(st: AppState = state): Promise<void> {
 
       if (result.dsmlTags > 0) {
         info(`DSML tag detected in model output; stripped ${result.dsmlTags} tag(s).`);
+      }
+
+      if (result.loopAborted === "repetition") {
+        info(
+          (result.attempt ?? 1) > 1
+            ? "Repetition loop detected again after one nudge-retry; keeping the partial answer."
+            : "Repetition loop detected; generation stopped.",
+        );
+      } else if (result.loopAborted === "reasoning_cap") {
+        info(
+          (result.attempt ?? 1) > 1
+            ? `Thinking budget (${config.maxReasoningChars.toLocaleString("en-US")} chars) exceeded again after one nudge-retry; keeping the partial answer.`
+            : `Thinking budget (${config.maxReasoningChars.toLocaleString("en-US")} chars) exceeded; generation stopped.`,
+        );
       }
 
       const usageTotal = result.usage?.total_tokens;
@@ -6523,8 +6581,9 @@ async function runTurn(st: AppState = state): Promise<void> {
       if (st.firstTokenAt !== null) postSpeedSample(true, st, finalTokens);
       foldRequestSpeed(st, finalTokens, result.timings, result.firstDeltaAt);
 
-      const assistantContent = config.reasoningInContext && result.reasoning
-        ? `${result.content}\n\n[reasoning]\n${result.reasoning}`
+      const reasoningForCtx = trimReasoningForContext(result.reasoning, config.reasoningContextChars);
+      const assistantContent = config.reasoningInContext && reasoningForCtx
+        ? `${result.content}\n\n[reasoning]\n${reasoningForCtx}`
         : result.content;
 
       if (result.content || result.toolCalls.length || (config.reasoningInContext && result.reasoning)) {
@@ -6781,6 +6840,7 @@ async function runTurn(st: AppState = state): Promise<void> {
     foldRequestSpeed(st, st.outputTokens);
     flushStepEntries();
     if (message.toLowerCase().includes("abort")) {
+      debugCall(config, "turn", "partial_discarded", { outputTokens: st.outputTokens });
       info("Generation interrupted.");
     } else {
       addEntry({ kind: "error", text: message });

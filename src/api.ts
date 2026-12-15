@@ -1,4 +1,5 @@
 import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML } from "./dsml";
+import { debugCall } from "./debug";
 import type { Config } from "./config";
 
 export interface Usage {
@@ -73,6 +74,13 @@ export interface StreamResult {
    */
   firstDeltaAt?: number;
   dsmlTags: number;
+  /**
+   * Set when a generation guard stopped the stream: the text fell into a
+   * verbatim repetition loop, or thinking ran past `maxReasoningChars`.
+   */
+  loopAborted?: "repetition" | "reasoning_cap";
+  /** 1-based provider-request attempt; 2 means the watchdog retried once. */
+  attempt?: number;
 }
 
 export function chatEndpoint(base: string): string {
@@ -220,6 +228,12 @@ interface StreamState {
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
   onToolCall?: (chunk: string) => void;
+  contentSentinel: RepetitionSentinel;
+  reasoningSentinel: RepetitionSentinel;
+  watchdog: "repetition" | "reasoning_cap" | null;
+  loggedContent: boolean;
+  loggedReasoning: boolean;
+  loggedToolCall: boolean;
 }
 
 function applyPayload(payload: any, state: StreamState): void {
@@ -248,6 +262,7 @@ function applyPayload(payload: any, state: StreamState): void {
     state.rawContent += delta.content;
     const clean = state.contentFilter.feed(delta.content);
     if (clean.length) state.onContent?.(clean);
+    if (clean.length && state.contentSentinel.feed(clean)) state.watchdog ??= "repetition";
     // The DSML draft the filter hid is still generated output: report it.
     if (state.contentFilter.lastSwallowed.length) {
       state.onToolCall?.(state.contentFilter.lastSwallowed);
@@ -258,6 +273,7 @@ function applyPayload(payload: any, state: StreamState): void {
     state.rawReasoning += delta.reasoning_content;
     const clean = state.reasoningFilter.feed(delta.reasoning_content);
     if (clean.length) state.onReasoning?.(clean);
+    if (clean.length && state.reasoningSentinel.feed(clean)) state.watchdog ??= "repetition";
   }
 
   const calls = delta.tool_calls;
@@ -318,8 +334,10 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     function: { name: call.name, arguments: call.arguments },
   }));
 
-  const combined = dedupeToolCalls([...providerCalls, ...dsmlCalls]);
+  const merged = [...providerCalls, ...dsmlCalls];
+  const combined = dedupeToolCalls(merged);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags);
+  logSanitize(options.config, merged.length - combined.length, sanitized.tags);
 
   // Non-streaming replies land in one piece: hand the tool-call text to the
   // same callback the streaming path uses, so the token accounting matches.
@@ -330,7 +348,7 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     }
   }
 
-  return {
+  const result: StreamResult = {
     content: parsedContent.text,
     reasoning: parsedReasoning.text,
     toolCalls: sanitized.toolCalls,
@@ -338,85 +356,82 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     timings: normalizeTimings(payload?.timings),
     dsmlTags: sanitized.tags,
   };
+  // Non-streaming replies get the same guard checks after the fact; the
+  // streamChat wrapper retries once when they trip.
+  if (options.config.maxReasoningChars > 0 && result.reasoning.length > options.config.maxReasoningChars) {
+    result.loopAborted = "reasoning_cap";
+  } else {
+    const sentinel = new RepetitionSentinel();
+    if (sentinel.feed(result.reasoning) || sentinel.feed(result.content)) {
+      result.loopAborted = "repetition";
+    }
+  }
+  return result;
 }
 
-export async function streamChat(options: StreamOptions): Promise<StreamResult> {
-  const { config, messages, tools, signal } = options;
+/** Nudge appended to the context when a generation guard trips. */
+const LOOP_NUDGE =
+  "(cucode watchdog) Your previous generation was stopped: it fell into a repetition loop or ran past the thinking budget. Continue the task now. Do not repeat yourself; keep thinking short and go straight to the next tool call or answer.";
 
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    accept: "text/event-stream",
-  };
-  if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
+/**
+ * Consecutive-repetition detector for streamed text. Degenerate low-bit
+ * quants fall into verbatim loops (the same sentence over and over). The
+ * detector fires when the tail of the fed text is one unit of 48-400
+ * characters repeated three or more times back to back - a signal ordinary
+ * prose and code do not produce, and the loop period need not divide any
+ * fixed window.
+ */
+export class RepetitionSentinel {
+  private buf = "";
+  private sinceCheck = 0;
+  triggered = false;
 
-  const response = await fetchWithRetry(
-    chatEndpoint(config.providerUrl),
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: config.model,
-        messages: messages.map(toWireMessage),
-        tools,
-        tool_choice: "auto",
-        stream: true,
-        temperature: 0.2,
-      }),
-      signal,
-    },
-    config.maxRetries,
-  );
-
-  const contentType = response.headers.get("content-type") ?? "";
-
-  if (!contentType.includes("text/event-stream")) {
-    const payload = await response.json();
-    return parseJsonResponse(payload, options);
+  feed(text: string): boolean {
+    if (this.triggered) return true;
+    this.buf += text;
+    this.sinceCheck += text.length;
+    if (this.sinceCheck < 128) return false;
+    this.sinceCheck = 0;
+    if (this.detect()) this.triggered = true;
+    if (this.buf.length > 4_096) this.buf = this.buf.slice(-2_048);
+    return this.triggered;
   }
 
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Provider returned no response body");
-
-  const decoder = new TextDecoder();
-  const state: StreamState = {
-    rawContent: "",
-    rawReasoning: "",
-    usage: undefined,
-    toolCalls: new Map<number, ToolCall>(),
-    contentFilter: new DSMLStreamFilter(),
-    reasoningFilter: new DSMLStreamFilter(),
-    onContent: options.onContent,
-    onReasoning: options.onReasoning,
-    onToolCall: options.onToolCall,
-  };
-
-  let buffer = "";
-
-  const consumeLine = (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith(":")) return;
-    if (!trimmed.startsWith("data:")) return;
-    const data = trimmed.slice(5).trim();
-    if (!data || data === "[DONE]") return;
-    let payload: any;
-    try {
-      payload = JSON.parse(data);
-    } catch {
-      return;
+  private detect(): boolean {
+    const tail = this.buf.slice(-1_200);
+    for (let p = 48; p <= 400 && tail.length >= 3 * p; p += 1) {
+      let ok = true;
+      for (let i = tail.length - 2 * p; i < tail.length; i += 1) {
+        if (tail[i] !== tail[i - p]) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      let letters = 0;
+      for (const ch of tail.slice(-p)) {
+        if (/[^\W\d_]/.test(ch)) {
+          letters += 1;
+          if (letters >= 12) break;
+        }
+      }
+      if (letters >= 12) return true;
     }
-    applyPayload(payload, state);
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) consumeLine(line);
+    return false;
   }
-  if (buffer.trim()) consumeLine(buffer);
+}
 
+/** Log tool-call discards (duplicate calls, stripped DSML fragments). */
+function logSanitize(config: Config, droppedCalls: number, tags: number): void {
+  if (droppedCalls <= 0 && tags <= 0) return;
+  debugCall(config, "api", "sanitize", {
+    droppedDuplicateCalls: droppedCalls,
+    dsmlTags: tags,
+  });
+}
+
+/** Fold a finished (or watchdog-truncated) stream into a StreamResult. */
+function finalizeStream(state: StreamState, config: Config): StreamResult {
   const parsedContent = extractDSMLToolCalls(state.rawContent);
   const reasoningResult = state.reasoningFilter.flush();
 
@@ -430,8 +445,10 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     function: { name: call.name, arguments: call.arguments },
   }));
 
-  const combined = dedupeToolCalls([...providerCalls, ...dsmlCalls]);
+  const merged = [...providerCalls, ...dsmlCalls];
+  const combined = dedupeToolCalls(merged);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags);
+  logSanitize(config, merged.length - combined.length, sanitized.tags);
 
   return {
     content: parsedContent.text,
@@ -442,4 +459,173 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     firstDeltaAt: state.firstDeltaAt,
     dsmlTags: sanitized.tags,
   };
+}
+
+export async function streamChat(options: StreamOptions): Promise<StreamResult> {
+  const { config, tools, signal } = options;
+
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "text/event-stream",
+  };
+  if (config.apiKey) headers.authorization = `Bearer ${config.apiKey}`;
+
+  // Generation guards (repetition loop, thinking budget) get exactly one
+  // retry: the same context plus a nudge, and a raised repeat penalty for
+  // engines that honor it. Whatever the second attempt produces is the
+  // answer; its loopAborted flag tells the caller the guard stayed tripped.
+  let messages = options.messages;
+  let repeatPenalty = config.repeatPenalty > 0 ? config.repeatPenalty : 0;
+
+  for (let attempt = 1; ; attempt += 1) {
+    const controller = new AbortController();
+    const onExternalAbort = (): void => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
+    try {
+      const response = await fetchWithRetry(
+        chatEndpoint(config.providerUrl),
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: config.model,
+            messages: messages.map(toWireMessage),
+            tools,
+            tool_choice: "auto",
+            stream: true,
+            temperature: 0.2,
+            ...(repeatPenalty > 0 ? { repeat_penalty: repeatPenalty } : {}),
+          }),
+          signal: controller.signal,
+        },
+        config.maxRetries,
+      );
+
+      const contentType = response.headers.get("content-type") ?? "";
+
+      if (!contentType.includes("text/event-stream")) {
+        const payload = await response.json();
+        const result = parseJsonResponse(payload, options);
+        result.attempt = attempt;
+        if (result.loopAborted && attempt === 1) {
+          debugCall(config, "stream", "watchdog", {
+            reason: result.loopAborted,
+            attempt,
+            contentChars: result.content.length,
+            reasoningChars: result.reasoning.length,
+          });
+          messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
+          repeatPenalty = Math.max(repeatPenalty, 1.1);
+          debugCall(config, "stream", "retry", { attempt: attempt + 1, repeatPenalty });
+          continue;
+        }
+        return result;
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("Provider returned no response body");
+
+      const decoder = new TextDecoder();
+      const state: StreamState = {
+        rawContent: "",
+        rawReasoning: "",
+        usage: undefined,
+        toolCalls: new Map<number, ToolCall>(),
+        contentFilter: new DSMLStreamFilter(),
+        reasoningFilter: new DSMLStreamFilter(),
+        onContent: options.onContent,
+        onReasoning: options.onReasoning,
+        onToolCall: options.onToolCall,
+        contentSentinel: new RepetitionSentinel(),
+        reasoningSentinel: new RepetitionSentinel(),
+        watchdog: null,
+        loggedContent: false,
+        loggedReasoning: false,
+        loggedToolCall: false,
+      };
+
+      let buffer = "";
+
+      const consumeLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(":")) return;
+        if (!trimmed.startsWith("data:")) return;
+        const data = trimmed.slice(5).trim();
+        if (!data || data === "[DONE]") return;
+        let payload: any;
+        try {
+          payload = JSON.parse(data);
+        } catch {
+          return;
+        }
+        applyPayload(payload, state);
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) consumeLine(line);
+
+          // Stream-channel channel events: the first delta of each kind.
+          if (!state.loggedContent && state.rawContent) {
+            state.loggedContent = true;
+            debugCall(config, "stream", "first_content", { attempt });
+          }
+          if (!state.loggedReasoning && state.rawReasoning) {
+            state.loggedReasoning = true;
+            debugCall(config, "stream", "first_reasoning", { attempt });
+          }
+          if (!state.loggedToolCall && state.toolCalls.size) {
+            state.loggedToolCall = true;
+            debugCall(config, "stream", "first_tool_call", { attempt });
+          }
+
+          if (
+            !state.watchdog &&
+            config.maxReasoningChars > 0 &&
+            state.rawReasoning.length > config.maxReasoningChars
+          ) {
+            state.watchdog = "reasoning_cap";
+          }
+          if (state.watchdog) {
+            controller.abort();
+            break;
+          }
+        }
+        if (buffer.trim() && !state.watchdog) consumeLine(buffer);
+      } catch (error) {
+        // The watchdog aborts the reader on purpose; a user interrupt (no
+        // watchdog set) must still propagate as an AbortError.
+        if (!state.watchdog) throw error;
+      }
+
+      const result = finalizeStream(state, config);
+      result.attempt = attempt;
+      if (state.watchdog) result.loopAborted = state.watchdog;
+
+      if (result.loopAborted && attempt === 1) {
+        debugCall(config, "stream", "watchdog", {
+          reason: result.loopAborted,
+          attempt,
+          contentChars: state.rawContent.length,
+          reasoningChars: state.rawReasoning.length,
+        });
+        messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
+        repeatPenalty = Math.max(repeatPenalty, 1.1);
+        debugCall(config, "stream", "retry", { attempt: attempt + 1, repeatPenalty });
+        continue;
+      }
+      return result;
+    } finally {
+      if (signal) signal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 }

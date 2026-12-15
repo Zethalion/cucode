@@ -157,3 +157,15 @@ export function snapToCluster(text: string, cursor: number): number {
   }
   return cursor;
 }
+
+
+/**
+ * Cap reasoning text for context re-injection: keep the head and the tail,
+ * elide the middle. `limit` <= 0 keeps the whole text.
+ */
+export function trimReasoningForContext(text: string, limit: number): string {
+  if (!text || limit <= 0 || text.length <= limit) return text;
+  const half = Math.floor(limit / 2);
+  return `${text.slice(0, half)}\n\n[…reasoning trimmed…]\n\n${text.slice(-half)}`;
+}
+
