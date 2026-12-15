@@ -22,7 +22,6 @@ import {
   parseVisionSide,
   peekImage,
   VISION_DETAIL_SIDE,
-  VISION_OVERVIEW_SIDE,
 } from "./image";
 import type { ImageCrop, PixelData } from "./image";
 import { decodeKey } from "./image";
@@ -1966,6 +1965,13 @@ function openMenu(): void {
             cycle: ["on", "off"],
             hint: "on (faster): the first attach is a small low-res overview, and the model pulls high-res crops of points of interest itself (read_file crop argument). off: every attach goes out at full detail resolution.",
           },
+          {
+            key: "visionOverviewPx",
+            label: "Overview px",
+            value: String(config.visionOverviewPx),
+            numeric: { min: 128, max: 1536, step: 64 },
+            hint: "Long-side pixels of the low-res overview attach when 'Vision low-res' is on (128-1536, default 512). Smaller = faster encode and fewer vision tokens; the model can still pull full-detail crops. The wheel scrolls this row.",
+          },
         ],
       },
       {
@@ -2543,6 +2549,12 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const overviewPx = Number(get("visionOverviewPx").trim());
+  if (!Number.isInteger(overviewPx) || overviewPx < 128 || overviewPx > 1536) {
+    menu.notice = "Overview px must be an integer 128-1536.";
+    drawNow();
+    return;
+  }
   const wheelValue = Number(get("wheelScrollLines").trim());
   if (!Number.isInteger(wheelValue) || wheelValue < 1 || wheelValue > 20) {
     menu.notice = "Wheel scroll must be an integer 1-20.";
@@ -2603,6 +2615,7 @@ function saveMenu(): void {
   config.mouseCapture = mouseValue === "on";
   config.imageVision = visionValue === "on";
   config.visionLowRes = lowresValue === "on";
+  config.visionOverviewPx = overviewPx;
   config.wheelScrollLines = wheelValue;
   config.maxSteps = agentValues.get("maxSteps")!;
   config.maxToolCalls = agentValues.get("maxToolCalls")!;
@@ -5474,7 +5487,7 @@ async function runTurn(st: AppState = state): Promise<void> {
         if (resultImage && config.imageVision) {
           const side =
             resultSide ??
-            (resultCrop || !config.visionLowRes ? VISION_DETAIL_SIDE : VISION_OVERVIEW_SIDE);
+            (resultCrop || !config.visionLowRes ? VISION_DETAIL_SIDE : config.visionOverviewPx);
           const url = await loadVisionImage(resultImage, side, resultCrop);
           if (url) visionImages = [url];
         }

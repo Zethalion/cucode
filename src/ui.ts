@@ -99,6 +99,7 @@ export type MenuFieldKey =
   | "userNick"
   | "imageVision"
   | "visionLowRes"
+  | "visionOverviewPx"
   | "about";
 
 export interface MenuField {
