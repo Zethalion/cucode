@@ -26,6 +26,51 @@ describe("decodeKeys modifiers", () => {
   });
 });
 
+describe("decodeKeys CSI-u (kitty keyboard protocol)", () => {
+  test("Shift+Enter disambiguates from plain Enter", () => {
+    // Without the protocol both keys arrive as bare CR; with the
+    // disambiguate flag pushed, Shift+Enter is CSI 13;2u.
+    expect(decodeKeys("\x1b[13;2u")).toEqual([{ kind: "shift-enter" }]);
+    expect(decodeKeys("\x1b[13u")).toEqual([{ kind: "enter" }]);
+  });
+
+  test("unmodified Enter as CSI 13u still submits", () => {
+    expect(decodeKeys("\x1b[13u")).toEqual([{ kind: "enter" }]);
+  });
+
+  test("Escape arrives as CSI 27u under disambiguation", () => {
+    expect(decodeKeys("\x1b[27u")).toEqual([{ kind: "esc" }]);
+  });
+
+  test("other modified keys keep their meaning", () => {
+    expect(decodeKeys("\x1b[9;5u")).toEqual([{ kind: "tab" }]);
+    expect(decodeKeys("\x1b[127;2u")).toEqual([{ kind: "backspace" }]);
+    expect(decodeKeys("\x1b[3;5u")).toEqual([{ kind: "delete" }]);
+  });
+
+  test("event flags after a colon do not hide the modifier", () => {
+    expect(decodeKeys("\x1b[13;2:3u")).toEqual([{ kind: "shift-enter" }]);
+  });
+
+  test("bound control chords survive disambiguation", () => {
+    // With the flag pushed the terminal stops sending raw ^C/^D/^R bytes
+    // and reports the letter codepoints with the ctrl bit instead.
+    expect(decodeKeys("\x1b[99;5u")).toEqual([{ kind: "ctrl-c" }]);
+    expect(decodeKeys("\x1b[100;5u")).toEqual([{ kind: "ctrl-d" }]);
+    expect(decodeKeys("\x1b[114;5u")).toEqual([{ kind: "ctrl-r" }]);
+    // Plain letters stay plain: 'c' with no ctrl bit is not ctrl-c.
+    expect(decodeKeys("\x1b[99;2u")).toEqual([]);
+  });
+
+  test("unknown CSI-u codes are consumed, never typed as text", () => {
+    expect(decodeKeys("\x1b[57420;3u")).toEqual([]);
+    expect(decodeKeys("a\x1b[57420u" + "b")).toEqual([
+      { kind: "char", ch: "a" },
+      { kind: "char", ch: "b" },
+    ]);
+  });
+});
+
 describe("decodeKeys bracketed paste", () => {
   test("a complete paste decodes as one literal key", () => {
     expect(decodeKeys("\x1b[200~line1\r\nline2\x1b[201~")).toEqual([

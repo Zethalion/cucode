@@ -91,6 +91,31 @@ export function decodeKeys(text: string): Key[] {
           else if (final === "~" && params === "6") keys.push({ kind: "pagedown" });
           else if (final === "~" && params === "1") keys.push({ kind: "home" });
           else if (final === "~" && params === "4") keys.push({ kind: "end" });
+          else if (final === "u") {
+            // CSI-u encoding (kitty keyboard protocol, which startup enables
+            // on terminals that answer the ?u probe): ESC [ codepoint [;
+            // modifier] u, where the modifier is 1 + a bitmask (shift 1,
+            // alt 2, ctrl 4, super 8) and an event flag may ride after a
+            // colon ("2:3"). This is how Shift+Enter (13;2u) arrives
+            // distinguishable from a plain Enter — without the protocol the
+            // terminal sends bare CR for both and nothing can tell them
+            // apart. Escape disambiguates to 27u as well. Every other
+            // CSI-u code is consumed silently so it never leaks as text.
+            const [code, modRaw] = params.split(";");
+            const mask = (Number(modRaw?.split(":")[0]) || 1) - 1;
+            if (code === "13") {
+              keys.push(mask & 1 ? { kind: "shift-enter" } : { kind: "enter" });
+            } else if (code === "27") keys.push({ kind: "esc" });
+            else if (code === "9") keys.push({ kind: "tab" });
+            else if (code === "127") keys.push({ kind: "backspace" });
+            else if (code === "2") keys.push({ kind: "insert" });
+            else if (code === "3") keys.push({ kind: "delete" });
+            // Disambiguation also stops the terminal sending raw ^C/^D/^R
+            // bytes, so the bound chords arrive as letter + ctrl bit.
+            else if (code === "99" && mask & 4) keys.push({ kind: "ctrl-c" });
+            else if (code === "100" && mask & 4) keys.push({ kind: "ctrl-d" });
+            else if (code === "114" && mask & 4) keys.push({ kind: "ctrl-r" });
+          }
           // Ctrl variants (xterm sends CSI 1;5~/4;5~, Windows Terminal sends
           // CSI 1;5H/1;5F): scroll the chat instead of moving the input caret.
           else if (final === "~" && params.startsWith("1;")) keys.push({ kind: "ctrl-home" });

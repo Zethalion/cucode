@@ -1575,6 +1575,11 @@ function maxScrollOffset(): number {
 // the probe and replays as keys, so early input is never delayed.
 let graphicsProbe: { res: ProbeResult; buf: string; timer: ReturnType<typeof setTimeout> } | null = null;
 let graphicsForced: ImageMode | null = null;
+// True while the kitty keyboard protocol's disambiguate flag is pushed:
+// modified keys (Shift+Enter!) then arrive as distinct CSI-u sequences
+// instead of bare characters. Set by finishGraphicsProbe only on terminals
+// that answered the ?u query; popped again in cleanup.
+let kittyKeysOn = false;
 
 function applyGraphicsMode(next: ImageMode): void {
   if (next !== imageMode()) {
@@ -1604,6 +1609,15 @@ function finishGraphicsProbe(): void {
   graphicsProbe = null;
   if (res.cellW > 0 && res.cellH > 0) setCellPixels(res.cellW, res.cellH);
   if (!graphicsForced) applyGraphicsMode(decideMode(res));
+  // The ?u query doubles as the kitty *keyboard* protocol probe: a terminal
+  // that answers it can report modified keys distinctly. Push the
+  // disambiguate flag so Shift+Enter arrives as CSI 13;2u instead of the
+  // same bare CR as plain Enter — without it there is no way to tell the
+  // two apart, and the input box can insert its newline as documented.
+  if (res.kitty && rawMode && !kittyKeysOn) {
+    process.stdout.write("\x1b[>?1u");
+    kittyKeysOn = true;
+  }
   actionCall("graphics", {
     mode: imageMode(),
     forced: graphicsForced,
@@ -3101,6 +3115,12 @@ function cleanup(): void {
     }
   }
 
+  // Hand the keyboard back: pop the kitty disambiguate flag before the
+  // other modes go dark, so the shell after us sees plain bytes again.
+  if (kittyKeysOn) {
+    process.stdout.write("\x1b[<1u");
+    kittyKeysOn = false;
+  }
   process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l");
   graphicsCleanup();
   // Show the cursor again and hand its shape/color back to the terminal.
