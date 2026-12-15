@@ -67,7 +67,8 @@ import { TOOL_SLOTS } from "./taskpool";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage, type ProviderTimings } from "./api";
 import { sessionAverage } from "./speedworker";
-import { isDangerousCommand, findListeningPid, KILL_VERB_RE, type ShellJob } from "./shell";
+import { isDangerousCommand, findListeningPid, KILL_VERB_RE, isTreeKillCommand, ancestorChain, refreshProcessTable, type ProtectedTargets, type ShellJob } from "./shell";
+import { liveInstancePids, registerInstancePid, setInstanceLineage, spawnedPids, unregisterInstancePid } from "./instances";
 import { redactSecrets } from "./redact";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import {
@@ -3617,6 +3618,9 @@ function cleanup(): void {
   if (cleaned) return;
   cleaned = true;
 
+  // Retire this instance from the PID registry other windows consult.
+  unregisterInstancePid();
+
   // Every open tab's conversation is persisted on exit, not just the active
   // one, and the folder's tab strip is recorded so the next start here reopens
   // exactly these sessions (see restoreTabLayout).
@@ -6300,16 +6304,28 @@ function inferenceServerPid(cfg: Config): number | null {
   }
 }
 
-function protectedShellTargets(cfg: Config, command: string): { pids: Set<number>; names: Set<string> } {
-  const pids = new Set<number>([process.pid]);
+function protectedShellTargets(cfg: Config, command: string): ProtectedTargets {
+  // Every live cucode instance, not just this one: a kill aimed at a leftover
+  // smoke-test bun must never silently take out the session in another window.
+  const pids = liveInstancePids();
   const names = new Set<string>();
   const selfName = (process.execPath ?? "").split(/[\\/]/).pop()?.toLowerCase();
   if (selfName) names.add(selfName);
+  // Anything cucode started is fair game, including its own leftover children.
+  const targets: ProtectedTargets = { pids, names, spawned: spawnedPids() };
   if (KILL_VERB_RE.test(command)) {
     const pid = inferenceServerPid(cfg);
-    if (pid) pids.add(pid);
+    if (pid) {
+      pids.add(pid);
+      // Even if a shell command started this server, killing it out from under
+      // a live session is not housekeeping: never treat it as our own child.
+      targets.spawned?.delete(pid);
+    }
+    // A tree kill (/T) also reaches our parents; resolving the chain costs a
+    // process-table probe, so only pay it when the command actually asks for T.
+    if (isTreeKillCommand(command)) targets.ancestors = new Set(ancestorChain(process.pid));
   }
-  return { pids, names };
+  return targets;
 }
 
 function askConfirmation(st: AppState, prompt: string): Promise<boolean> {
@@ -6977,6 +6993,18 @@ function start(): void {
     setTimeout(() => process.exit(0), 150);
     return;
   }
+
+  // Announce ourselves to other instances: the shell approval gate protects
+  // every registered PID, so a kill in one window cannot down another window's
+  // session unasked. Removed again in cleanup().
+  registerInstancePid();
+  // Then record our ancestor chain, which is what lets a *sibling* instance
+  // recognise a process we started as ours: the chain is the only trace left
+  // once the shell job that launched it has exited. The probe costs a process
+  // table query, so it runs behind the first frame instead of delaying it.
+  void refreshProcessTable()
+    .then(() => setInstanceLineage(ancestorChain(process.pid)))
+    .catch(() => {});
 
   // Tabs are per folder: reopen the strip that was left open in this
   // directory, unless an explicit --resume picks the starting session (that

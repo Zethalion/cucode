@@ -195,5 +195,20 @@ Boolean variables accept `1|true|yes|include|on` and `0|false|no|exclude|off`.
 
 `/guard` prints the current values. In `auto` mode only destructive commands
 confirm (format, shutdown, `git reset --hard`, recursive deletes of non-temp
-paths, and kills aimed at cucode's own PID or the local inference server's
-PID); everything else runs without asking.
+paths, and kills that can reach cucode). Every instance registers itself under
+`~/.cucode/pids/` at startup, together with the processes it started and its
+ancestor chain, and the gate reads that plus the live process table to sort a
+kill into three cases:
+
+- **cucode's own processes** - a registered instance, the local inference
+  server, or (for a tree kill `/T`) anything above cucode in the process tree -
+  confirm.
+- **processes cucode started** - a shell job, a build child, or a leftover
+  smoke-test window below one - runs without asking, even though the target is
+  itself a cucode process.
+- **anybody else's process** - runs without asking.
+
+A kill whose target cannot be resolved (a window-title filter, a bare
+`pkill`) confirms, as does a name sweep that would reach a user-started
+window: `taskkill /IM bun.exe` asks, the same command after the windows it
+would hit are all cucode's own leftovers does not.

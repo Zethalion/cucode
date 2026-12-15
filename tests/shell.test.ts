@@ -2,7 +2,35 @@ import { describe, expect, test } from "bun:test";
 import { isDangerousCommand, startShell } from "../src/shell";
 import { MAX_PARALLEL_TASKS, TOOL_SLOTS } from "../src/taskpool";
 
-const PROT = { pids: new Set([8028, 4711]), names: new Set(["bun.exe"]) };
+// A synthetic process table. The gate judges a name sweep by who is actually
+// running, so the tests supply the machine rather than probing the one they
+// happen to run on.
+const TABLE = {
+  ok: true,
+  procs: [
+    { pid: 8028, ppid: 4, name: "bun.exe", cmd: "bun src/main.ts" }, // a cucode window
+    { pid: 4711, ppid: 4, name: "llama-server.exe", cmd: "llama-server --port 8080" }, // inference
+    { pid: 3100, ppid: 8028, name: "bash.exe", cmd: "bash -lc bun test" }, // 8028's shell job
+    { pid: 3101, ppid: 3100, name: "bun.exe", cmd: "bun test smoke.ts" }, // its child
+    { pid: 5100, ppid: 3101, name: "bun.exe", cmd: "bun src/main.ts" }, // leftover smoke cucode
+    { pid: 9999, ppid: 4, name: "notepad.exe", cmd: "notepad.exe" }, // somebody else's
+  ],
+};
+const PROT = { pids: new Set([8028, 4711, 5100]), names: new Set(["bun.exe"]), table: TABLE };
+// The same machine, but seen by an instance that started the shell job at 3100
+// (and therefore everything under it).
+const OURS = { ...PROT, spawned: new Set([3100]) };
+// A machine with no user-started window left: only our own leftovers run bun.
+const LEFTOVERS = {
+  pids: new Set([5100]),
+  names: new Set(["bun.exe"]),
+  spawned: new Set([3100]),
+  // The whole chain stays in the table: dropping the intermediate test runner
+  // would orphan 5100 and make it look like somebody else's process.
+  table: { ok: true, procs: TABLE.procs.filter((p) => [3100, 3101, 5100].includes(p.pid)) },
+};
+// Probe failed: the gate cannot see who runs what, so it falls back to names.
+const NO_TABLE = { pids: new Set([8028, 4711, 5100]), names: new Set(["bun.exe"]), table: { ok: false, procs: [] } };
 
 describe("shell approval gate (auto mode)", () => {
   test("harmless commands never confirm", () => {
@@ -57,6 +85,68 @@ describe("shell approval gate (auto mode)", () => {
     expect(isDangerousCommand("taskkill /IM bun.exe /F", PROT)).toBe(true);
     expect(isDangerousCommand("Stop-Process -Name bun", PROT)).toBe(true);
     expect(isDangerousCommand("pkill bun", PROT)).toBe(true);
+  });
+
+  test("any protected PID in a multi-target kill confirms", () => {
+    // The real incident shape: one sweep cleaning up leftovers, one of which
+    // is a cucode. Every /PID occurrence must be checked, not just the first.
+    expect(isDangerousCommand("taskkill //F //PID 20280 //PID 8028 //PID 9716", PROT)).toBe(true);
+    expect(isDangerousCommand("taskkill //F //PID 20280 //PID 22756", PROT)).toBe(false);
+    expect(isDangerousCommand("Stop-Process -Id 20280,8028 -Force", PROT)).toBe(true);
+  });
+
+  test("quoted kill targets are still targets", () => {
+    // pkill -f "bun" used to slip through: the quotes made the pattern match
+    // nothing, so the sweep ran unasked and took cucode with it.
+    expect(isDangerousCommand('pkill -f "bun"', PROT)).toBe(true);
+    expect(isDangerousCommand("pkill -f 'bun*'", PROT)).toBe(true);
+    // A quoted name we can resolve and that is NOT ours runs freely now.
+    expect(isDangerousCommand('taskkill /IM "notepad.exe" /F', PROT)).toBe(false);
+  });
+
+  test("tree kills of an ancestor confirm, plain kills do not", () => {
+    const prot = { ...PROT, ancestors: new Set([7000, 6000]) };
+    // /T takes every descendant with it: killing our terminal kills us.
+    expect(isDangerousCommand("taskkill /F /PID 7000 /T", prot)).toBe(true);
+    expect(isDangerousCommand("taskkill //F //PID 6000 //T", prot)).toBe(true);
+    // Without /T the same kill cannot reach us, so it stays unattended.
+    expect(isDangerousCommand("taskkill /F /PID 7000", prot)).toBe(false);
+    expect(isDangerousCommand("taskkill /F /PID 7000 /T", PROT)).toBe(false); // no ancestry known
+  });
+
+  test("processes cucode started are safe to kill", () => {
+    // 5100 is a leftover smoke-test cucode: registered, but this instance
+    // started the shell job above it, so cleaning it up needs no asking.
+    expect(isDangerousCommand("taskkill //F //PID 5100", OURS)).toBe(false);
+    expect(isDangerousCommand("taskkill /F /PID 3101", OURS)).toBe(false); // the test runner itself
+    // The same PID is somebody else's window to an instance that did not start it.
+    expect(isDangerousCommand("taskkill //F //PID 5100", PROT)).toBe(true);
+    // Being somebody's child never covers the window itself, nor us.
+    expect(isDangerousCommand("taskkill /F /PID 8028", OURS)).toBe(true);
+    // A guarded PID that is also a recorded start is freed - which is why the
+    // gate's caller keeps the inference server out of the spawned set.
+    expect(isDangerousCommand("kill -9 4711", OURS)).toBe(true);
+    expect(isDangerousCommand("kill -9 4711", { ...OURS, spawned: new Set([3100, 4711]) })).toBe(false);
+    const self = { ...OURS, pids: new Set([...OURS.pids, process.pid]), spawned: new Set([...OURS.spawned, process.pid]) };
+    expect(isDangerousCommand(`taskkill /F /PID ${process.pid}`, self)).toBe(true);
+  });
+
+  test("a name sweep is judged by who is really running", () => {
+    // Only our own leftovers run bun.exe here: the sweep is housekeeping.
+    expect(isDangerousCommand("taskkill /F /IM bun.exe", LEFTOVERS)).toBe(false);
+    expect(isDangerousCommand("pkill -f src/main.ts", LEFTOVERS)).toBe(false);
+    // With a user-started window in the table the same sweep is fatal.
+    expect(isDangerousCommand("taskkill /F /IM bun.exe", PROT)).toBe(true);
+    expect(isDangerousCommand("pkill -f src/main.ts", PROT)).toBe(true);
+    // Unrelated names stay unrelated however many processes match them.
+    expect(isDangerousCommand("taskkill /F /IM notepad.exe", PROT)).toBe(false);
+    expect(isDangerousCommand("taskkill /F /IM chrome.exe", PROT)).toBe(false);
+  });
+
+  test("an unresolvable process table falls back to name matching", () => {
+    expect(isDangerousCommand("taskkill /F /IM bun.exe", NO_TABLE)).toBe(true);
+    expect(isDangerousCommand("pkill -f cucode", NO_TABLE)).toBe(true);
+    expect(isDangerousCommand("taskkill /F /IM notepad.exe", NO_TABLE)).toBe(false);
   });
 
   test("unresolvable kill targets confirm", () => {
