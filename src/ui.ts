@@ -98,6 +98,8 @@ export type MenuFieldKey =
   | "contextReserve"
   | "maxToolOutputChars"
   | "maxRetries"
+  | "temperature"
+  | "topP"
   | "repeatPenalty"
   | "maxReasoningChars"
   | "reasoningContextChars"

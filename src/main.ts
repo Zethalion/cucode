@@ -2661,6 +2661,18 @@ function openMenu(): void {
             hint: "Automatic retries when a provider request fails (dropped connection, 5xx). 0 disables retrying.",
           },
           {
+            key: "temperature",
+            label: "Temperature",
+            value: String(config.temperature),
+            hint: "Sampling temperature sent to the provider. DeepSeek V4.1 Flash's card recommends 1.0; low temperatures push quantized MoE models into repetition loops.",
+          },
+          {
+            key: "topP",
+            label: "Top-p",
+            value: String(config.topP),
+            hint: "Nucleus sampling sent as top_p (0 = omit from the request). The V4.1 card recommends 1.0.",
+          },
+          {
             key: "repeatPenalty",
             label: "Repeat penalty",
             value: String(config.repeatPenalty),
@@ -3423,6 +3435,18 @@ function saveMenu(): void {
     }
     agentValues.set(key, n);
   }
+  const temperatureValue = Number(get("temperature").trim());
+  if (!Number.isFinite(temperatureValue) || temperatureValue < 0 || temperatureValue > 2) {
+    menu.notice = "Temperature must be a number 0-2.";
+    drawNow();
+    return;
+  }
+  const topPValue = Number(get("topP").trim());
+  if (!Number.isFinite(topPValue) || topPValue < 0 || topPValue > 1) {
+    menu.notice = "Top-p must be a number 0-1 (0 = omit).";
+    drawNow();
+    return;
+  }
   const repeatPenaltyValue = Number(get("repeatPenalty").trim());
   if (!Number.isFinite(repeatPenaltyValue) || repeatPenaltyValue < 0 || repeatPenaltyValue > 2) {
     menu.notice = "Repeat penalty must be a number 0-2 (0 = off).";
@@ -3510,6 +3534,8 @@ function saveMenu(): void {
   config.maxRetries = agentValues.get("maxRetries")!;
   config.maxReasoningChars = agentValues.get("maxReasoningChars")!;
   config.reasoningContextChars = agentValues.get("reasoningContextChars")!;
+  config.temperature = Math.round(temperatureValue * 100) / 100;
+  config.topP = Math.round(topPValue * 100) / 100;
   config.repeatPenalty = Math.round(repeatPenaltyValue * 100) / 100;
   config.showReasoning = thinkValue === "show";
   config.allowOutsideWorkspace = outsideValue === "on";

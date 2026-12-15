@@ -156,3 +156,29 @@ test("a second looping attempt returns the partial with the flag", async () => {
   expect(result.content.length).toBeGreaterThan(0);
   server.stop();
 });
+
+test("sampling knobs reach the request body", async () => {
+  let body: any;
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      body = await req.json();
+      return sse([delta("ok"), DONE]);
+    },
+  });
+  await streamChat({
+    config: mockConfig(server.port, { temperature: 0.7, topP: 0.9, maxReasoningChars: 0 }),
+    messages: [{ role: "user", content: "go" }],
+    tools: [],
+  });
+  expect(body.temperature).toBe(0.7);
+  expect(body.top_p).toBe(0.9);
+  await streamChat({
+    config: mockConfig(server.port, { temperature: 1.0, topP: 0, maxReasoningChars: 0 }),
+    messages: [{ role: "user", content: "go" }],
+    tools: [],
+  });
+  expect(body.temperature).toBe(1.0);
+  expect(body.top_p).toBeUndefined();
+  server.stop();
+});

@@ -42,6 +42,17 @@ export interface Config {
   maxToolOutputChars: number;
   maxRetries: number;
   /**
+   * Sampling temperature sent to the provider. DeepSeek V4.1 Flash's card
+   * recommends 1.0; low temperatures are what push quantized MoE models
+   * into verbatim repetition loops, so the card value is the default.
+   */
+  temperature: number;
+  /**
+   * Nucleus sampling forwarded as `top_p` when > 0 (0 = omit from the
+   * request). The V4.1 card recommends 1.0.
+   */
+  topP: number;
+  /**
    * `repeat_penalty` forwarded to the provider when > 0 (0 = omit from the
    * request). Local llama.cpp-style engines honor it; it is the cheapest
    * brake on verbatim repetition loops.
@@ -165,6 +176,8 @@ const DEFAULTS: Config = {
   contextReserve: 2_048,
   maxToolOutputChars: 6_000,
   maxRetries: 2,
+  temperature: 1.0,
+  topP: 1.0,
   repeatPenalty: 0,
   maxReasoningChars: 24_000,
   reasoningContextChars: 8_000,
@@ -248,6 +261,12 @@ export function loadConfig(): Config {
       }
       if (typeof saved.maxToolOutputChars === "number" && saved.maxToolOutputChars > 0) {
         config.maxToolOutputChars = Math.floor(saved.maxToolOutputChars);
+      }
+      if (typeof saved.temperature === "number" && saved.temperature >= 0 && saved.temperature <= 2) {
+        config.temperature = saved.temperature;
+      }
+      if (typeof saved.topP === "number" && saved.topP >= 0 && saved.topP <= 1) {
+        config.topP = saved.topP;
       }
       if (typeof saved.repeatPenalty === "number" && saved.repeatPenalty >= 0 && saved.repeatPenalty <= 2) {
         config.repeatPenalty = saved.repeatPenalty;
@@ -374,6 +393,14 @@ export function loadConfig(): Config {
   config.maxRetries = envNumber("CUCODE_MAX_RETRIES", config.maxRetries);
   config.maxReasoningChars = envLimit("CUCODE_MAX_REASONING_CHARS", config.maxReasoningChars);
   config.reasoningContextChars = envLimit("CUCODE_REASONING_CONTEXT_CHARS", config.reasoningContextChars);
+  if (process.env.CUCODE_TEMPERATURE !== undefined) {
+    const t = Number(process.env.CUCODE_TEMPERATURE);
+    if (Number.isFinite(t) && t >= 0 && t <= 2) config.temperature = t;
+  }
+  if (process.env.CUCODE_TOP_P !== undefined) {
+    const p = Number(process.env.CUCODE_TOP_P);
+    if (Number.isFinite(p) && p >= 0 && p <= 1) config.topP = p;
+  }
   if (process.env.CUCODE_REPEAT_PENALTY !== undefined) {
     const penalty = Number(process.env.CUCODE_REPEAT_PENALTY);
     if (Number.isFinite(penalty) && penalty >= 0 && penalty <= 2) config.repeatPenalty = penalty;
