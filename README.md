@@ -27,13 +27,13 @@ variables.
 ## Why cucode exists
 
 Most AI coding tools assume a browser, a cloud model, a large IDE, or all
-three. cucode started because the tools available at the time — useful ones
-like Pi and OpenCode — kept leaving out the same tradeoffs: less overhead,
+three. cucode started because the tools available at the time, useful ones
+like Pi and OpenCode, kept leaving out the same tradeoffs: less overhead,
 more control, easier customization, and a workflow that feels natural in a
 terminal.
 
-Instead of patching around those frustrations, a small prototype grew — the
-first commit landed in December 2026 — into the terminal-native coding
+Instead of patching around those frustrations, a small prototype grew, the
+first commit landed in December 2026, into the terminal-native coding
 environment described in this README: chat, sessions, shell integration, tool
 execution, image support, memory, skills, and local OpenAI-compatible model
 servers in one plain process.
