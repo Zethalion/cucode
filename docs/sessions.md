@@ -102,7 +102,9 @@ of the current session and drops the queue; the snapshot on disk is overwritten.
 ## Tabs
 
 The header row shows one tab per open session plus one per background shell
-job (a subtask). Session tabs show up to 18 characters of their session name;
+job (a subtask). The focused tab is an inverted block; unfocused tabs sit on
+the input box's dark background, so the strip reads as one quiet band with
+the active tab cut out of it. Session tabs show up to 18 characters of their session name;
 a subtask tab is labelled with the **task**, not the raw command: the `cd <dir> &&`
 boilerplate every command is wrapped in and the trailing output pipes are
 stripped, the launcher and a generic verb (`bun`, `run`, `x`) drop out in

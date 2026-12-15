@@ -44,6 +44,23 @@ describe("header tab strip", () => {
     expect(line).not.toContain("▶");
   });
 
+  test("unfocused tabs sit on the input box background, the active one inverts", () => {
+    const active: TabInfo = { ...session("now", 0), active: true };
+    const { line } = renderHeaderTabs([active, session("rest", 1)], 100);
+    // The active tab keeps the inverted block and its default-bg gap.
+    expect(line).toMatch(/\x1b\[7mo now ×\x1b\[0m /);
+    // Unfocused tabs: input box background (236) + the dim arrow gray, with
+    // the gap after the × painted too so neighbouring tabs form one band.
+    expect(line).toMatch(/\x1b\[48;5;236m\x1b\[38;5;244mo rest × \x1b\[0m/);
+    // Same column math either way: the × of the second tab sits 5 + lw + 3
+    // cells after the first tab's mark column.
+    const closes = [...line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")].reduce(
+      (acc, ch, i) => (ch === "×" ? [...acc, i + 1] : acc),
+      [] as number[],
+    );
+    expect(closes[1] - closes[0]).toBe(9);
+  });
+
   test("the cucode wordmark is a config-menu button", () => {
     const { regions } = renderHeaderTabs([session("first", 0)], 100);
     const wordmark = regions.find((r) => r.action === "config")!;

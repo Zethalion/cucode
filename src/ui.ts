@@ -1352,8 +1352,16 @@ export function renderHeaderTabs(
         : t.kind === "shell"
           ? "$"
           : "o";
-    const style = t.active ? "\x1b[7m" : "\x1b[90m";
-    line += `${style}${mark} ${label} ×${RESET} `;
+    // The active tab is an inverted block with a default-background gap
+    // after it; unfocused tabs sit on the input box's background (the gap
+    // included, so neighbouring tabs read as one quiet band) in the same
+    // dim gray the disabled scroll arrows use. Column math is identical for
+    // both: mark, gap, label, gap, ×, gap = lw + 5 cells.
+    if (t.active) {
+      line += `\x1b[7m${mark} ${label} ×${RESET} `;
+    } else {
+      line += `${INPUT_BG}\x1b[38;5;244m${mark} ${label} × ${RESET}`;
+    }
     // Body region covers the mark, the label, and the gap before the × so
     // clicks near the close button still switch tabs; only the × column
     // itself closes.
