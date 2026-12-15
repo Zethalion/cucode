@@ -281,6 +281,12 @@ interface AppState {
   cursor: number;
   history: string[];
   historyIndex: number;
+  /**
+   * In-flight slash-command completion cycle: the alphabetically sorted
+   * matches from the first Tab and the index currently shown. Consecutive
+   * Tabs walk this list and wrap; any edit to the input abandons it.
+   */
+  slashCycle: { matches: string[]; index: number } | null;
   session: SessionMeta;
   menu: MenuState | null;
   confirm: ConfirmState | null;
@@ -439,6 +445,7 @@ function createState(name?: string): AppState {
     cursor: 0,
     history: [],
     historyIndex: 0,
+    slashCycle: null,
     session: createSession(name),
     menu: null,
     confirm: null,
@@ -3715,33 +3722,44 @@ function nextWordEnd(text: string, cursor: number): number {
  * even though they span several UTF-16 code units.
  */
 
+/**
+ * Tab-completion for slash commands. Matches are sorted alphabetically and
+ * consecutive Tab presses walk that list, wrapping at the end back to the
+ * first entry (round trip). The cycle is remembered on the tab's state; it is
+ * abandoned as soon as the input is edited, which we detect because the input
+ * no longer equals the completion we last inserted.
+ */
 function completeSlashCommand(): void {
   if (!state.input.startsWith("/")) return;
 
   const typed = state.input.slice(1);
   if (typed.includes(" ")) return;
 
-  const matches = SLASH_COMMANDS.filter((name) => name.startsWith(typed));
+  const cycle = state.slashCycle;
+  const resuming =
+    cycle !== null &&
+    cycle.matches.length > 0 &&
+    state.input === `/${cycle.matches[cycle.index]}`;
+
+  const matches = resuming
+    ? cycle.matches
+    : SLASH_COMMANDS.filter((name) => name.startsWith(typed)).sort();
   if (!matches.length) {
+    state.slashCycle = null;
     info("No matching slash command.");
     return;
   }
 
-  let next: string;
-  if (typed === "") {
-    next = matches[0];
-  } else {
-    const exact = matches.indexOf(typed);
-    next = exact === -1 ? matches[0] : matches[(exact + 1) % matches.length];
-  }
-
-  state.input = `/${next}`;
+  const index = resuming ? (cycle.index + 1) % matches.length : 0;
+  state.slashCycle = { matches, index };
+  state.input = `/${matches[index]}`;
   state.cursor = state.input.length;
   drawInputOnly();
 }
 
 function navigateHistory(direction: -1 | 1): void {
   if (state.history.length === 0) return;
+  state.slashCycle = null; // history replaces the input: the cycle is over
 
   // Down from the newest history position returns to a blank new input.
   if (state.historyIndex === state.history.length && direction === 1) {
@@ -4663,6 +4681,7 @@ function handleKey(key: Key): void {
 
 function submit(): void {
   const line = state.input;
+  state.slashCycle = null; // the submitted line leaves the input: end the cycle
   if (!line.trim()) {
     drawNow();
     return;
@@ -4795,7 +4814,7 @@ function handleSlash(line: string): void {
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
-          "Tab completes the current / command.",
+          "Tab completes the current / command; repeated Tabs cycle the matches.",
           "Tabs: the header lists open sessions and shell subtasks (labelled by task); click a session tab to switch, click a subtask tab to read its output pane (Esc or a session tab closes it), click × to close (kills a running subtask).",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
           "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
