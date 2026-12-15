@@ -1505,7 +1505,13 @@ function jobViewEntries(st: AppState): { entries: Entry[]; revision: string } | 
 
 function getTranscriptRender(c: number, area: number): TranscriptRender {
   const view = jobViewEntries(state);
-  const knobs = `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}|${config.userNick}`;
+  // Every config value renderTranscript reads must be in the key, or a saved
+  // change is invisible: the transcript is served from the cache until some
+  // other knob moves. Diff layout is the classic case - saving it adds no
+  // entry (the confirmation is a status line), so entriesRev holds still and
+  // the chat keeps drawing the old layout, looking unsaved.
+  const knobs =
+    `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}|${config.userNick}|${config.diffMode}`;
   const key = view
     ? `${state.uid}|job|${state.jobView}|${view.revision}|${c}|${knobs}`
     : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
@@ -2455,7 +2461,7 @@ function openMenu(): void {
             label: "Diff layout",
             value: config.diffMode,
             cycle: ["merged", "side-by-side"],
-            hint: "How write/edit results draw the file diff: merged = one unified column with red '- ' removals and green '+ ' additions. side-by-side = old text in a left column, new text in a right one. Applies to new edits.",
+            hint: "How write/edit results draw the file diff: merged = one unified column with red '- ' removals and green '+ ' additions. side-by-side = old text in a left column, new text in a right one. Saving it re-draws the whole transcript, past diffs included.",
           },
           {
             key: "mouseCapture",

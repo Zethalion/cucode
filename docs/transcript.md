@@ -172,8 +172,9 @@ How the diff is drawn follows **Diff layout** in the config menu
   a dim divider; change blocks pad the shorter side with blanks.
 
 The layout only affects the transcript. The model always receives the diff as
-plain unified text inside the tool result, and switching the layout changes
-how *new* edits render, not past ones.
+plain unified text inside the tool result. Switching it re-lays out the whole
+transcript, diffs already in the history included - the layout is chosen when
+a line is drawn, not when the edit happens.
 
 ## Hidden reasoning
 
