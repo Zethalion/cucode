@@ -5,6 +5,17 @@ import { join } from "node:path";
 export type ShellChoice = "pwsh" | "bash";
 export type ShellMode = "auto" | "confirm";
 
+/**
+ * Lifecycle of an installed skill. The system prompt keeps three separate
+ * compact indexes, one per state; the skill bodies stay on disk until the
+ * skill tool loads one on demand.
+ * - enabled: offered in the available index, loaded when a task matches.
+ * - dormant: idle; loaded only when the user asks for it by name.
+ * - disabled: listed for awareness, refused by the skill tool.
+ */
+export const SKILL_STATES = ["enabled", "dormant", "disabled"] as const;
+export type SkillState = (typeof SKILL_STATES)[number];
+
 export interface Config {
   providerUrl: string;
   apiKey: string;
@@ -61,6 +72,15 @@ export interface Config {
    * built-in overview/crop wording). Empty = built-in. Set with
    * /visionprompt or the config menu. */
   visionPrompt: string;
+  /** When true, a compact index of installed skills (name + description
+   * only) rides in the system prompt. Skill bodies are never read at
+   * session start — the model pulls one with the skill tool on demand. */
+  skillsEnabled: boolean;
+  /**
+   * Per-skill state keyed by skill name; a missing entry means "enabled".
+   * Managed from the config menu's Skills tab.
+   */
+  skillStates: Record<string, SkillState>;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -112,6 +132,8 @@ const DEFAULTS: Config = {
   visionLowRes: true,
   visionOverviewPx: 512,
   visionPrompt: "",
+  skillsEnabled: true,
+  skillStates: {},
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -131,6 +153,9 @@ function envNumber(name: string, fallback: number): number {
 
 export function loadConfig(): Config {
   const config: Config = { ...DEFAULTS };
+  // Shallow spread shares the map reference with DEFAULTS: copy it so one
+  // loaded config never mutates the next.
+  config.skillStates = { ...DEFAULTS.skillStates };
 
   if (existsSync(CONFIG_FILE)) {
     try {
@@ -198,6 +223,18 @@ export function loadConfig(): Config {
         config.visionOverviewPx = Math.min(1536, Math.max(128, Math.floor(saved.visionOverviewPx)));
       }
       if (typeof saved.visionPrompt === "string") config.visionPrompt = saved.visionPrompt.trim();
+      if (typeof saved.skillsEnabled === "boolean") config.skillsEnabled = saved.skillsEnabled;
+      if (saved.skillStates && typeof saved.skillStates === "object") {
+        for (const [name, state] of Object.entries(saved.skillStates)) {
+          if (
+            typeof name === "string" &&
+            name.trim() &&
+            (SKILL_STATES as readonly string[]).includes(String(state))
+          ) {
+            config.skillStates[name.trim()] = state as SkillState;
+          }
+        }
+      }
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -286,6 +323,9 @@ export function loadConfig(): Config {
   }
   if (process.env.CUCODE_VISION_PROMPT !== undefined) {
     config.visionPrompt = process.env.CUCODE_VISION_PROMPT.trim();
+  }
+  if (process.env.CUCODE_SKILLS !== undefined) {
+    config.skillsEnabled = envBool("CUCODE_SKILLS", config.skillsEnabled);
   }
 
   return config;

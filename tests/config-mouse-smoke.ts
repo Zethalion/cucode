@@ -58,9 +58,9 @@ const click = (x: number, y: number) => `\x1b[<0;${x};${y}M`; // SGR left-button
 // box has a CONSTANT height (field area sized to the largest submenu — the
 // 13-row Context group — plus a 4-row hint strip), so it sits at rows 4..25
 // no matter which tab is open: border 4, tabs 5, fields 7..19.
-// Tab labels start at column 6:
-// [Connection] 6-17, Context 21-27, Compaction 31-41, Memory 45-50,
-// Debug 54-58, Agent 62-66, About 70-74.
+// Tab labels start at column 6 (3 columns between labels):
+// [Connection] 6-17, Context 21-27, Compaction 31-40, Memory 44-49,
+// Skills 53-58, Debug 62-66, Agent 70-74, About 78-82.
 proc.terminal!.write("\x1b"); // open config menu
 await wait(200);
 
@@ -78,11 +78,11 @@ await wait(100);
 proc.terminal!.write("2500\r");
 await wait(300);
 
-// Reopen the menu and switch to the Debug submenu (Debug tab at 54-58 on
+// Reopen the menu and switch to the Debug submenu (Debug tab at 62-66 on
 // the tab row at row 5).
 proc.terminal!.write("\x1b");
 await wait(200);
-proc.terminal!.write(click(56, 5)); // click the "Debug" submenu tab
+proc.terminal!.write(click(64, 5)); // click the "Debug" submenu tab
 await wait(200);
 const afterDebugTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const debugTabSwitched =

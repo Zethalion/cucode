@@ -11,6 +11,7 @@ the quick start and this index.
 | [Slash commands](slash-commands.md) | Every `/` command with its arguments |
 | [Sessions](sessions.md) | Session snapshots, per-session logs, resume and rename |
 | [Cross-session memory](memory.md) | The sqlite memory store, the generated `MEMORY.md`, prompt injection, the CLI |
+| [Skills](skills.md) | On-demand instruction packs: the three-state index, folders, file format, the `skill` tool |
 | [Tools and files](tools-and-files.md) | Tool schemas, workspace confinement, `@` file attachments and the match popup |
 | [Configuration](configuration.md) | Config menu, `config.json`, environment overrides, guardrail defaults |
 | [Context and compaction](context-and-compaction.md) | How a turn runs, reasoning policy, automatic compaction, the DSML leak guard |

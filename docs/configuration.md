@@ -24,6 +24,9 @@ text. Submenus and their fields:
   recap in the chat as a collapsible box after every compaction)
 - **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget),
   Records (`manage…` opens the memory manager popup — see docs/memory.md)
+- **Skills**: Skills index (`on` / `off`), the two scan folders (read-only),
+  and one row per installed skill cycling `enabled` / `dormant` / `disabled`
+  (see docs/skills.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Show thinking
@@ -130,6 +133,7 @@ CUCODE_MEMORY_MAX_CHARS
 CUCODE_MEMORY_DIR
 CUCODE_MEMORY_DB
 CUCODE_MEMORY_MD
+CUCODE_SKILLS
 ```
 
 Boolean variables accept `1|true|yes|include|on` and `0|false|no|exclude|off`.
@@ -150,6 +154,7 @@ Boolean variables accept `1|true|yes|include|on` and `0|false|no|exclude|off`.
 | `/shellmode` | auto | `confirm` asks before every shell command |
 | Memory inject | on | Put cross-session memory into the system prompt |
 | Memory chars | 4000 | Character budget for the injected memory block |
+| Skills index | on | Put the compact skill index into the system prompt |
 
 `/guard` prints the current values. In `auto` mode only destructive commands
 confirm (format, shutdown, `git reset --hard`, recursive deletes of non-temp

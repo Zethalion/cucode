@@ -101,6 +101,9 @@ export type MenuFieldKey =
   | "visionLowRes"
   | "visionOverviewPx"
   | "visionPrompt"
+  | "skillsEnabled"
+  | "skillsDir"
+  | "skillState"
   | "about";
 
 export interface MenuField {

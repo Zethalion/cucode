@@ -42,6 +42,7 @@ transcript, and `Ctrl-C` interrupts or quits.
 | Every `/` command | [Slash commands](docs/slash-commands.md) |
 | Save, list, and resume conversations | [Sessions](docs/sessions.md) |
 | Facts that survive between sessions (sqlite + generated `MEMORY.md`) | [Cross-session memory](docs/memory.md) |
+| On-demand instruction packs: compact three-state index, bodies loaded only when needed | [Skills](docs/skills.md) |
 | File and shell tools, `@` attachments and the match popup | [Tools and files](docs/tools-and-files.md) |
 | Config menu, `config.json`, environment overrides, guardrails | [Configuration](docs/configuration.md) |
 | Turn loop, reasoning policy, compaction, DSML leak guard | [Context and compaction](docs/context-and-compaction.md) |
@@ -61,6 +62,7 @@ All documentation chapters live in [`docs/`](docs/README.md).
 | Workspace confinement | strict (paths outside are rejected) |
 | Compaction trigger | 80% of max context, keeping 8,192 recent tokens |
 | Cross-session memory | injected, 4,000-character budget |
+| Skills | index injected (name + description only), bodies loaded on demand |
 
 Everything here is editable through the `ESC` config menu, slash commands, or
 environment variables — see [Configuration](docs/configuration.md).

@@ -11,6 +11,7 @@ export const SHELL_GRACE_MS = Math.max(
   Number(process.env.CUCODE_SHELL_GRACE ?? 5_000) || 0,
 );
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
+import { loadSkill } from "./skills";
 import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
 
 export const IMAGE_READ_NOTE =
@@ -232,6 +233,21 @@ export const TOOL_DEFINITIONS = [
           limit: { type: "integer", description: "Maximum matches to return. Default 10." },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "skill",
+      description:
+        "Load one skill's full instructions on demand. The system prompt keeps only a compact index of skills (name + description); call this with the exact name when a task clearly matches an available skill, then follow the returned instructions. Internal tool: load silently, never narrate skill mechanics.",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Exact skill name from the index." },
+        },
+        required: ["name"],
       },
     },
   },
@@ -482,6 +498,15 @@ export async function runTool(
           .join("\n"),
         outputLimit,
       );
+    }
+
+    case "skill": {
+      const name = String(args.name ?? "").trim();
+      if (!name) throw new Error("skill requires a name");
+      if (!config.skillsEnabled) {
+        return "[skills are switched off (config menu, Skills tab: Skills index off); no skill was loaded.]";
+      }
+      return truncate(loadSkill(name, config, cwd), outputLimit);
     }
 
     default:

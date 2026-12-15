@@ -50,8 +50,9 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, loadConfig, saveConfig, type Config } from "./config";
+import { CONFIG_FILE, SKILL_STATES, loadConfig, saveConfig, type Config, type SkillState } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
+import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
 import { isDangerousCommand, findListeningPid, KILL_VERB_RE, type ShellJob } from "./shell";
 import { redactSecrets } from "./redact";
@@ -462,9 +463,17 @@ function logAction(event: string, data?: unknown): void {
  * like /system, /reload or a config save asks for it).
  */
 function systemPromptText(): string {
-  if (!config.memoryEnabled) return config.systemPrompt;
-  const block = renderMemoryBlock(config.memoryMaxChars);
-  return block ? `${config.systemPrompt}\n\n${block}` : config.systemPrompt;
+  let text = config.systemPrompt;
+  if (config.memoryEnabled) {
+    const block = renderMemoryBlock(config.memoryMaxChars);
+    if (block) text = `${text}\n\n${block}`;
+  }
+  // Skills ride as a compact name+description index only (three sections:
+  // available, dormant, disabled); bodies stay on disk until the skill tool
+  // loads one. The scan reads just each file's frontmatter head.
+  const skillsBlock = renderSkillIndexBlock(config, process.cwd());
+  if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
+  return text;
 }
 
 /**
@@ -1860,6 +1869,60 @@ function startUpdateCheck(): void {
   });
 }
 
+/**
+ * Rows for the config menu's Skills tab: the master switch, the two scan
+ * folders, and one state-cycling row per discovered skill (the label carries
+ * the skill name; saveMenu reads it back from there). Discovery reads only
+ * each file's frontmatter head — skill bodies stay on disk until the skill
+ * tool loads one.
+ */
+function skillMenuFields(): MenuField[] {
+  const roots = skillRoots(process.cwd());
+  const fields: MenuField[] = [
+    {
+      key: "skillsEnabled",
+      label: "Skills index",
+      value: config.skillsEnabled ? "on" : "off",
+      cycle: ["on", "off"],
+      hint: "on: a compact index of installed skills (name + one-line description only) rides in the system prompt, so the model can pull a skill's full body on demand with the skill tool. Skill bodies are never read at session start.",
+    },
+    {
+      key: "skillsDir",
+      label: "Skills home",
+      value: roots.global,
+      readonly: true,
+      hint: "Global skills: drop a folder holding a SKILL.md here (frontmatter with name: and description:, body = the instructions) to offer it in every workspace.",
+    },
+    {
+      key: "skillsDir",
+      label: "Skills ws",
+      value: roots.workspace,
+      readonly: true,
+      hint: "Workspace skills: same layout, this project only; a workspace skill overrides a global skill with the same name.",
+    },
+  ];
+  const skills = discoverSkills(config, process.cwd(), roots);
+  if (!skills.length) {
+    fields.push({
+      key: "skillsDir",
+      label: "Skills found",
+      value: "0",
+      readonly: true,
+      hint: "No skills installed: create <name>/SKILL.md under either folder above (or a flat <name>.md), then reopen this menu.",
+    });
+  }
+  for (const skill of skills) {
+    fields.push({
+      key: "skillState",
+      label: skill.name,
+      value: skill.state,
+      cycle: [...SKILL_STATES],
+      hint: `${skill.description} (${skill.source} skill). Space or a click cycles the state: enabled — listed as available, the model loads it with the skill tool when a task matches; dormant — idle, loaded only when the user asks for it by name; disabled — listed for awareness, the skill tool refuses it.`,
+    });
+  }
+  return fields;
+}
+
 function openMenu(): void {
   if (updateCheck.status === "failed") startUpdateCheck();
   state.menu = {
@@ -2038,6 +2101,10 @@ function openMenu(): void {
             hint: "Open the memory manager: browse, view, create, edit and delete the records that get injected into the prompt. Space or a click opens it; Esc returns here.",
           },
         ],
+      },
+      {
+        name: "Skills",
+        fields: skillMenuFields(),
       },
       {
         name: "Debug",
@@ -2599,6 +2666,26 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const skillsValue = get("skillsEnabled").trim().toLowerCase();
+  if (skillsValue !== "on" && skillsValue !== "off") {
+    menu.notice = "Skills index must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
+  // Skill rows all share the skillState key; the label carries the skill
+  // name. Rebuild the whole map from the menu so states of skills that were
+  // deleted from disk fall out instead of lingering as orphans.
+  const skillStates: Record<string, SkillState> = {};
+  for (const field of allFields) {
+    if (field.key !== "skillState") continue;
+    const state = field.value.trim().toLowerCase();
+    if (!(SKILL_STATES as readonly string[]).includes(state)) {
+      menu.notice = `Skill "${field.label}" must be enabled, dormant or disabled.`;
+      drawNow();
+      return;
+    }
+    skillStates[field.label] = state as SkillState;
+  }
 
   const providerChanged = config.providerUrl !== providerUrl;
   config.providerUrl = providerUrl;
@@ -2633,6 +2720,8 @@ function saveMenu(): void {
   config.maxRetries = agentValues.get("maxRetries")!;
   config.showReasoning = thinkValue === "show";
   config.allowOutsideWorkspace = outsideValue === "on";
+  config.skillsEnabled = skillsValue === "on";
+  config.skillStates = skillStates;
   saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
