@@ -210,3 +210,33 @@ test("loops inside the thinking channel trip the guard too", async () => {
   expect(result.loopAborted).toBeUndefined();
   server.stop();
 });
+
+test("a thinking-budget retry disables thinking via chat_template_kwargs", async () => {
+  const bodies: any[] = [];
+  let requests = 0;
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      bodies.push(await req.json());
+      requests += 1;
+      if (requests === 1) {
+        const lines: string[] = [];
+        for (let i = 0; i < 12; i += 1) {
+          lines.push(delta(undefined, `Some lengthy consideration number ${i} about the task at hand.`));
+        }
+        return sse(lines);
+      }
+      return sse([delta("direct answer"), DONE]);
+    },
+  });
+  const result = await streamChat({
+    config: mockConfig(server.port, { maxReasoningChars: 200 }),
+    messages: [{ role: "user", content: "go" }],
+    tools: [],
+  });
+  expect(result.attempt).toBe(2);
+  expect(result.content).toBe("direct answer");
+  expect(bodies[0].chat_template_kwargs).toBeUndefined();
+  expect(bodies[1].chat_template_kwargs).toEqual({ thinking_mode: "chat" });
+  server.stop();
+});

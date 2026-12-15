@@ -476,6 +476,12 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   // answer; its loopAborted flag tells the caller the guard stayed tripped.
   let messages = options.messages;
   let repeatPenalty = config.repeatPenalty > 0 ? config.repeatPenalty : 0;
+  // Set when a thinking-budget bust retries: the DeepSeek V4.1 template (and
+  // llama.cpp's OpenAI shim) take chat_template_kwargs.thinking_mode "chat"
+  // to skip thinking entirely. A nudge alone does not reliably stop the
+  // model from re-inflating its thinking, and one reinflated run costs
+  // minutes on slow local engines.
+  let templateKwargs: Record<string, unknown> | undefined;
 
   for (let attempt = 1; ; attempt += 1) {
     const controller = new AbortController();
@@ -500,6 +506,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
             temperature: config.temperature,
             ...(config.topP > 0 ? { top_p: config.topP } : {}),
             ...(repeatPenalty > 0 ? { repeat_penalty: repeatPenalty } : {}),
+            ...(templateKwargs ? { chat_template_kwargs: templateKwargs } : {}),
           }),
           signal: controller.signal,
         },
@@ -521,6 +528,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
           });
           messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
           repeatPenalty = Math.max(repeatPenalty, 1.1);
+          if (result.loopAborted === "reasoning_cap") templateKwargs = { thinking_mode: "chat" };
           debugCall(config, "stream", "retry", { attempt: attempt + 1, repeatPenalty });
           continue;
         }
@@ -621,6 +629,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         });
         messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
         repeatPenalty = Math.max(repeatPenalty, 1.1);
+        if (result.loopAborted === "reasoning_cap") templateKwargs = { thinking_mode: "chat" };
         debugCall(config, "stream", "retry", { attempt: attempt + 1, repeatPenalty });
         continue;
       }

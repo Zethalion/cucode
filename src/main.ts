@@ -6412,6 +6412,13 @@ function askConfirmation(st: AppState, prompt: string): Promise<boolean> {
 async function runTurn(st: AppState = state): Promise<void> {
   if (st.streaming) return;
 
+  // A local engine behind the provider URL can be swapped between turns (a
+  // strata/llama-server restart lands a different GGUF on the same port).
+  // The configured id was adopted once and never re-checked, so the swap is
+  // invisible and requests keep naming a model the server no longer runs.
+  // Fire-and-forget: warns on mismatch, never delays the turn.
+  void startModelDetection();
+
   // Per-turn shadows: entries, transcript bumps, notes, and the append-only
   // step log all target THIS tab, even after the user switches away.
   const pendingStepEntries: Entry[] = [];
