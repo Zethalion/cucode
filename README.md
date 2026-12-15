@@ -12,6 +12,12 @@ abilities:
 - write files
 - run commands with **Git Bash** or **pwsh**
 
+And it **learns while you use it**: cucode remembers facts, preferences and
+decisions between sessions, so every session starts already knowing your
+project, your setup and the way you like things done — and that knowledge
+grows the more you work with it. See
+[Cross-session memory](docs/memory.md) and [Skills](docs/skills.md).
+
 Out of the box cucode is configured to use a **local running
 llama.cpp-compatible server** (`http://127.0.0.1:8080/v1`) and the model that
 server exposes. Any OpenAI-compatible provider works too — point cucode at it
