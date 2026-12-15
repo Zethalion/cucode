@@ -12,7 +12,17 @@ chat API and gives the model three practical abilities:
 
 ## Requirements
 
-- Bun `1.4.4` (or a compatible Bun release)
+- **Bun** — install it from <https://bun.com/docs/installation> (cucode is
+  developed and tested on Bun `1.4.4`):
+
+  ```bash
+  curl -fsSL https://bun.com/install | bash        # macOS / Linux / WSL
+  ```
+
+  ```powershell
+  powershell -c "irm https://bun.com/install.ps1 | iex"   # Windows
+  ```
+
 - A chat provider that streams SSE from `<provider-url>/v1/chat/completions`
 - On Windows: Git Bash for the default `bash` tool, or pwsh if you switch the
   shell with `/shell pwsh`
@@ -41,8 +51,8 @@ resolves `bun` from `PATH`, falling back to `%USERPROFILE%\.bun\bin\bun.exe`.
 
 | Setting | Default |
 | ------- | ------- |
-| Provider URL | `http://127.0.0.1:8080/v1` (a local llama.cpp server) |
-| Model | `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs` |
+| Provider URL | `http://127.0.0.1:8080/v1` (a local llama.cpp-compatible server) |
+| Model | the model exposed by that server (configurable) |
 | API key | empty (not sent) |
 | Shell | `bash` (Git Bash) |
 | Max context | 262,144 tokens |
@@ -80,6 +90,7 @@ Everything lives under `~/.cucode`:
 ~/.cucode/MEMORY.md            generated memory snapshot
 ~/.cucode/sessions/<id>.json   session snapshots
 ~/.cucode/sessions/<id>.log    per-session action logs
+~/.cucode/tabs.json            which tabs were open in which folder
 ~/.cucode/actions.log          global action log
 ~/.cucode/debug.log            debug channel log (opt-in)
 ```

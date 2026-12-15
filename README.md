@@ -1,21 +1,37 @@
 # cucode
 
+Pronounced **"see you code"**.
+
 A small terminal coding harness written with **Bun** and **native TypeScript**,
 with no runtime dependencies.
 
-It talks to an OpenAI-compatible chat API (default: a local llama.cpp server at
-`http://127.0.0.1:8080/v1`) and gives the model three practical abilities:
+It talks to an OpenAI-compatible chat API and gives the model three practical
+abilities:
 
 - read files
 - write files
 - run commands with **Git Bash** or **pwsh**
 
-The model name is configurable. The default is the local model exposed by the
-provider on this machine:
+Out of the box cucode is configured to use a **local running
+llama.cpp-compatible server** (`http://127.0.0.1:8080/v1`) and the model that
+server exposes. Any OpenAI-compatible provider works too — point cucode at it
+and name its model with `/url`, `/model`, the `ESC` config menu, or environment
+variables.
 
-```text
-deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs
+## Prerequisites
+
+cucode runs on [Bun](https://bun.com). Install it from
+<https://bun.com/docs/installation>; the quick path is:
+
+```bash
+curl -fsSL https://bun.com/install | bash        # macOS / Linux / WSL
 ```
+
+```powershell
+powershell -c "irm https://bun.com/install.ps1 | iex"   # Windows
+```
+
+Then check it with `bun --version`.
 
 ## Quick start
 
@@ -56,7 +72,7 @@ All documentation chapters live in [`docs/`](docs/README.md).
 | Setting | Default |
 | ------- | ------- |
 | Provider URL | `http://127.0.0.1:8080/v1` |
-| Model | `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs` |
+| Model | the model exposed by your local llama.cpp-compatible server |
 | Max context | 262,144 tokens |
 | Shell | `bash` (Git Bash) |
 | Workspace confinement | strict (paths outside are rejected) |
@@ -74,6 +90,7 @@ environment variables — see [Configuration](docs/configuration.md).
 ~/.cucode/memory.db            cross-session memory (sqlite, source of truth)
 ~/.cucode/MEMORY.md            generated memory snapshot
 ~/.cucode/sessions/            session snapshots and per-session logs
+~/.cucode/tabs.json            which tabs were open in which folder
 ~/.cucode/actions.log          global action log
 ~/.cucode/debug.log            debug channel log (opt-in)
 ```
