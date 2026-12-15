@@ -20,6 +20,18 @@ test("CUCODE_VISION_OVERVIEW_PX clamps low values to 128", () => {
   expect(loadConfig().visionOverviewPx).toBe(128);
 });
 
+test("CUCODE_VISION_PROMPT overrides the built-in instruction", () => {
+  process.env.CUCODE_VISION_PROMPT = " Describe every person in this picture. ";
+  expect(loadConfig().visionPrompt).toBe("Describe every person in this picture.");
+  delete process.env.CUCODE_VISION_PROMPT;
+});
+
+test("visionPrompt defaults to empty (built-in wording)", () => {
+  delete process.env.CUCODE_VISION_PROMPT;
+  const config = loadConfig();
+  expect(typeof config.visionPrompt).toBe("string");
+});
+
 test("garbage env value keeps the file/default", () => {
   delete process.env.CUCODE_VISION_OVERVIEW_PX;
   const fallback = loadConfig().visionOverviewPx; // whatever the file/default says

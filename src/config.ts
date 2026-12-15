@@ -57,6 +57,10 @@ export interface Config {
   /** Long-side px of the low-res overview attach (128-1536, default 512).
    * Smaller = faster encode + fewer vision tokens for the first read. */
   visionOverviewPx: number;
+  /** Custom instruction sent alongside attached images (replaces the
+   * built-in overview/crop wording). Empty = built-in. Set with
+   * /visionprompt or the config menu. */
+  visionPrompt: string;
 }
 
 const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -107,6 +111,7 @@ const DEFAULTS: Config = {
   imageVision: true,
   visionLowRes: true,
   visionOverviewPx: 512,
+  visionPrompt: "",
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -192,6 +197,7 @@ export function loadConfig(): Config {
       if (typeof saved.visionOverviewPx === "number" && Number.isFinite(saved.visionOverviewPx)) {
         config.visionOverviewPx = Math.min(1536, Math.max(128, Math.floor(saved.visionOverviewPx)));
       }
+      if (typeof saved.visionPrompt === "string") config.visionPrompt = saved.visionPrompt.trim();
     } catch (error) {
       console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
     }
@@ -277,6 +283,9 @@ export function loadConfig(): Config {
     if (Number.isFinite(n) && n > 0) {
       config.visionOverviewPx = Math.min(1536, Math.max(128, Math.floor(n)));
     }
+  }
+  if (process.env.CUCODE_VISION_PROMPT !== undefined) {
+    config.visionPrompt = process.env.CUCODE_VISION_PROMPT.trim();
   }
 
   return config;

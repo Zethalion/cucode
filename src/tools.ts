@@ -44,6 +44,9 @@ export async function imageReadResult(
   let tail: string;
   if (!config.imageVision) {
     tail = "Its pixels are not sent to you (image vision is off) — describe what you need to see, or ask the user.";
+  } else if (config.visionPrompt.trim()) {
+    // User-supplied instruction replaces the built-in overview/crop wording.
+    tail = config.visionPrompt.trim();
   } else if (crop) {
     tail = "This region is attached at full detail resolution: describe the details visible in it.";
   } else if (config.visionLowRes) {

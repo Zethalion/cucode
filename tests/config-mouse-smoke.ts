@@ -56,20 +56,20 @@ const click = (x: number, y: number) => `\x1b[<0;${x};${y}M`; // SGR left-button
 
 // Geometry for a 100x30 terminal: popup is 94 wide, left margin 3, and the
 // box has a CONSTANT height (field area sized to the largest submenu — the
-// 11-row Context group — plus a 4-row hint strip), so it sits at rows 5..24
-// no matter which tab is open: border 5, tabs 6, fields 8..18.
+// 13-row Context group — plus a 4-row hint strip), so it sits at rows 4..25
+// no matter which tab is open: border 4, tabs 5, fields 7..19.
 // Tab labels start at column 6:
 // [Connection] 6-17, Context 21-27, Compaction 31-41, Memory 45-50,
 // Debug 54-58, Agent 62-66, About 70-74.
 proc.terminal!.write("\x1b"); // open config menu
 await wait(200);
 
-proc.terminal!.write(click(47, 6)); // click the "Memory" submenu tab
+proc.terminal!.write(click(47, 5)); // click the "Memory" submenu tab
 await wait(200);
 const afterTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const tabSwitched = afterTab.includes("Memory inject") && afterTab.includes("Memory chars");
 
-proc.terminal!.write(click(40, 9)); // click the "Memory chars" field row
+proc.terminal!.write(click(40, 8)); // click the "Memory chars" field row
 await wait(200);
 
 // Replace the default "4000" with "2500" and save.
@@ -79,18 +79,18 @@ proc.terminal!.write("2500\r");
 await wait(300);
 
 // Reopen the menu and switch to the Debug submenu (Debug tab at 54-58 on
-// the tab row at row 6).
+// the tab row at row 5).
 proc.terminal!.write("\x1b");
 await wait(200);
-proc.terminal!.write(click(56, 6)); // click the "Debug" submenu tab
+proc.terminal!.write(click(56, 5)); // click the "Debug" submenu tab
 await wait(200);
 const afterDebugTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const debugTabSwitched =
   afterDebugTab.includes("Debug log") && afterDebugTab.includes("Debug chans");
 
-// Click the "Debug log" switch row (row 8): the click itself flips the
+// Click the "Debug log" switch row (row 7): the click itself flips the
 // default "off" to "on"; typing is ignored on switch rows. Save with Enter.
-proc.terminal!.write(click(40, 8));
+proc.terminal!.write(click(40, 7));
 await wait(200);
 proc.terminal!.write("\x7f\x7f\x7f");
 await wait(100);

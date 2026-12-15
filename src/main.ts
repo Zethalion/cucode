@@ -201,6 +201,7 @@ const SLASH_COMMANDS = [
   "memory",
   "guard",
   "system",
+  "visionprompt",
   "status",
   "tools",
 ];
@@ -1972,6 +1973,12 @@ function openMenu(): void {
             numeric: { min: 128, max: 1536, step: 64 },
             hint: "Long-side pixels of the low-res overview attach when 'Vision low-res' is on (128-1536, default 512). Smaller = faster encode and fewer vision tokens; the model can still pull full-detail crops. The wheel scrolls this row.",
           },
+          {
+            key: "visionPrompt",
+            label: "Vision prompt",
+            value: config.visionPrompt,
+            hint: "Custom instruction sent with every attached image, replacing the built-in overview/crop wording (/visionprompt). Empty = built-in. Applies to the next image read, no restart needed.",
+          },
         ],
       },
       {
@@ -2616,6 +2623,7 @@ function saveMenu(): void {
   config.imageVision = visionValue === "on";
   config.visionLowRes = lowresValue === "on";
   config.visionOverviewPx = overviewPx;
+  config.visionPrompt = get("visionPrompt").trim();
   config.wheelScrollLines = wheelValue;
   config.maxSteps = agentValues.get("maxSteps")!;
   config.maxToolCalls = agentValues.get("maxToolCalls")!;
@@ -4752,6 +4760,23 @@ function handleSlash(line: string): void {
         ].join("\n"),
       );
       return;
+
+    case "visionprompt": {
+      // The instruction appended to image reads when vision is on. Unlike
+      // the system prompt it is not frozen: it lands on the NEXT image read.
+      if (!rest) {
+        info(`Current vision prompt: ${config.visionPrompt || "(built-in overview/crop wording)"}`);
+      } else if (rest.trim().toLowerCase() === "reset") {
+        config.visionPrompt = "";
+        saveConfig(config);
+        info("Vision prompt reset to the built-in wording.");
+      } else {
+        config.visionPrompt = rest.trim();
+        saveConfig(config);
+        info("Vision prompt updated. Applies to the next image read.");
+      }
+      return;
+    }
 
     case "system":
       if (!rest) {

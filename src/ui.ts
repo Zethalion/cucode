@@ -100,6 +100,7 @@ export type MenuFieldKey =
   | "imageVision"
   | "visionLowRes"
   | "visionOverviewPx"
+  | "visionPrompt"
   | "about";
 
 export interface MenuField {
