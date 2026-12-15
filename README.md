@@ -18,6 +18,19 @@ server exposes. Any OpenAI-compatible provider works too — point cucode at it
 and name its model with `/url`, `/model`, the `ESC` config menu, or environment
 variables.
 
+## How it runs
+
+- **Very little RAM in a session**: one Bun process, zero runtime dependencies,
+  and a renderer that rewrites only the rows that actually changed — an idle
+  session costs a fraction of what the browser-based harnesses burn.
+- **Built for faster agentic coding tasks**: short tool rounds, live tok/s and
+  context readouts, backgrounded shells, and compaction that keeps the working
+  set small, so turns end sooner and the next one starts immediately.
+- **Steers the model to act and think efficiently** — likely more so than most
+  other coding harnesses: tight tool contracts, a DSML leak guard, guardrails
+  against repeated calls, and prompts tuned for local models all push the agent
+  toward fewer, better steps instead of thrashing.
+
 ## Prerequisites
 
 cucode runs on [Bun](https://bun.com). Install it from
@@ -104,3 +117,19 @@ bun run tests/tui-smoke.ts     # mock-provider TUI integration check
 
 The full list of smoke checks is in [Development](docs/development.md). The live
 smoke test (`tests/smoke.ts`) needs the local provider running.
+
+## How does it compare? Tell us
+
+Real setups are the best benchmark. If you run cucode alongside other coding
+harnesses, open a
+[GitHub issue](https://github.com/Zethalion/cucode/issues) with your
+side-by-side report — please include:
+
+- **Hardware** you ran on (CPU, RAM, GPU/VRAM if any)
+- **OS** and terminal
+- **Engine / provider(s)** (e.g. llama.cpp, vLLM, hosted API) and **model(s)**
+  with quantization/context settings
+- What you observed: speed, token use, RAM, and how the agent behaved
+
+Comparison reports from cucode users are what will make these claims
+meaningful — every data point helps.
