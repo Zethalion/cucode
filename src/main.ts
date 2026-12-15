@@ -2205,6 +2205,7 @@ function startModelDetection(force = false): Promise<string | null> {
       return null;
     }
     if (name === current) return name;
+    debugCall(config, "api", "model_adopted", { from: current, to: name });
     config.model = name;
     saveConfig(config);
     const field = state.menu?.groups

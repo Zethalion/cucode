@@ -529,7 +529,11 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
           messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
           repeatPenalty = Math.max(repeatPenalty, 1.1);
           if (result.loopAborted === "reasoning_cap") templateKwargs = { thinking_mode: "chat" };
-          debugCall(config, "stream", "retry", { attempt: attempt + 1, repeatPenalty });
+          debugCall(config, "stream", "retry", {
+            attempt: attempt + 1,
+            repeatPenalty,
+            ...(templateKwargs ? { chatTemplateKwargs: templateKwargs } : {}),
+          });
           continue;
         }
         return result;
@@ -630,7 +634,11 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
         repeatPenalty = Math.max(repeatPenalty, 1.1);
         if (result.loopAborted === "reasoning_cap") templateKwargs = { thinking_mode: "chat" };
-        debugCall(config, "stream", "retry", { attempt: attempt + 1, repeatPenalty });
+        debugCall(config, "stream", "retry", {
+          attempt: attempt + 1,
+          repeatPenalty,
+          ...(templateKwargs ? { chatTemplateKwargs: templateKwargs } : {}),
+        });
         continue;
       }
       return result;
