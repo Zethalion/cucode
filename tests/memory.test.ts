@@ -57,6 +57,21 @@ describe("cross-session memory store", () => {
     expect(block).toContain("pinned");
   });
 
+  test("duplicate content merges into the existing row", () => {
+    const before = memory.countMemories();
+    const first = memory.addMemory({ content: "Say it once", kind: "note" });
+    const again = memory.addMemory({ content: "  say it ONCE  ", kind: "note", pin: true });
+    expect(again.id).toBe(first.id);
+    expect(memory.countMemories()).toBe(before + 1);
+    expect(memory.getMemory(first.id)?.pinned).toBe(1);
+
+    // Rendering also dedupes legacy duplicates already in the store: feed
+    // the same rows twice and the text must appear exactly once.
+    const rows = memory.listMemories();
+    const block = memory.renderMemoryBlock(4000, [...rows, ...rows]);
+    expect(block.split("Say it once").length - 1).toBe(1);
+  });
+
   test("search is case-insensitive and covers tags and kinds", () => {
     expect(memory.searchMemories("PROVIDER").length).toBe(1);
     expect(memory.searchMemories("env").length).toBe(1);

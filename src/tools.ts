@@ -69,17 +69,17 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "read_file",
       description:
-        "Read a UTF-8 text file and return numbered lines. Paths are relative to the workspace. Image files (png/jpg/...) always show a clickable thumbnail to the user and return a measured content summary (dimensions, brightness, dominant colors); with image vision on the picture is attached too — first a low-res overview, then pull a high-res crop with the crop argument to inspect any point of interest.",
+        "Read a UTF-8 text file and return numbered lines. Images show the user a thumbnail and return a measured summary (dimensions, brightness, dominant colors); a low-res copy is attached for vision — re-read with crop and/or maxSide for high-res detail of a region.",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "File path, relative to the workspace or absolute." },
+          path: { type: "string", description: "File path." },
           offset: { type: "integer", description: "1-based first line to read. Default 1." },
-          limit: { type: "integer", description: "Maximum number of lines to read. Default 200." },
+          limit: { type: "integer", description: "Maximum lines. Default 200." },
           crop: {
             type: "object",
             description:
-              "Images only: source-pixel region to inspect at full detail (a second, high-res look at a point of interest). x,y = top-left, w,h = size in source pixels; keep the aspect ratio roughly square and inside the image bounds.",
+              "Images only: source-pixel region {x,y,w,h} (top-left + size) to view at full detail; keep it roughly square and inside the image.",
             properties: {
               x: { type: "integer" },
               y: { type: "integer" },
@@ -90,8 +90,7 @@ export const TOOL_DEFINITIONS = [
           },
           maxSide: {
             type: "integer",
-            description:
-              "Images only: long side in pixels of the attached picture (128-1536), overriding the default tier — e.g. 256 for a very cheap thumbnail read, or 1536 for extra detail. Combine with crop to control a region's exact resolution.",
+            description: "Images only: long side in px of the attached picture (128-1536), overriding the default tier.",
           },
         },
         required: ["path"],
@@ -106,7 +105,7 @@ export const TOOL_DEFINITIONS = [
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "File path, relative to the workspace or absolute." },
+          path: { type: "string", description: "File path." },
           content: { type: "string", description: "Full file content to write." },
         },
         required: ["path", "content"],
@@ -121,7 +120,7 @@ export const TOOL_DEFINITIONS = [
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "File path, relative to the workspace or absolute." },
+          path: { type: "string", description: "File path." },
           old_string: { type: "string", description: "Exact text to replace." },
           new_string: { type: "string", description: "Replacement text." },
           replace_all: { type: "boolean", description: "Replace every occurrence. Default false." },
@@ -182,13 +181,13 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "shell",
       description:
-        "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code. Several tool calls issued together run in parallel (up to 16 tasks at once, shared with every other tool kind); commands that do not finish within a few seconds move to the background automatically, and anything beyond the cap stacks in a queue until a slot frees. Background output arrives later as a system message, so do not re-run a command you have already backgrounded.",
+        "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code. Parallel tool calls run up to 16 at once; commands slower than a few seconds move to the background automatically (their output arrives later as a system message — never re-run a backgrounded command); calls beyond the cap queue until a slot frees.",
       parameters: {
         type: "object",
         properties: {
           command: { type: "string", description: "Command to execute." },
-          shell: { type: "string", enum: ["bash", "pwsh"], description: "Override the configured shell for this command." },
-          timeout: { type: "integer", description: "Timeout in milliseconds. Default 30000. Backgrounded jobs get at least 10 minutes." },
+          shell: { type: "string", enum: ["bash", "pwsh"], description: "Override the configured shell." },
+          timeout: { type: "integer", description: "Timeout in ms. Default 30000; backgrounded jobs get >=10 min." },
         },
         required: ["command"],
       },
@@ -199,7 +198,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "remember",
       description:
-        "Save a fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db). It is injected into future sessions' system prompts. Do not store anything the repo already records. Internal tool: call it silently, without mentioning memory mechanics in your reply.",
+        "Save a durable fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db), injected into future sessions' system prompts. Do not store anything the repo already records.",
       parameters: {
         type: "object",
         properties: {
@@ -222,7 +221,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "recall",
       description:
-        "Search the cross-session memory store. The most relevant memories are already in the system prompt; use this to dig for older ones. Internal tool: call it silently, without mentioning memory mechanics in your reply.",
+        "Search the cross-session memory store for older records; the most relevant ones are already in the system prompt.",
       parameters: {
         type: "object",
         properties: {
@@ -243,7 +242,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "skill",
       description:
-        "Load one skill's full instructions on demand. The system prompt keeps only a compact index of skills (name + description); call this with the exact name when a task clearly matches an available skill, then follow the returned instructions. Internal tool: load silently, never narrate skill mechanics.",
+        "Load one skill's full instructions on demand. The system prompt carries only a compact index (name + description); call with the exact name when a task clearly matches an available skill, then follow the returned instructions.",
       parameters: {
         type: "object",
         properties: {

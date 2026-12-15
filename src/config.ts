@@ -109,6 +109,18 @@ export const DEFAULT_MAX_TOOL_CALLS = 24;
 
 const DEFAULT_SYSTEM_PROMPT = [
   "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
+  "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
+  "Tool paths are workspace-relative or absolute; omit a directory argument to use the current one.",
+  "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
+  "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
+  "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
+].join(" ");
+
+// The pre-compaction default, kept only so loadConfig can upgrade saved configs
+// that still hold it verbatim (a saved prompt the user edited by hand is left
+// alone).
+const LEGACY_SYSTEM_PROMPT = [
+  "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
   "You can read files, write files, list directories, search with glob/grep, edit files, and run commands with Git Bash or pwsh.",
   "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
   "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
@@ -198,7 +210,9 @@ export function loadConfig(): Config {
         config.maxContext = Math.floor(saved.maxContext);
       }
       if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
-      if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) config.systemPrompt = saved.systemPrompt;
+      if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) {
+        config.systemPrompt = saved.systemPrompt === LEGACY_SYSTEM_PROMPT ? DEFAULT_SYSTEM_PROMPT : saved.systemPrompt;
+      }
       if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
       if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
       if (saved.shellMode === "auto" || saved.shellMode === "confirm") config.shellMode = saved.shellMode;

@@ -141,6 +141,21 @@ export function addMemory(input: MemoryInput): MemoryRow {
   if (!content) throw new Error("memory content is empty");
   const kind = guardKind(input.kind ?? "note");
   const stamp = now();
+  // Same text twice is one memory: merge into the existing row (bump
+  // updated, honour a late pin) instead of stacking duplicates that each
+  // eat a slice of the injection budget.
+  const norm = content.replace(/\s+/g, " ").toLowerCase();
+  const twin = listMemories().find((r) => r.content.replace(/\s+/g, " ").toLowerCase() === norm);
+  if (twin) {
+    getDb().run("update memories set updated=?, pinned=max(pinned, ?) where id=?", [
+      stamp,
+      input.pin ? 1 : 0,
+      twin.id,
+    ]);
+    logEvent(twin.id, "add merged duplicate");
+    syncMemoryMd();
+    return mustRow(twin.id);
+  }
   const statement = getDb().run(
     "insert into memories(kind,title,content,tags,source,pinned,created,updated) values(?,?,?,?,?,?,?,?)",
     [
@@ -336,6 +351,8 @@ export function syncMemoryMd(): void {
 /**
  * Build the block injected into the system prompt. Pinned first, then most recently
  * updated, and the whole block is capped so the store can never crowd out the task.
+ * Exact-duplicate contents (same text, whitespace/case aside) render once — the
+ * first copy in pinned-first order wins — so duplicates cannot eat the budget.
  */
 export function renderMemoryBlock(maxChars: number, rows = listMemories()): string {
   const limit = Math.max(0, Math.floor(maxChars));
@@ -348,10 +365,18 @@ export function renderMemoryBlock(maxChars: number, rows = listMemories()): stri
 
   if (limit < header.length + 40) return "";
 
+  const seen = new Set<string>();
+  const unique = rows.filter((r) => {
+    const norm = r.content.replace(/\s+/g, " ").trim().toLowerCase();
+    if (seen.has(norm)) return false;
+    seen.add(norm);
+    return true;
+  });
+
   const parts = [header];
   let shown = 0;
 
-  for (const r of rows) {
+  for (const r of unique) {
     const tags = r.tags ? ` (${r.tags.split(",").map((t) => `#${t}`).join(" ")})` : "";
     const title = r.title ? `${r.title}: ` : "";
     const line = `- [${r.kind}${r.pinned ? "/pinned" : ""}] ${title}${r.content
@@ -362,7 +387,7 @@ export function renderMemoryBlock(maxChars: number, rows = listMemories()): stri
     shown += 1;
   }
 
-  const hidden = rows.length - shown;
+  const hidden = unique.length - shown;
   if (hidden > 0) {
     parts.push(`(${hidden} more memor${hidden === 1 ? "y" : "ies"} not shown — /memory list)`);
   }
