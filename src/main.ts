@@ -682,8 +682,10 @@ function sessionTabLabel(st: AppState): string {
 function headerTabs(): TabInfo[] {
   // Count running background jobs per owning tab so the session tab itself
   // advertises them (spinner + ·$N): open that tab to monitor the work.
+  // Finished jobs keep their subtask tab open but no longer count here.
   const jobCounts = new Map<AppState, number>();
-  for (const { owner } of shellJobs.values()) {
+  for (const { job, owner } of shellJobs.values()) {
+    if (job.done) continue;
     jobCounts.set(owner, (jobCounts.get(owner) ?? 0) + 1);
   }
   const list: TabInfo[] = tabs.map((t, i) => ({
@@ -704,7 +706,9 @@ function headerTabs(): TabInfo[] {
       jobId: job.id,
       owner: ownerIndex,
       active: false,
-      streaming: true,
+      // Spinner while the process runs; a finished one sits still until the
+      // user closes its tab.
+      streaming: !job.done,
     });
   }
   return list;
@@ -1551,14 +1555,19 @@ function drawNow(): void {
     overwrite: state.overwrite,
     cursorBlinkOn,
     streaming: state.streaming,
-    activeJobs: shellJobs.size,
+    activeJobs: runningShellJobCount(),
     jobs: [...shellJobs.values()]
       .filter((entry) => entry.owner === state)
       .map(({ job }) => ({
         id: job.id,
         command: job.command,
         tail: job.tail,
-        elapsedS: Math.max(0, Math.round((Date.now() - job.startedAt) / 1000)),
+        // Elapsed time freezes at the exit moment for finished jobs.
+        elapsedS: Math.max(
+          0,
+          Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000),
+        ),
+        done: job.done,
       })),
     scrollOffset: state.scrollOffset,
     queueCount: state.queue.length,
@@ -3070,6 +3079,8 @@ function handleMouse(key: {
         else if (region.tabIndex !== undefined) closeTab(region.tabIndex);
       } else if (region.tabIndex !== undefined) {
         switchTab(region.tabIndex);
+      } else if (region.jobId !== undefined) {
+        focusShellTab(region.jobId);
       } else if (region.ownerIndex !== undefined) {
         switchTab(region.ownerIndex);
       }
@@ -5166,8 +5177,12 @@ function onShellBackgrounded(job: ShellJob, owner: AppState = state): void {
   shellJobs.set(job.id, { job, owner });
   drawNow();
   void job.finished.then(() => {
-    shellJobs.delete(job.id);
+    // The tab is NOT dropped here: a finished subtask stays open (still
+    // listed in the header and the monitor strip, elapsed time frozen)
+    // until the user closes it with its ×. Only a job the user already
+    // killed leaves the map — killShellJob removed it.
     if (job.killed) {
+      shellJobs.delete(job.id);
       drawNow();
       return;
     }
@@ -5188,11 +5203,42 @@ function onShellBackgrounded(job: ShellJob, owner: AppState = state): void {
   });
 }
 
-/** The user closed a subtask tab: terminate the process, drop the tab. */
+/** Background jobs still running (finished ones keep their tab, not the spinner). */
+function runningShellJobCount(): number {
+  let n = 0;
+  for (const { job } of shellJobs.values()) if (!job.done) n += 1;
+  return n;
+}
+
+/**
+ * Click on a shell subtask tab's body: jump to the owning session and show
+ * its live end (monitor strip + the job's result once delivered). When the
+ * owner is already active the click still scrolls to the bottom, so the tab
+ * always answers.
+ */
+function focusShellTab(id: number): void {
+  const entry = shellJobs.get(id);
+  if (!entry) return;
+  const ownerIndex = tabs.indexOf(entry.owner);
+  if (ownerIndex < 0) return;
+  if (ownerIndex !== activeTab) {
+    switchTab(ownerIndex);
+    return;
+  }
+  entry.owner.scrollOffset = 0;
+  drawNow();
+}
+
+/** The user closed a subtask tab: terminate a running process, drop the tab. */
 function killShellJob(id: number): void {
   const entry = shellJobs.get(id);
   if (!entry) return;
   shellJobs.delete(id);
+  if (entry.job.done) {
+    info(`Closed shell ${id}.`);
+    drawNow();
+    return;
+  }
   entry.job.kill();
   info(`Stopped shell ${id}.`);
   drawNow();
@@ -5881,7 +5927,7 @@ function start(): void {
   // The render cache makes each tick a single-row update; unref keeps the
   // timer from holding the process open.
   const spinnerTick = setInterval(() => {
-    if (state.streaming || state.compacting || shellJobs.size > 0) drawNow();
+    if (state.streaming || state.compacting || runningShellJobCount() > 0) drawNow();
   }, 150);
   spinnerTick.unref?.();
 

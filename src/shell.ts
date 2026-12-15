@@ -313,6 +313,9 @@ export interface ShellJob {
   tail: string;
   /** Date.now() at spawn; the monitor shows elapsed time from this. */
   startedAt: number;
+  /** Date.now() when the process exited; 0 while running. The monitor
+   * freezes the elapsed readout at this point for finished jobs. */
+  endedAt: number;
   /** Terminate the process; the finished promise still settles (exit code). */
   kill(): void;
 }
@@ -352,6 +355,7 @@ export function startShell(
     killed: false,
     tail: "",
     startedAt: Date.now(),
+    endedAt: 0,
     kill() {
       job.killed = true;
       try {
@@ -424,6 +428,7 @@ export function startShell(
 
     job.result = `exit ${exitCode}\n${truncate(parts.join("\n"), maxOutputChars)}`;
     job.done = true;
+    job.endedAt = Date.now();
     return job.result;
   });
 

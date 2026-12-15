@@ -78,6 +78,11 @@ await wait(4000); // sleep 3 finished; output delivered as a new turn
 const finalClean = clean(output);
 const delivered = finalClean.includes("late-output");
 const modelSawBoth = finalClean.includes("bg=true out=true");
+// The subtask tab must survive the job: a finished shell keeps its header
+// tab (static "$" mark + close ×) until the user closes it. The transcript
+// renders the same command as `shell(command="...")` and the monitor strip
+// as `$ shell N · ...`, so "$ sleep 3" only ever matches the header tab.
+const tabStillOpen = finalClean.includes("$ sleep 3");
 
 proc.terminal!.write("/quit\r");
 await proc.exited;
@@ -87,6 +92,7 @@ console.log("--- checks ---");
 console.log("model told command was backgrounded:", toldBackground);
 console.log("late output delivered into chat:", delivered);
 console.log("model saw note + output:", modelSawBoth);
+console.log("finished shell tab stays open until closed:", tabStillOpen);
 
 export {};
-process.exit(toldBackground && delivered && modelSawBoth ? 0 : 1);
+process.exit(toldBackground && delivered && modelSawBoth && tabStillOpen ? 0 : 1);

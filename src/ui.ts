@@ -54,7 +54,8 @@ export interface ClickRegion {
   memoryAction?: "new" | "edit" | "del" | "pin" | "close";
   /** Header tab strip: index of the session tab this region switches to. */
   tabIndex?: number;
-  /** Header tab strip: shell job id (the × on a subtask tab kills it). */
+  /** Header tab strip: shell job id (body click focuses the job, the × on a
+   * subtask tab kills a running one or closes a finished one). */
   jobId?: number;
   /** Header tab strip: session tab that owns a subtask (body click switches). */
   ownerIndex?: number;
@@ -228,8 +229,9 @@ export interface ScreenState {
   queueCount: number;
   /** Merged queued message shown as a strip above the input box. */
   queued?: string | null;
-  /** Running background shell jobs of the active tab: live monitor strip. */
-  jobs?: { id: number; command: string; tail: string; elapsedS: number }[];
+  /** Background shell jobs of the active tab: live monitor strip. Finished
+   * ones stay listed (tab open) until the user closes their tab. */
+  jobs?: { id: number; command: string; tail: string; elapsedS: number; done?: boolean }[];
   confirm: string | null;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
@@ -2084,9 +2086,11 @@ function renderQueued(queued: string, cols: number): string[] {
 }
 
 /**
- * Live monitor strip for the background shell jobs owned by the active tab:
- * one line per job with its command, elapsed seconds and the last output
- * line seen so far. Opening the tab that runs a job is how you watch it.
+ * Live monitor strip for the background shell jobs of the active tab: one
+ * line per job with its command, elapsed seconds and the last output line
+ * seen so far. Opening the tab that owns a job is how you watch it. A
+ * finished job stays on the strip (green, elapsed time frozen at its exit)
+ * until the user closes its tab.
  */
 function renderJobMonitor(
   jobs: NonNullable<ScreenState["jobs"]>,
@@ -2096,10 +2100,10 @@ function renderJobMonitor(
   for (const job of jobs.slice(0, 3)) {
     const command = truncatePlain(job.command.replace(/\s+/g, " "), 30);
     const tail = job.tail || "(no output yet)";
-    const line =
-      `\x1b[33m$ shell ${job.id}${RESET}` +
-      `\x1b[90m · ${command} · ${job.elapsedS}s${RESET}` +
-      `  ↳ \x1b[37m${tail}${RESET}`;
+    const head = job.done
+      ? `\x1b[92m$ shell ${job.id}${RESET}\x1b[90m · ${command} · done ${job.elapsedS}s${RESET}`
+      : `\x1b[33m$ shell ${job.id}${RESET}\x1b[90m · ${command} · ${job.elapsedS}s${RESET}`;
+    const line = `${head}  ↳ \x1b[37m${tail}${RESET}`;
     out.push(fitVisible(line, cols));
   }
   if (jobs.length > 3) {

@@ -54,8 +54,9 @@ try {
   await wait(500);
   check("wordmark click opened the menu", output.includes("[Connection]"));
 
-  // Walk to the About tab (last group) with the right arrow.
-  for (let i = 0; i < 6; i += 1) {
+  // Walk to the About tab (last group) with the right arrow: press until it
+  // shows, so the check survives future config-menu groups being added.
+  for (let i = 0; i < 10 && !output.includes("[About]"); i += 1) {
     proc.terminal!.write("\x1b[C");
     await wait(120);
   }

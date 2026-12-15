@@ -45,6 +45,17 @@ describe("background job monitor strip", () => {
     expect(text).toContain("↳ PASS 12 tests");
   });
 
+  test("finished jobs stay on the strip, green with a frozen done time", () => {
+    const screen = renderScreen({
+      ...base,
+      jobs: [{ id: 9, command: "bun test", tail: "ALL GREEN", elapsedS: 12, done: true }],
+    });
+    expect(screen.lines.join("\n")).toContain("\x1b[92m$ shell 9");
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("done 12s");
+    expect(text).toContain("↳ ALL GREEN");
+  });
+
   test("no strip when no jobs run", () => {
     const screen = renderScreen(base);
     expect(screen.lines.map(strip).join("\n")).not.toContain("$ shell");

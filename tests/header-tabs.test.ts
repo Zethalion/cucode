@@ -21,6 +21,20 @@ describe("header tab strip", () => {
     expect(plain).toContain("o chat ×");
   });
 
+  test("a finished shell subtask tab stays in the strip with a static $ mark", () => {
+    const running: TabInfo = {
+      kind: "shell", label: "bun test", jobId: 1, owner: 0, active: false, streaming: true,
+    };
+    const done: TabInfo = {
+      kind: "shell", label: "sleep 3", jobId: 2, owner: 0, active: false, streaming: false,
+    };
+    const { line } = renderHeaderTabs([session("chat", 0), running, done], 100);
+    const plain = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    // Finished jobs keep their tab (closeable with ×) but stop spinning.
+    expect(plain).toContain("$ sleep 3 ×");
+    expect(plain).toMatch(/[⠁-⣿] bun test/);
+  });
+
   test("fits: no arrows, bold + button right of the tabs", () => {
     const { line, regions } = renderHeaderTabs([session("first", 0), session("second", 1)], 100);
     const actions = regions.map((r) => r.action).filter(Boolean);
