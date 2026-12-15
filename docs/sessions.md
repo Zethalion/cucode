@@ -129,12 +129,21 @@ conversation — unless the user opened the pane at some point, in which case
 the tab stays (with elapsed time frozen) until they close it with its `×`.
 
 A session tab that is running background shell jobs advertises them: spinner
-mark plus a `·$N` count on its label. While jobs run, a live strip also sits
+mark plus a `·$N` count on its label. While jobs exist, a live strip also sits
 above the input box, one line per job:
-`$ shell 7 · <command> · 42s  ↳ <last output line>` (the command shown without
-its `cd` boilerplate). The strip refreshes as the job prints and disappears
-when the last job finishes; its result then lands in the chat (or at the next
-step boundary if a turn is still running).
+`$ shell 7 · <task> · 42s  ↳ <last output line>` (the command shown without
+its `cd` boilerplate). Only the **three newest** jobs get lines — a long
+session accumulates dozens of finished ones, and the oldest are the least
+interesting — with the rest counted on a summary row above:
+`… +31 earlier jobs`. The strip refreshes as a job prints; a finished job's
+result lands in the chat (or at the next step boundary if a turn is still
+running).
+
+That summary row also carries a **`[ clear N completed ]`** chip whenever
+finished jobs are still listed: clicking it drops every done job's strip line
+and header tab in one go (running jobs stay — they are stopped one by one with
+their own `×`), and confirms with `Cleared N completed shells.` on the status
+row.
 
 ## Naming
 

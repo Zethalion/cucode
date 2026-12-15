@@ -125,6 +125,19 @@ await wait(500);
 const back = await screenNow();
 check("Esc returns to the conversation", !back.all.includes("Press Esc or click a session tab to go back"), back.all.slice(0, 300));
 
+// The strip's chip sweeps every finished subtask of the tab in one click.
+const swept = await screenNow();
+check("the strip offers a sweep chip", swept.all.includes("[ clear 1 completed ]"), swept.all.slice(-400));
+// The full redraw positions rows absolutely (no newlines to count), so the
+// chip's row comes from the fixed layout: status 30, input 29, strip (one job
+// line + the summary row) 27-28. The chip starts at column 3.
+const chipRow = 30 - 1 - 1 - 2 + 1;
+proc.terminal!.write(`\x1b[<0;5;${chipRow}M\x1b[<0;5;${chipRow}m`);
+await wait(600);
+const cleared = await screenNow();
+check("the chip clears the finished tab", !cleared.head.includes("echo A ×"), cleared.head);
+check("the chip confirms", clean(output).includes("Cleared 1 completed shell"));
+
 proc.terminal!.write("/quit\r");
 // Never let a stuck child hang the suite: /quit should exit within a second.
 await Promise.race([

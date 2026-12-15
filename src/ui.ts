@@ -36,6 +36,8 @@ export interface ClickRegion {
   entryIndex: number;
   /** Set on the status row's tok/s segment: clicking toggles live/avg. */
   speedToggle?: boolean;
+  /** Set on the job strip's "clear completed" chip: sweeps finished jobs. */
+  jobClear?: boolean;
   /** Set on the status row's shell segment: clicking opens the shell picker. */
   shellPick?: boolean;
   /** Set on a shell-picker option row: clicking selects that shell. */
@@ -2160,31 +2162,60 @@ function renderQueued(queued: string, cols: number): string[] {
   return out;
 }
 
+interface JobMonitorRender {
+  lines: string[];
+  /** Column span of the "clear completed" chip, on the strip's first row. */
+  clear: { xStart: number; xEnd: number } | null;
+}
+
 /**
- * Live monitor strip for the background shell jobs of the active tab: one
- * line per job with its command, elapsed seconds and the last output line
- * seen so far. Opening the tab that owns a job is how you watch it. A
- * finished job stays on the strip (green, elapsed time frozen at its exit)
- * until the user closes its tab.
+ * Live monitor strip for the background shell jobs of the active tab: at most
+ * three job lines — the NEWEST ones, since a long session accumulates dozens
+ * of finished jobs and the oldest are the least interesting — each with its
+ * task, elapsed seconds and the last output line seen so far. The jobs that
+ * do not fit are counted on a summary row above them, which also carries a
+ * `clear completed` chip whenever finished jobs are still listed: one click
+ * sweeps every done job's strip line and header tab (running ones stay).
+ * A finished job otherwise stays on the strip (green, elapsed time frozen at
+ * its exit) until the user closes its tab.
  */
 function renderJobMonitor(
   jobs: NonNullable<ScreenState["jobs"]>,
   cols: number,
-): string[] {
-  const out: string[] = [];
-  for (const job of jobs.slice(0, 3)) {
+): JobMonitorRender {
+  const shown = jobs.slice(-3);
+  const earlier = jobs.length - shown.length;
+  const completed = jobs.filter((job) => job.done).length;
+  const lines: string[] = [];
+  let clear: { xStart: number; xEnd: number } | null = null;
+
+  // Summary row: how many older jobs scrolled off, plus the sweep button.
+  if (earlier > 0 || completed > 0) {
+    let line = "\x1b[90m  ";
+    let x = 3; // the two leading spaces occupy columns 1-2
+    if (earlier > 0) {
+      const text = `\u2026 +${earlier} earlier job${earlier > 1 ? "s" : ""}  `;
+      line += text;
+      x += displayWidth(text);
+    }
+    if (completed > 0) {
+      const text = `[ clear ${completed} completed ]`;
+      line += `\x1b[0m\x1b[90m[\x1b[37m\x1b[1m clear ${completed} completed \x1b[22m\x1b[90m]`;
+      clear = { xStart: x, xEnd: x + displayWidth(text) - 1 };
+    }
+    lines.push(fitVisible(`${line}${RESET}`, cols));
+  }
+
+  for (const job of shown) {
     const command = truncatePlain(shellCommandSummary(job.command), 30);
     const tail = job.tail || "(no output yet)";
     const head = job.done
       ? `\x1b[92m$ shell ${job.id}${RESET}\x1b[90m · ${command} · done ${job.elapsedS}s${RESET}`
       : `\x1b[33m$ shell ${job.id}${RESET}\x1b[90m · ${command} · ${job.elapsedS}s${RESET}`;
     const line = `${head}  ↳ \x1b[37m${tail}${RESET}`;
-    out.push(fitVisible(line, cols));
+    lines.push(fitVisible(line, cols));
   }
-  if (jobs.length > 3) {
-    out.push(`\x1b[90m  ${truncatePlain(`\u2026 +${jobs.length - 3} more job(s)`, cols - 2)}${RESET}`);
-  }
-  return out;
+  return { lines, clear };
 }
 
 export function renderScreen(state: ScreenState): {
@@ -2360,7 +2391,10 @@ export function renderScreen(state: ScreenState): {
   const queueLines = state.queued?.trim() ? renderQueued(state.queued, cols) : [];
   // Background jobs of this tab get a live strip between the transcript and
   // the queue/input area; the spinner tick redraws it as output arrives.
-  const jobLines = state.jobs?.length ? renderJobMonitor(state.jobs, cols) : [];
+  const jobStrip = state.jobs?.length
+    ? renderJobMonitor(state.jobs, cols)
+    : { lines: [] as string[], clear: null };
+  const jobLines = jobStrip.lines;
   // The tool-shell picker (opened by clicking the status shell segment)
   // sits directly above the input box; the transcript gives up those rows.
   const pick = state.shellPick ? renderShellPick(state.shellPick.index, cols) : null;
@@ -2450,7 +2484,20 @@ export function renderScreen(state: ScreenState): {
     }
   }
   while (lines.length < beforeInput) lines.push("");
+  // The strip's summary row carries the "clear completed" chip: register it
+  // as a click target on that row.
+  const jobTop = lines.length + 1; // 1-based row of the strip's first line
   for (const line of jobLines) lines.push(line);
+  if (jobStrip.clear) {
+    clickRegions.push({
+      start: jobTop,
+      end: jobTop,
+      xStart: jobStrip.clear.xStart,
+      xEnd: jobStrip.clear.xEnd,
+      entryIndex: -1,
+      jobClear: true,
+    });
+  }
   for (const line of queueLines) lines.push(line);
   if (pick) {
     const pickTop = lines.length; // 0-based row of the picker's top border

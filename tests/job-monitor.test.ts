@@ -66,20 +66,53 @@ describe("background job monitor strip", () => {
     expect(screen.lines.map(strip).join("\n")).not.toContain("$ shell");
   });
 
-  test("many jobs collapse to three lines plus a count", () => {
+  test("many jobs collapse to the three newest plus a count", () => {
     const screen = renderScreen({
       ...base,
       activeJobs: 5,
       jobs: Array.from({ length: 5 }, (_, i) => ({
         id: i,
         command: `cmd${i}`,
-        tail: "",
+        tail: `out${i}`,
         elapsedS: i,
       })),
     });
     const text = screen.lines.map(strip).join("\n");
-    expect(text).toContain("… +2 more job(s)");
-    expect(text).toContain("(no output yet)");
+    // A long session would otherwise be pinned to its first three jobs.
+    expect(text).toContain("… +2 earlier jobs");
+    expect(text).toContain("$ shell 4");
+    expect(text).toContain("out4");
+    expect(text).not.toContain("$ shell 0");
+    expect(text).not.toContain("out0");
+  });
+
+  test("finished jobs offer a one-click sweep", () => {
+    const screen = renderScreen({
+      ...base,
+      jobs: [
+        { id: 1, command: "sleep 1", tail: "", elapsedS: 1, done: true },
+        { id: 2, command: "bun test", tail: "PASS", elapsedS: 3 },
+        { id: 3, command: "bun run build", tail: "built", elapsedS: 2, done: true },
+      ],
+    });
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("[ clear 2 completed ]");
+    const region = screen.clickRegions.find((r) => r.jobClear);
+    expect(region).toBeDefined();
+    // The chip sits on the strip's first row, above the job lines.
+    expect(region!.start).toBe(region!.end);
+    expect(region!.xEnd).toBeGreaterThanOrEqual(region!.xStart!);
+  });
+
+  test("no sweep chip while every job still runs", () => {
+    const screen = renderScreen({
+      ...base,
+      activeJobs: 1,
+      jobs: [{ id: 1, command: "sleep 5", tail: "", elapsedS: 2 }],
+    });
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).not.toContain("clear");
+    expect(screen.clickRegions.some((r) => r.jobClear)).toBe(false);
   });
 
   test("the strip costs the transcript rows, not the input box", () => {

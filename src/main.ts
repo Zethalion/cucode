@@ -3498,6 +3498,12 @@ function handleTranscriptClick(x: number, y: number): void {
     return;
   }
 
+  // The job strip's chip sweeps every finished subtask of this tab at once.
+  if (region.jobClear) {
+    clearCompletedJobs();
+    return;
+  }
+
   // The shell segment on the status row opens (or dismisses) the picker.
   if (region.shellPick) {
     shellPick = shellPick ? null : { index: config.shell === "bash" ? 0 : 1 };
@@ -5451,6 +5457,24 @@ function exitJobView(st: AppState = state): boolean {
   st.scrollOffset = 0;
   drawNow();
   return true;
+}
+
+/**
+ * The strip's "clear completed" chip: drop every finished subtask of this
+ * tab in one click. Their results are already in the conversation, so the
+ * strip lines and header tabs are pure clutter by then; running jobs stay
+ * (they are killed one by one with their own ×, never swept).
+ */
+function clearCompletedJobs(st: AppState = state): void {
+  let n = 0;
+  for (const [id, entry] of shellJobs) {
+    if (entry.owner !== st || !entry.job.done) continue;
+    shellJobs.delete(id);
+    if (st.jobView === id) st.jobView = null;
+    n += 1;
+  }
+  if (n) info(`Cleared ${n} completed shell${n === 1 ? "" : "s"}.`);
+  drawNow();
 }
 
 /** The user closed a subtask tab: terminate a running process, drop the tab. */
