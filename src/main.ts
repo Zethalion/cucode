@@ -330,6 +330,15 @@ interface AppState {
   titlePending: boolean;
   /** User exchanges the current auto-title was generated from (retry guard). */
   titleAtExchanges: number;
+  /**
+   * Memory ids the frozen prompt block was armed with at this tab's first
+   * render. The block re-renders (compaction, config save) only ever from
+   * these ids, so memories created after the tab started never enter it —
+   * they land at the end of the chat instead (see sessionMemoryIds).
+   */
+  memoryBlockIds: number[] | null;
+  /** Memory ids created during this tab's lifetime, kept out of the block. */
+  sessionMemoryIds: number[];
 }
 
 let config: Config = loadConfig();
@@ -453,6 +462,8 @@ function createState(name?: string): AppState {
     titleState: name?.trim() ? "manual" : "default",
     titlePending: false,
     titleAtExchanges: 0,
+    memoryBlockIds: null,
+    sessionMemoryIds: [],
   };
   st.tokensUsed = estimateContextTokens(st.messages);
   return st;
@@ -513,11 +524,18 @@ function logAction(event: string, data?: unknown): void {
  * therefore rendered at session start and re-rendered only when a
  * compaction rewrites the conversation anyway (or an explicit user command
  * like /system, /reload or a config save asks for it).
+ *
+ * The block is a session-start snapshot: the first render arms the tab with
+ * the ids present in the store, and every later re-render draws only from
+ * those ids. Memories created while the tab lives never enter the block —
+ * they land at the end of the chat instead (memorySavedThisSession).
  */
-function systemPromptText(): string {
+function systemPromptText(st: AppState): string {
   let text = config.systemPrompt;
   if (config.memoryEnabled) {
-    const block = renderMemoryBlock(config.memoryMaxChars);
+    if (!st.memoryBlockIds) st.memoryBlockIds = listMemories().map((row) => row.id);
+    const armed = new Set(st.memoryBlockIds);
+    const block = renderMemoryBlock(config.memoryMaxChars, listMemories().filter((row) => armed.has(row.id)));
     if (block) text = `${text}\n\n${block}`;
   }
   // Skills ride as a compact name+description index only (three sections:
@@ -528,6 +546,25 @@ function systemPromptText(): string {
   return text;
 }
 
+/** One-line chat notice for a memory saved during the session. */
+function memoryChatNote(row: MemoryRow): string {
+  return `[memory #${row.id} saved this session: ${row.content.replace(/\s+/g, " ").trim()}]`;
+}
+
+/**
+ * A memory was created while this tab lives: record it so the frozen prompt
+ * block never absorbs it, and (for paths the model has not already seen,
+ * like /memory add) land a notice at the end of the chat. The remember tool
+ * result already sits in the transcript, so it only needs the record.
+ */
+function memorySavedThisSession(st: AppState, row: MemoryRow, announce = true): void {
+  if (!st.sessionMemoryIds.includes(row.id)) st.sessionMemoryIds.push(row.id);
+  if (!announce) return;
+  const text = memoryChatNote(row);
+  addEntry({ kind: "tool", text }, st);
+  st.messages.push({ role: "user", content: text });
+}
+
 /**
  * Rewrite a tab's system message — but only while it is safe for the
  * provider's prefix cache. Once the conversation has any user turn, the
@@ -536,15 +573,27 @@ function systemPromptText(): string {
  */
 function applySystemPrompt(st: AppState = state, force = false): void {
   if (!force && st.messages.some((message) => message.role === "user")) return;
-  st.messages[0] = { role: "system", content: systemPromptText() };
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 
 /** Re-arm the memory injection after a compaction (manual or automatic). */
 function memoryReinjectAfterCompact(st: AppState): void {
   // The conversation was just rewritten, so the prefix cache is gone
-  // regardless: rebuild the system message with the current store.
+  // regardless: rebuild the system message with the current store. The
+  // block stays the session-start snapshot (memoryBlockIds); memories the
+  // tab created since then are re-landed at the end of the compacted
+  // conversation, where the summary rewrite would otherwise have eaten
+  // them.
   applySystemPrompt(st, true);
+  const notes = st.sessionMemoryIds
+    .map((id) => getMemory(id))
+    .filter((row): row is MemoryRow => row !== null)
+    .map(memoryChatNote);
+  if (!notes.length) return;
+  const text = notes.join("\n");
+  addEntry({ kind: "tool", text }, st);
+  st.messages.push({ role: "user", content: text });
 }
 
 /**
@@ -621,7 +670,7 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
-  st.messages[0] = { role: "system", content: systemPromptText() };
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
   if (st === state) setMemorySource(record.name);
   st.entries = record.entries;
   st.pagedBase = record.pagedBase ?? 0;
@@ -834,7 +883,7 @@ function closeTab(i: number): void {
 /** `/new`: a fresh session in a NEW tab; the other tabs stay open. */
 function startNewSession(name?: string): void {
   const st = createState(name);
-  st.messages = [{ role: "system", content: systemPromptText() }];
+  st.messages = [{ role: "system", content: systemPromptText(st) }];
   st.tokensUsed = estimateContextTokens(st.messages);
   clearSessionEntries(st.session.id);
   openTab(st);
@@ -2975,6 +3024,9 @@ function memorySaveEdit(mm: MemoryManagerState): void {
       });
       savedId = rec.id;
       mm.notice = `Created #${savedId}.`;
+      // New records stay out of the frozen prompt block; they land at the
+      // end of the chat instead.
+      memorySavedThisSession(state, rec);
     } else {
       updateMemory(mm.editId, {
         kind: mm.editKind,
@@ -4757,7 +4809,12 @@ function handleSlash(line: string): void {
       return;
 
     case "clear":
-      state.messages = [{ role: "system", content: systemPromptText() }];
+      // A fresh conversation in the same tab: re-arm the memory snapshot so
+      // the block reflects the store as of now, and forget the old chat's
+      // end-of-session notices.
+      state.memoryBlockIds = null;
+      state.sessionMemoryIds = [];
+      state.messages = [{ role: "system", content: systemPromptText(state) }];
       state.entries = [];
       state.pagedBase = 0;
       clearSessionEntries(state.session.id);
@@ -5579,6 +5636,9 @@ function handleSlash(line: string): void {
             pin: parsed.pin,
           });
           memoryChanged("add", { id: saved.id, kind: saved.kind });
+          // Keep it out of the frozen block; land the notice at the end of
+          // the chat so the model still sees it on the next request.
+          memorySavedThisSession(state, saved);
           info(`Saved memory #${saved.id} [${saved.kind}]${saved.pinned ? " pinned" : ""}.`);
         } catch (error) {
           info(`memory: ${(error as Error).message}`);
@@ -6493,11 +6553,14 @@ async function runTurn(st: AppState = state): Promise<void> {
           outputLength: output.length,
           output: output.slice(0, 300),
         });
-        // Memory stays frozen in the system prompt while the session runs
-        // (prefix cache); a remember lands in the prompt at the next
-        // compaction or session start instead.
+        // Memories saved mid-session never enter the frozen prompt block
+        // (prefix cache): the tool result already lands at the end of the
+        // chat, and the id is recorded so compaction re-lands it there
+        // after the summary rewrite instead of folding it into the block.
         if (call.function.name === "remember" && !output.startsWith("Tool error")) {
-          applySystemPrompt(st);
+          const savedId = Number(/^Saved memory #(\d+)/.exec(output)?.[1] ?? "");
+          const row = Number.isInteger(savedId) && savedId > 0 ? getMemory(savedId) : null;
+          if (row) memorySavedThisSession(st, row, false);
           logAction("memory_change", { change: "tool_remember" });
           debugCall(config, "memory", "tool_remember", {});
         }
