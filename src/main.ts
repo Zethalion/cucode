@@ -9,7 +9,7 @@ import {
   GITHUB_URL,
   isNewer,
 } from "./about";
-import { detectContextSize } from "./provider";
+import { detectContextSize, detectProviderModel, listProviderModels } from "./provider";
 import {
   IMAGE_THUMB_H,
   IMAGE_THUMB_W,
@@ -50,7 +50,7 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, SKILL_STATES, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import { splitDiffBlock } from "./diff";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
@@ -129,12 +129,16 @@ import {
   renderTranscriptDetailed,
   rowUpdate,
   suggestionPopupHeight,
+  promptEditorLayout,
+  wrapPromptLines,
   type ClickRegion,
   type Entry,
   type FilePopupState,
   type MenuField,
   type MenuState,
   type MemoryManagerState,
+  type PromptEditorState,
+  type PromptLine,
   type ScrollbarInfo,
   type ScreenSelection,
   type SessionPopupState,
@@ -180,6 +184,7 @@ const SLASH_COMMANDS = [
   "reload",
   "menu",
   "model",
+  "models",
   "url",
   "key",
   "shell",
@@ -278,6 +283,8 @@ interface AppState {
   outputTokens: number;
   /** Memory manager popup (per-tab); null when closed. */
   memoryPopup: MemoryManagerState | null;
+  /** System-prompt edit window, opened from the config menu. */
+  promptEdit: PromptEditorState | null;
   /**
    * Context estimate of the messages sent with the current request, taken
    * right before each streamChat call. While streaming the status bar shows
@@ -423,6 +430,7 @@ function createState(name?: string): AppState {
     outputTokens: 0,
     promptTokens: 0,
     memoryPopup: null,
+    promptEdit: null,
     entriesRev: 0,
     pagedBase: 0,
     compacting: false,
@@ -1763,6 +1771,7 @@ function drawNow(): void {
     tabScroll,
     sessionPopup: state.sessionPopup,
     memoryPopup: state.memoryPopup,
+    promptEdit: state.promptEdit,
   });
 
   clickRegions = screen.clickRegions;
@@ -2090,6 +2099,32 @@ function startContextDetection(): void {
     info(`Context size detected from provider: ${size} tokens.`);
     drawNow();
   });
+  startModelDetection();
+}
+
+/**
+ * Ask the provider which model it actually serves and adopt that id, so a
+ * fresh install points straight at the loaded model instead of the
+ * baked-in default name. Only the untouched default (or an empty model)
+ * is replaced: a model picked by hand stays until the user changes it.
+ */
+function startModelDetection(force = false): Promise<string | null> {
+  const probedUrl = config.providerUrl;
+  return detectProviderModel(probedUrl).then((name) => {
+    if (!name || config.providerUrl !== probedUrl) return null;
+    const current = config.model.trim();
+    if (!force && current && current !== DEFAULT_MODEL) return null;
+    if (name === current) return name;
+    config.model = name;
+    saveConfig(config);
+    const field = state.menu?.groups
+      .flatMap((g) => g.fields)
+      .find((f) => f.key === "model");
+    if (field) field.value = name;
+    info(`Model detected from provider: ${name}.`);
+    drawNow();
+    return name;
+  });
 }
 
 function startUpdateCheck(): void {
@@ -2208,7 +2243,7 @@ function openMenu(): void {
             key: "systemPrompt",
             label: "System prompt",
             value: config.systemPrompt,
-            hint: "The instructions every session starts with (/system). Free text: Backspace and typing edit it, Enter saves, Esc discards. Memory is appended on top.",
+            hint: "The instructions every session starts with (/system). Space or a click opens an edit window with the whole text selected, ready to copy/paste; Enter there applies it back to this row, Enter in the menu saves. Memory is appended on top.",
           },
           {
             key: "reasoningInContext",
@@ -2380,16 +2415,24 @@ function openMenu(): void {
           {
             key: "maxSteps",
             label: "Max steps",
-            value: String(config.maxSteps),
-            numeric: { min: 1, max: 200 },
-            hint: "Hard cap on tool-call rounds per prompt. A turn stops with a notice when it is reached, so a stuck loop cannot run forever.",
+            value: config.maxSteps > 0 ? String(config.maxSteps) : "unlimited",
+            numeric: {
+              min: 1,
+              max: 200,
+              unlimited: config.maxSteps > 0 ? config.maxSteps : DEFAULT_MAX_STEPS,
+            },
+            hint: "Hard cap on tool-call rounds per prompt. A turn stops with a notice when it is reached, so a stuck loop cannot run forever. Space toggles 'unlimited' (no cap); typing a number sets the limit again.",
           },
           {
             key: "maxToolCalls",
             label: "Max tool calls",
-            value: String(config.maxToolCalls),
-            numeric: { min: 1, max: 200 },
-            hint: "Cap on individual tool calls inside one assistant step (parallel calls count separately from steps).",
+            value: config.maxToolCalls > 0 ? String(config.maxToolCalls) : "unlimited",
+            numeric: {
+              min: 1,
+              max: 200,
+              unlimited: config.maxToolCalls > 0 ? config.maxToolCalls : DEFAULT_MAX_TOOL_CALLS,
+            },
+            hint: "Cap on individual tool calls inside one assistant step (parallel calls count separately from steps). Space toggles 'unlimited' (no cap); typing a number sets the limit again.",
           },
           {
             key: "maxRepeatedCalls",
@@ -2499,6 +2542,247 @@ function bumpMenuField(field: MenuField, dir: number): void {
   const base = Number.isFinite(cur) ? cur : num.min;
   const next = Math.min(num.max, Math.max(num.min, base + dir * step));
   field.value = String(next);
+}
+
+// ---------------------------------------------------------------- prompt editor
+
+/**
+ * Open the system-prompt edit window over the config menu. The whole text
+ * starts selected, so the window opens ready to copy (Ctrl-C / right-click)
+ * or to be replaced by a paste.
+ */
+function openPromptEditor(): void {
+  const field = state.menu?.groups
+    .flatMap((g) => g.fields)
+    .find((f) => f.key === "systemPrompt");
+  if (!field) return;
+  state.promptEdit = {
+    text: field.value,
+    caret: field.value.length,
+    anchor: 0,
+    scroll: 0,
+  };
+  drawNow();
+}
+
+/** The selected span, or null when only the caret is set. */
+function promptSelection(ed: PromptEditorState): { start: number; end: number } | null {
+  if (ed.anchor === null || ed.anchor === ed.caret) return null;
+  return {
+    start: Math.min(ed.anchor, ed.caret),
+    end: Math.max(ed.anchor, ed.caret),
+  };
+}
+
+/** Wrapped rows of the editor's text, at the width the box renders at. */
+function editorLines(ed: PromptEditorState): PromptLine[] {
+  const { textWidth } = promptEditorLayout(cols(), rows());
+  return wrapPromptLines(ed.text, textWidth);
+}
+
+/**
+ * Text offset nearest screen cell (x, y) inside the editor's text area,
+ * or null when the point falls outside it. Mirrors how renderScreen stacks
+ * the box: header row, `top` blanks, then the box (border first), so the
+ * first text row sits at screen row 3 + top (1-based).
+ */
+function editorOffsetAt(ed: PromptEditorState, x: number, y: number): number | null {
+  const { left, top, textWidth, textRows } = promptEditorLayout(cols(), rows());
+  const firstText = 3 + top;
+  if (y < firstText || y >= firstText + textRows) return null;
+  const lines = editorLines(ed);
+  const li = Math.min(ed.scroll + (y - firstText), lines.length - 1);
+  const line = lines[li];
+  if (!line) return ed.text.length;
+  const col = Math.max(0, x - (left + 3));
+  return Math.min(line.end, line.start + col);
+}
+
+/** Write the editor's text back to the menu row and close the window. */
+function applyPromptEditor(): void {
+  const ed = state.promptEdit;
+  if (!ed) return;
+  const field = state.menu?.groups
+    .flatMap((g) => g.fields)
+    .find((f) => f.key === "systemPrompt");
+  if (field) field.value = ed.text;
+  state.promptEdit = null;
+  info("System prompt applied to the menu row. Enter there saves it.");
+  drawNow();
+}
+
+function handlePromptKey(key: Key): void {
+  const ed = state.promptEdit;
+  if (!ed) return;
+  if (key.kind === "esc") {
+    state.promptEdit = null;
+    info("Prompt editor closed; the menu keeps the old text.");
+    drawNow();
+    return;
+  }
+  if (key.kind === "enter" || key.kind === "ctrl-s") {
+    applyPromptEditor();
+    return;
+  }
+  if (key.kind === "ctrl-c") {
+    const sel = promptSelection(ed);
+    const text = sel ? ed.text.slice(sel.start, sel.end) : ed.text;
+    void copyToClipboard(text);
+    setStatusNote(`Copied ${text.length} characters`);
+    return;
+  }
+  if (key.kind === "ctrl-a") {
+    ed.anchor = 0;
+    ed.caret = ed.text.length;
+    drawNow();
+    return;
+  }
+  const lines = editorLines(ed);
+  const lineOf = (offset: number): number => {
+    for (let i = 0; i < lines.length; i += 1) {
+      if (offset >= lines[i].start && offset <= lines[i].end) return i;
+    }
+    return Math.max(0, lines.length - 1);
+  };
+  const sel = promptSelection(ed);
+  const replaceSel = (): boolean => {
+    if (!sel) return false;
+    ed.text = ed.text.slice(0, sel.start) + ed.text.slice(sel.end);
+    ed.caret = sel.start;
+    ed.anchor = null;
+    return true;
+  };
+  const collapse = (toStart: boolean): boolean => {
+    if (!sel) return false;
+    ed.caret = toStart ? sel.start : sel.end;
+    ed.anchor = null;
+    return true;
+  };
+  switch (key.kind) {
+    case "char":
+      replaceSel();
+      ed.text = ed.text.slice(0, ed.caret) + key.ch + ed.text.slice(ed.caret);
+      ed.caret += key.ch.length;
+      break;
+    case "paste": {
+      replaceSel();
+      const pasted = key.text.replace(/\r\n?/g, "\n");
+      ed.text = ed.text.slice(0, ed.caret) + pasted + ed.text.slice(ed.caret);
+      ed.caret += pasted.length;
+      break;
+    }
+    case "backspace":
+      if (!replaceSel() && ed.caret > 0) {
+        ed.text = ed.text.slice(0, ed.caret - 1) + ed.text.slice(ed.caret);
+        ed.caret -= 1;
+      }
+      break;
+    case "delete":
+      if (!replaceSel() && ed.caret < ed.text.length) {
+        ed.text = ed.text.slice(0, ed.caret + 1) + ed.text.slice(ed.caret + 1);
+      }
+      break;
+    case "left":
+      if (!collapse(true)) ed.caret = Math.max(0, ed.caret - 1);
+      break;
+    case "right":
+      if (!collapse(false)) ed.caret = Math.min(ed.text.length, ed.caret + 1);
+      break;
+    case "home":
+      ed.caret = lines[lineOf(ed.caret)].start;
+      ed.anchor = null;
+      break;
+    case "end":
+      ed.caret = lines[lineOf(ed.caret)].end;
+      ed.anchor = null;
+      break;
+    case "ctrl-home":
+      ed.caret = 0;
+      ed.anchor = null;
+      break;
+    case "ctrl-end":
+      ed.caret = ed.text.length;
+      ed.anchor = null;
+      break;
+    case "up":
+    case "down": {
+      const li = lineOf(ed.caret);
+      const ni = Math.max(0, Math.min(lines.length - 1, li + (key.kind === "up" ? -1 : 1)));
+      if (ni !== li) {
+        const col = ed.caret - lines[li].start;
+        ed.caret = Math.min(lines[ni].end, lines[ni].start + col);
+        ed.anchor = null;
+      }
+      break;
+    }
+    case "pageup":
+    case "pagedown": {
+      const { textRows } = promptEditorLayout(cols(), rows());
+      const li = lineOf(ed.caret);
+      const ni = Math.max(
+        0,
+        Math.min(lines.length - 1, li + (key.kind === "pagedown" ? textRows : -textRows)),
+      );
+      ed.caret = Math.min(lines[ni].end, lines[ni].start);
+      ed.anchor = null;
+      break;
+    }
+    default:
+      return;
+  }
+  drawNow();
+}
+
+/** True while a prompt-editor drag is extending the selection. */
+let promptSelDragged = false;
+
+function handlePromptMouse(key: {
+  button: number;
+  x: number;
+  y: number;
+  press: boolean;
+  motion: boolean;
+}): void {
+  const ed = state.promptEdit;
+  if (!ed) return;
+  if (key.button === 64 || key.button === 65) {
+    const lines = editorLines(ed);
+    const { textRows } = promptEditorLayout(cols(), rows());
+    const maxScroll = Math.max(0, lines.length - textRows);
+    ed.scroll = Math.max(0, Math.min(maxScroll, ed.scroll + (key.button === 64 ? -3 : 3)));
+    drawNow();
+    return;
+  }
+  if (key.button === 2) {
+    if (key.press) {
+      const sel = promptSelection(ed);
+      const text = sel ? ed.text.slice(sel.start, sel.end) : ed.text;
+      if (text.trim()) {
+        void copyToClipboard(text);
+        setStatusNote(`Copied ${text.length} characters`);
+      }
+    }
+    return;
+  }
+  if (key.button !== 0) return;
+  const offset = editorOffsetAt(ed, key.x, key.y);
+  if (offset === null) return;
+  if (key.press) {
+    if (key.motion) {
+      promptSelDragged = true;
+      ed.caret = offset;
+    } else {
+      promptSelDragged = false;
+      ed.anchor = offset;
+      ed.caret = offset;
+    }
+    drawNow();
+  } else if (!key.motion) {
+    // Release: a plain click leaves just the caret; a drag keeps the bar.
+    if (!promptSelDragged) ed.anchor = null;
+    promptSelDragged = false;
+    drawNow();
+  }
 }
 
 // ---------------------------------------------------------------- memory manager
@@ -2891,20 +3175,26 @@ function saveMenu(): void {
     drawNow();
     return;
   }
-  // Agent limits: positive integers (retries may also be 0).
-  const agentInts: [MenuField["key"], string, number, number][] = [
-    ["maxSteps", "Max steps", 1, Infinity],
-    ["maxToolCalls", "Max tool calls", 1, Infinity],
+  // Agent limits: positive integers (retries may also be 0). Max steps and
+  // max tool calls additionally accept "unlimited" / 0 = no cap at all.
+  const agentInts: [MenuField["key"], string, number, number, boolean?][] = [
+    ["maxSteps", "Max steps", 1, Infinity, true],
+    ["maxToolCalls", "Max tool calls", 1, Infinity, true],
     ["maxRepeatedCalls", "Max repeat", 1, Infinity],
     ["contextReserve", "Ctx reserve", 1, Infinity],
     ["maxToolOutputChars", "Tool chars", 1, Infinity],
     ["maxRetries", "API retries", 0, Infinity],
   ];
   const agentValues = new Map<MenuField["key"], number>();
-  for (const [key, label, min] of agentInts) {
-    const n = Number(get(key).trim());
+  for (const [key, label, min, , unlimitedOk] of agentInts) {
+    const raw = get(key).trim().toLowerCase();
+    if (unlimitedOk && (raw === "unlimited" || raw === "0")) {
+      agentValues.set(key, 0);
+      continue;
+    }
+    const n = Number(raw);
     if (!Number.isInteger(n) || n < min) {
-      menu.notice = `${label} must be an integer >= ${min}.`;
+      menu.notice = `${label} must be an integer >= ${min}${unlimitedOk ? " or 'unlimited'" : ""}.`;
       drawNow();
       return;
     }
@@ -3076,6 +3366,30 @@ function handleMenuKey(key: Key): void {
     } else {
       menu.notice = "Space or click switches this option.";
     }
+    drawNow();
+    return;
+  }
+
+  // The system prompt is a wall of text: its row opens the full edit window
+  // (pre-selected for copy/paste) instead of editing inline in the row.
+  if (field.key === "systemPrompt") {
+    if (key.kind === "char" && key.ch === " ") openPromptEditor();
+    else {
+      menu.notice = "Space or click opens the prompt editor.";
+      drawNow();
+    }
+    return;
+  }
+
+  // Unlimited-capable numeric fields (max steps / max tool calls): Space
+  // toggles the number against the word "unlimited" (saved as 0 = no cap);
+  // typing a digit switches back to a limit.
+  if (field.numeric?.unlimited !== undefined && key.kind === "char" && key.ch === " ") {
+    field.value =
+      field.value.trim().toLowerCase() === "unlimited"
+        ? String(field.numeric.unlimited)
+        : "unlimited";
+    menu.notice = "";
     drawNow();
     return;
   }
@@ -3259,6 +3573,16 @@ function handleMouse(key: {
   press: boolean;
   motion: boolean;
 }): void {
+  // The prompt editor is the topmost window: it owns every mouse event
+  // except plain clicks on the header row (tab switching stays reachable).
+  if (
+    state.promptEdit &&
+    !(key.button === 0 && !key.motion && key.y === 1)
+  ) {
+    handlePromptMouse(key);
+    return;
+  }
+
   // Drag motion with a held button extends the live selection.
   if (key.motion) {
     if (selecting && key.button === 0 && selection) {
@@ -3429,6 +3753,7 @@ function handleMouse(key: {
       const clicked = menu.groups[region.menuGroup]?.fields[region.menuField];
       if (clicked?.cycle) cycleMenuField(clicked);
       else if (clicked?.action === "memory") openMemoryManager();
+      else if (clicked?.key === "systemPrompt") openPromptEditor();
     } else {
       if (menu.groupIndex === region.menuGroup) return;
       menu.groupIndex = region.menuGroup;
@@ -3761,6 +4086,12 @@ function handleKey(key: Key): void {
   // shows the session again, before the streaming-interrupt logic sees it.
   if (key.kind === "esc" && state.jobView !== null) {
     exitJobView();
+    return;
+  }
+
+  // The prompt editor is the topmost window: it owns the keyboard while up.
+  if (state.promptEdit) {
+    handlePromptKey(key);
     return;
   }
 
@@ -4224,7 +4555,8 @@ function handleSlash(line: string): void {
           "  /clear             reset the conversation",
           "  /config            open the config menu (same as ESC)",
           "  /reload            reload config and settings from disk/environment",
-          "  /model <name>      set the model",
+          "  /model [name]      show the model, or set it; no arg also asks the provider which model it serves and adopts it",
+          "  /models            list the models the provider exposes",
           "  /url <url>         set the provider base URL",
           "  /key <key|clear>   set or clear the API key",
           "  /shell <bash|pwsh> set the tool shell",
@@ -4320,13 +4652,34 @@ function handleSlash(line: string): void {
 
     case "model":
       if (!rest) {
+        // No argument: ask the provider which model it actually serves and
+        // adopt that id — the quick way onto a freshly loaded local model.
         info(`Current model: ${config.model}`);
+        void startModelDetection(true).then((name) => {
+          if (!name) info("Provider did not report a model; keeping the current one.");
+        });
       } else {
         config.model = rest;
         saveConfig(config);
         info(`Model set to ${config.model}`);
       }
       return;
+
+    case "models": {
+      info("Asking the provider for its model list...");
+      const probedUrl = config.providerUrl;
+      void listProviderModels(probedUrl).then((models) => {
+        if (config.providerUrl !== probedUrl) return;
+        if (models === null) {
+          info("Provider did not answer the model list (/models unreachable).");
+        } else if (models.length === 0) {
+          info("Provider answered but lists no models.");
+        } else {
+          info(models.join("\n"));
+        }
+      });
+      return;
+    }
 
     case "url":
       if (!rest) {
@@ -4439,28 +4792,28 @@ function handleSlash(line: string): void {
 
     case "maxsteps":
       if (!rest) {
-        info(`Current max steps: ${config.maxSteps}`);
+        info(`Current max steps: ${config.maxSteps > 0 ? config.maxSteps : "unlimited"}`);
       } else {
-        const n = parsePositiveInt(rest);
-        if (n === null) info("Max steps must be a positive integer.");
+        const n = rest.trim().toLowerCase() === "unlimited" ? 0 : parsePositiveInt(rest);
+        if (n === null) info("Max steps must be a positive integer or 'unlimited'.");
         else {
           config.maxSteps = n;
           saveConfig(config);
-          info(`Max steps set to ${n}.`);
+          info(n === 0 ? "Max steps set to unlimited." : `Max steps set to ${n}.`);
         }
       }
       return;
 
     case "maxtoolcalls":
       if (!rest) {
-        info(`Current max tool calls: ${config.maxToolCalls}`);
+        info(`Current max tool calls: ${config.maxToolCalls > 0 ? config.maxToolCalls : "unlimited"}`);
       } else {
-        const n = parsePositiveInt(rest);
-        if (n === null) info("Max tool calls must be a positive integer.");
+        const n = rest.trim().toLowerCase() === "unlimited" ? 0 : parsePositiveInt(rest);
+        if (n === null) info("Max tool calls must be a positive integer or 'unlimited'.");
         else {
           config.maxToolCalls = n;
           saveConfig(config);
-          info(`Max tool calls set to ${n}.`);
+          info(n === 0 ? "Max tool calls set to unlimited." : `Max tool calls set to ${n}.`);
         }
       }
       return;
@@ -5139,8 +5492,8 @@ function handleSlash(line: string): void {
     case "guard":
       info(
         [
-          `max steps:           ${config.maxSteps}`,
-          `max tool calls:      ${config.maxToolCalls}`,
+          `max steps:           ${config.maxSteps > 0 ? config.maxSteps : "unlimited"}`,
+          `max tool calls:      ${config.maxToolCalls > 0 ? config.maxToolCalls : "unlimited"}`,
           `max repeated calls:  ${config.maxRepeatedCalls}`,
           `context reserve:     ${config.contextReserve}`,
           `max tool chars:      ${config.maxToolOutputChars}`,
@@ -5198,8 +5551,8 @@ function handleSlash(line: string): void {
           `reasoning ctx: ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display: ${config.showReasoning ? "show" : "hide"}`,
           `shell mode: ${config.shellMode}`,
-          `max steps: ${config.maxSteps}`,
-          `max tool calls: ${config.maxToolCalls}`,
+          `max steps: ${config.maxSteps > 0 ? config.maxSteps : "unlimited"}`,
+          `max tool calls: ${config.maxToolCalls > 0 ? config.maxToolCalls : "unlimited"}`,
           `max repeats: ${config.maxRepeatedCalls}`,
           `reserve: ${config.contextReserve}`,
           `tool chars: ${config.maxToolOutputChars}`,
@@ -5710,7 +6063,9 @@ async function runTurn(st: AppState = state): Promise<void> {
   drawNow();
 
   try {
-    while (steps < config.maxSteps) {
+    // maxSteps 0 means unlimited: the loop only ends when the model stops
+    // calling tools, the context guardrails bite, or the user interrupts.
+    while (config.maxSteps <= 0 || steps < config.maxSteps) {
       const triggerTokens = compactionTriggerTokens(config);
       if (estimateContextTokens(st.messages) > triggerTokens) {
         const before = estimateContextTokens(st.messages);
@@ -5886,7 +6241,7 @@ async function runTurn(st: AppState = state): Promise<void> {
       let broke = false;
 
       for (const call of result.toolCalls) {
-        if (toolCallCount >= config.maxToolCalls) {
+        if (config.maxToolCalls > 0 && toolCallCount >= config.maxToolCalls) {
           stopReason = `Stopped after ${config.maxToolCalls} tool calls.`;
           broke = true;
           break;
@@ -6049,7 +6404,7 @@ async function runTurn(st: AppState = state): Promise<void> {
     }
 
     if (stopReason) info(stopReason);
-    else if (steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
+    else if (config.maxSteps > 0 && steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logAction("turn_error", { message });

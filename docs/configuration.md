@@ -16,7 +16,9 @@ kept on `Enter`, like every other edit). The remaining fields are edited as
 text. Submenus and their fields:
 
 - **Connection**: Provider URL, API key (optional), Model
-- **Context**: Max context, Reasoning in context (`include` / `exclude`),
+- **Context**: Max context, System prompt (Space or a click opens a full
+  edit window with the whole text pre-selected for copy/paste — see
+  below), Reasoning in context (`include` / `exclude`),
   Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
   Diff layout (`merged` / `side-by-side`), Mouse capture (`on` / `off`)
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
@@ -30,7 +32,11 @@ text. Submenus and their fields:
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Show thinking
-  (`show` / `hide`), Outside ws (files outside the workspace, `on` / `off`)
+  (`show` / `hide`), Outside ws (files outside the workspace, `on` / `off`).
+  Max steps and Max tool calls additionally offer **`unlimited`**: Space
+  toggles the number against the word `unlimited` (saved as 0 = no cap at
+  all), typing a digit sets a limit again; `/maxsteps unlimited` and
+  `/maxtoolcalls unlimited` do the same from the command line.
 
 **Max context is detected from the provider.** At startup — and again
 whenever the provider URL changes (`/url` or a saved menu edit) — cucode
@@ -41,6 +47,30 @@ with: local llama.cpp-style servers answer on `GET /props` (`n_ctx`,
 provider: <n> tokens.`. Providers that expose nothing (hosted APIs
 without `/props`, offline) leave the configured value untouched, and
 `/maxctx <n>` still sets it by hand until the next probe.
+
+**The model name is detected too.** The same startup/URL-change probe also
+asks the provider which model it actually serves — `GET /v1/models` first
+(its ids are exactly what the chat endpoint accepts), then llama.cpp's
+`/props` (`model_alias`, `model_path`). When an answer arrives and the
+configured model is still the built-in default (or empty), the default is
+replaced with the detected model and `Model detected from provider: <name>.`
+is printed; a model you picked by hand is never overwritten. `/model` with
+no argument forces the same detection and adoption, and `/models` lists
+every model id the provider exposes.
+
+**The System prompt row opens an edit window.** The prompt is a wall of
+text, so its menu row is not edited inline: Space or a click on the row
+opens a full-screen editor over the menu, with the **whole text
+pre-selected** so the first thing you can do is copy it (`Ctrl-C` or a
+right-click) or paste a replacement over it. Inside the window: typing,
+Backspace and Delete edit at the caret (replacing the selection first if
+one is active), arrows / Home / End / Ctrl-Home / Ctrl-End / PgUp / PgDn
+move, `Ctrl-A` selects everything, a mouse drag selects (a plain click
+places the caret), `Ctrl-C` or a right-click copies the selection (or the
+whole text when nothing is selected), bracketed `Ctrl-V` pastes, `Enter`
+or `Ctrl-S` applies the text back to the menu row, and `Esc` discards the
+window. The row keeps the applied text until `Enter` in the menu saves it
+into `config.json`.
 
 The last submenu, **About**, is read-only (no selection marker, typing does
 nothing): it shows the package version, the git commit the source was

@@ -130,9 +130,11 @@ export interface MenuField {
   /**
    * The value is a number in [min, max]; with the row selected the mouse
    * wheel bumps it by `step` (default 1) per notch instead of moving the
-   * selection.
+   * selection. When `unlimited` is set the row also offers a no-cap state:
+   * Space toggles the number against the word "unlimited" (saved as 0),
+   * and `unlimited` is the number to restore when toggling back.
    */
-  numeric?: { min: number; max: number; step?: number };
+  numeric?: { min: number; max: number; step?: number; unlimited?: number };
   /** Button row: Space or a click runs this instead of editing a value. */
   action?: "memory";
 }
@@ -264,6 +266,8 @@ export interface ScreenState {
    * behind it), browsing / creating / editing / deleting memory records.
    */
   memoryPopup?: MemoryManagerState | null;
+  /** System-prompt edit window, layered over the config menu. */
+  promptEdit?: PromptEditorState | null;
   /** Header tab strip: open sessions + running shell subtasks. */
   tabs?: TabInfo[];
   /** First visible tab when the strip overflows the width. */
@@ -1526,6 +1530,181 @@ function wrapPlain(text: string, width: number): string[] {
   return out;
 }
 
+// ------------------------------------------------------------------ prompt editor
+
+/**
+ * The system-prompt edit window: a multi-line text area over the config
+ * menu, opened from the System prompt row (Space or click). The text is
+ * pre-selected so the first thing a visitor can do is copy it (Ctrl-C /
+ * right-click) or paste a replacement over the whole thing. Editing is by
+ * caret + selection over the raw string; rendering wraps it into rows that
+ * remember their source offsets, which is also how clicks map back.
+ */
+export interface PromptEditorState {
+  text: string;
+  /** Caret offset into text. */
+  caret: number;
+  /** Selection anchor offset; null = caret only, no selection. */
+  anchor: number | null;
+  /** First visible wrapped row. */
+  scroll: number;
+}
+
+/** One wrapped row of the editor, with its span in the source text. */
+export interface PromptLine {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/**
+ * Wrap `text` into rows no wider than `width` cells, tracking source
+ * offsets. Newlines break rows directly; long lines wrap at spaces, and a
+ * word wider than the row is hard-broken. A trailing newline yields a
+ * final empty row so the caret can sit at the very end.
+ */
+export function wrapPromptLines(text: string, width: number): PromptLine[] {
+  const w = Math.max(8, width);
+  const out: PromptLine[] = [];
+  let pos = 0;
+  const wrapSegment = (segStart: number, segEnd: number) => {
+    if (segStart >= segEnd) {
+      out.push({ start: segStart, end: segStart, text: "" });
+      return;
+    }
+    let lineStart = segStart;
+    let line = "";
+    let lineCol = 0;
+    const push = (s: string) => {
+      out.push({ start: lineStart, end: lineStart + s.length, text: s });
+      lineStart += s.length;
+    };
+    let i = segStart;
+    while (i < segEnd) {
+      let j = i;
+      while (j < segEnd && !/\s/.test(text[j])) j += 1;
+      while (j < segEnd && (text[j] === " " || text[j] === "\t")) j += 1;
+      let word = text.slice(i, j);
+      if (lineCol > 0 && lineCol + displayWidth(word.trimEnd()) > w) {
+        push(line);
+        line = "";
+        lineCol = 0;
+      }
+      while (displayWidth(word) > w) {
+        let cut = 0;
+        let cutCol = 0;
+        while (cut < word.length && cutCol + charWidth(word[cut]) <= w) {
+          cutCol += charWidth(word[cut]);
+          cut += 1;
+        }
+        cut = Math.max(1, cut);
+        push(word.slice(0, cut));
+        word = word.slice(cut);
+      }
+      line += word;
+      lineCol += displayWidth(word);
+      i = j;
+    }
+    if (line !== "") push(line);
+    if (lineStart < segEnd) push(text.slice(lineStart, segEnd));
+  };
+  for (const seg of text.split("\n")) {
+    wrapSegment(pos, pos + seg.length);
+    pos += seg.length + 1;
+  }
+  return out;
+}
+
+/** Shared geometry so rendering and click hit-testing agree on the grid. */
+export function promptEditorLayout(cols: number, rows: number): {
+  left: number;
+  top: number;
+  width: number;
+  textWidth: number;
+  textRows: number;
+} {
+  const width = Math.max(24, Math.min(cols - 6, 100));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  // Chrome: header row, box top border, hint separator + hint row, box
+  // bottom border, help row, status row.
+  const textRows = Math.max(3, rows - 7);
+  const area = Math.max(1, rows - 3);
+  const top = Math.max(0, Math.floor((area - (textRows + 4)) / 2));
+  const textWidth = Math.max(8, width - 4);
+  return { left, top, width, textWidth, textRows };
+}
+
+export const PROMPT_EDITOR_HELP =
+  "arrows move · Ctrl-A select all · drag selects · Ctrl-C / right-click copy · paste replaces · Enter applies · Esc discards";
+
+export function renderPromptEditor(
+  ed: PromptEditorState,
+  cols: number,
+  rows: number,
+): { lines: string[]; cursorRow: number; cursorCol: number } {
+  const { left, width, textWidth, textRows } = promptEditorLayout(cols, rows);
+  const all = wrapPromptLines(ed.text, textWidth);
+  const caretLine = Math.max(
+    0,
+    all.findIndex((l) => ed.caret >= l.start && ed.caret <= l.end),
+  );
+  // Keep the caret inside the window without mutating the state.
+  let scroll = Math.max(0, Math.min(ed.scroll, Math.max(0, all.length - textRows)));
+  if (caretLine < scroll) scroll = caretLine;
+  else if (caretLine >= scroll + textRows) scroll = caretLine - textRows + 1;
+
+  const selStart = ed.anchor === null ? -1 : Math.min(ed.anchor, ed.caret);
+  const selEnd = ed.anchor === null ? -1 : Math.max(ed.anchor, ed.caret);
+
+  const padLeft = " ".repeat(left);
+  const padRight = " ".repeat(Math.max(0, cols - left - width));
+  const title = " system prompt ";
+  const lines: string[] = [];
+  lines.push(
+    `${padLeft}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padRight}`,
+  );
+  for (let r = 0; r < textRows; r += 1) {
+    const line = all[scroll + r];
+    let content = "";
+    if (line) {
+      // Split the row into before / selected / after for the inverse bar.
+      const from = line.start;
+      const to = line.end;
+      const s = selStart >= 0 ? Math.max(selStart, from) : -1;
+      const e = selEnd >= 0 ? Math.min(selEnd, to) : -1;
+      const plain = line.text;
+      if (s >= 0 && e > s) {
+        const a = plain.slice(0, s - from);
+        const b = plain.slice(s - from, e - from);
+        const c = plain.slice(e - from);
+        content = `\x1b[97m${a}${RESET}\x1b[7m\x1b[97m${b}${RESET}\x1b[97m${c}${RESET}`;
+      } else {
+        content = `\x1b[97m${plain}${RESET}`;
+      }
+      const pad = Math.max(0, textWidth - displayWidth(plain));
+      content += " ".repeat(pad);
+    } else {
+      content = " ".repeat(textWidth);
+    }
+    lines.push(`${padLeft}\x1b[36m│${RESET} ${content}\x1b[36m│${RESET}${padRight}`);
+  }
+  lines.push(`${padLeft}\x1b[36m├${"─".repeat(width - 2)}┤${RESET}${padRight}`);
+  lines.push(
+    `${padLeft}\x1b[36m│${RESET} \x1b[90m${fitVisible(
+      "Type to edit · Ctrl-S or Enter applies to the menu (Enter there saves) · Esc discards this window",
+      textWidth,
+    )}${RESET}${" ".repeat(Math.max(0, textWidth - visibleLength(fitVisible("Type to edit · Ctrl-S or Enter applies to the menu (Enter there saves) · Esc discards this window", textWidth))))}\x1b[36m│${RESET}${padRight}`,
+  );
+  lines.push(`${padLeft}\x1b[36m└${"─".repeat(width - 2)}┘${RESET}${padRight}`);
+
+  const caretRow = 1 + (caretLine - scroll); // box-local row of the caret line
+  const caretRowData = all[scroll + (caretRow - 1)];
+  const caretCol = caretRowData
+    ? Math.min(left + width - 2, left + 3 + displayWidth(caretRowData.text.slice(0, Math.max(0, ed.caret - caretRowData.start))))
+    : left + 3;
+  return { lines, cursorRow: caretRow, cursorCol: caretCol };
+}
+
 function renderMenu(
   menu: MenuState,
   cols: number,
@@ -1635,16 +1814,23 @@ function renderMenu(
       valueText = `${on ? "\x1b[92m●" : "\x1b[38;5;244m○"}\x1b[0m ${on ? "\x1b[92m" : "\x1b[38;5;244m"}${field.value}${RESET}`;
     }
 
-    // Read-only rows carry no selection marker: nothing here is editable.
-    const prefix = selected && !field.readonly ? "▸ " : "  ";
+    // The selection marker shows on every selected row, read-only ones
+    // included: without it the ↑↓ movement through rows like the skills'
+    // folder paths looks dead even though the index moves fine. Read-only
+    // rows just never get the text caret.
+    const prefix = selected ? "▸ " : "  ";
     const label = field.label.padEnd(MENU_LABEL_WIDTH);
     const caret = selected && !field.readonly && !field.cycle ? "▏" : "";
     const text = `${prefix}${label} ${valueText}${caret}`;
     const rowInView = i - start;
-    const color = field.readonly ? "\x1b[90m" : selected ? "\x1b[35;1m" : "\x1b[90m";
+    const color = selected
+      ? field.readonly
+        ? "\x1b[37m"
+        : "\x1b[35;1m"
+      : "\x1b[90m";
     lines.push(row(text, color, rowInView, rowInView >= thumbTop && rowInView < thumbTop + thumbLen));
     regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: left + width, group: groupIndex, field: i });
-    if (selected && !field.readonly) {
+    if (selected) {
       cursorRow = lines.length - 1;
       cursorCol = Math.min(left + width - 2, left + 3 + displayWidth(prefix) + MENU_LABEL_WIDTH + 1 + visibleLength(valueText));
     }
@@ -2346,6 +2532,29 @@ export function renderScreen(state: ScreenState): {
     headerAction: r.action,
   }));
   const lines: string[] = [header.line];
+
+  // The prompt editor is the topmost window: it opens from the config menu
+  // and owns keys and mouse while it is up.
+  if (state.promptEdit) {
+    const ed = renderPromptEditor(state.promptEdit, cols, rows);
+    const area = Math.max(1, rows - 3);
+    const top = Math.max(0, Math.floor((area - ed.lines.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
+    for (const line of ed.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+    lines.push(`\x1b[90m${truncatePlain(PROMPT_EDITOR_HELP, cols)}${RESET}`);
+    lines.push(renderStatus(state, cols));
+    const cursorRow = Math.min(rows - 2, 1 + top + ed.cursorRow + 1);
+    return {
+      lines,
+      cursorRow,
+      cursorCol: ed.cursorCol,
+      clickRegions: headerRegions,
+      scrollbar: null,
+    };
+  }
 
   // The memory manager layers over the config menu: while it is open the
   // menu state is kept but hidden, and the manager owns keys and clicks.

@@ -23,6 +23,8 @@ export type Key =
   | { kind: "ctrl-home" }
   | { kind: "ctrl-end" }
   | { kind: "ctrl-r" }
+  | { kind: "ctrl-a" }
+  | { kind: "ctrl-s" }
   | { kind: "paste"; text: string }
   | {
       kind: "mouse";
@@ -180,6 +182,16 @@ export function decodeKeys(text: string): Key[] {
     }
     if (ch === "\x12") {
       keys.push({ kind: "ctrl-r" });
+      i += 1;
+      continue;
+    }
+    if (ch === "\x01") {
+      keys.push({ kind: "ctrl-a" });
+      i += 1;
+      continue;
+    }
+    if (ch === "\x13") {
+      keys.push({ kind: "ctrl-s" });
       i += 1;
       continue;
     }

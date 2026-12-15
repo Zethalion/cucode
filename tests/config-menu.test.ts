@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
-import { renderScreen, type MenuState } from "../src/ui";
+import { renderScreen, wrapPromptLines, type MenuState } from "../src/ui";
 
 const config = loadConfig();
 
@@ -62,7 +62,9 @@ describe("config menu popup", () => {
     expect(text).toContain("○ off");
   });
 
-  test("read-only rows show no selection marker or caret", () => {
+  test("read-only rows show the selection marker but no text caret", () => {
+    // The marker must show even on read-only rows: without it the ↑↓
+    // movement through them (the skills' folder paths) looks dead.
     const screen = renderScreen(
       menuWith([
         {
@@ -72,7 +74,7 @@ describe("config menu popup", () => {
       ]),
     );
     const row = screen.lines.map(strip).find((l) => l.includes("Version"))!;
-    expect(row).not.toContain("▸");
+    expect(row).toContain("▸");
     expect(row).not.toContain("▏");
   });
 
@@ -163,5 +165,65 @@ describe("config menu popup", () => {
     const text = screen.lines.map(strip).join("\n");
     expect(text).toContain("! Shell mode must be 'auto' or 'confirm'.");
     expect(text).not.toContain("unique hint text here");
+  });
+});
+
+describe("system prompt editor", () => {
+  const editorWith = (promptEdit: any): any => ({
+    ...menuWith([
+      {
+        name: "Context",
+        fields: [{ key: "systemPrompt", label: "System prompt", value: "old text" }],
+      },
+    ]),
+    promptEdit,
+  });
+
+  test("wrapPromptLines covers the text with contiguous offsets", () => {
+    const text = "one two three four\nsecond line";
+    const lines = wrapPromptLines(text, 12);
+    // Offsets never overlap and every character belongs to exactly one row.
+    let covered = "";
+    for (const l of lines) covered += text.slice(l.start, l.end);
+    expect(covered.replace(/\n/g, "")).toBe(text.replace(/\n/g, ""));
+    // The newline breaks a row: no wrapped row contains one.
+    expect(lines.every((l) => !l.text.includes("\n"))).toBe(true);
+    // Rows respect the width.
+    expect(lines.every((l) => l.text.length <= 12)).toBe(true);
+  });
+
+  test("a word wider than the row is hard-broken, not dropped", () => {
+    const lines = wrapPromptLines("supercalifragilistic", 8);
+    expect(lines.map((l) => l.text).join("")).toBe("supercalifragilistic");
+    expect(lines.every((l) => l.text.length <= 8)).toBe(true);
+  });
+
+  test("the window opens over the menu with the text and its title", () => {
+    const screen = renderScreen(
+      editorWith({ text: "plan first, then type", caret: 21, anchor: 0, scroll: 0 }),
+    );
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("system prompt");
+    expect(text).toContain("plan first, then type");
+    // The menu underneath is hidden while the editor owns the screen.
+    expect(text).not.toContain("System prompt");
+  });
+
+  test("the pre-selection paints an inverse bar over the text", () => {
+    const screen = renderScreen(
+      editorWith({ text: "select all of me", caret: 16, anchor: 0, scroll: 0 }),
+    );
+    // Raw (unstripped) rows must carry the reverse-video sequence.
+    expect(screen.lines.some((l) => l.includes("\x1b[7m"))).toBe(true);
+  });
+
+  test("a caret-only state paints no selection", () => {
+    const screen = renderScreen(
+      editorWith({ text: "no selection here", caret: 4, anchor: null, scroll: 0 }),
+    );
+    // Only the editor's own text row: the header's active tab is inverted
+    // too, so a screen-wide scan would false-positive.
+    const row = screen.lines.find((l) => strip(l).includes("no selection here"))!;
+    expect(row).not.toContain("\x1b[7m");
   });
 });

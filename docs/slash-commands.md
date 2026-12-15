@@ -19,7 +19,9 @@ menu; `/help` prints the same summary in the terminal.
 ## Provider and model
 
 ```text
-/model <name>      set the model
+/model [name]      show the model, or set it; with no argument cucode also
+                   asks the provider which model it serves and adopts that id
+/models            list the models the provider exposes
 /url <url>         set the provider base URL
 /key <key|clear>   set or clear the API key
 /system <text>     set the system prompt
@@ -42,8 +44,8 @@ menu; `/help` prints the same summary in the terminal.
 
 ```text
 /maxctx <n>        set the maximum context size
-/maxsteps <n>      max assistant steps per turn
-/maxtoolcalls <n>  max tool calls per turn
+/maxsteps <n|unlimited>  max assistant steps per turn (unlimited = no cap)
+/maxtoolcalls <n|unlimited>  max tool calls per turn (unlimited = no cap)
 /maxrepeat <n>     max repeated identical tool calls
 /reserve <n>       context reserve tokens
 /toolchars <n>     max tool output characters

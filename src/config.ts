@@ -92,9 +92,13 @@ export interface Config {
   skillStates: Record<string, SkillState>;
 }
 
-const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
+export const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
 const DEFAULT_URL = "http://127.0.0.1:8080/v1";
 const DEFAULT_MAX_CONTEXT = 262_144;
+// Agent-round defaults, also the values a menu "unlimited" toggle falls back
+// to when switched back to a number while the saved config is unlimited.
+export const DEFAULT_MAX_STEPS = 12;
+export const DEFAULT_MAX_TOOL_CALLS = 24;
 
 const DEFAULT_SYSTEM_PROMPT = [
   "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
@@ -118,8 +122,8 @@ const DEFAULTS: Config = {
   showReasoning: true,
   shellMode: "auto",
   allowOutsideWorkspace: false,
-  maxSteps: 12,
-  maxToolCalls: 24,
+  maxSteps: DEFAULT_MAX_STEPS,
+  maxToolCalls: DEFAULT_MAX_TOOL_CALLS,
   maxRepeatedCalls: 3,
   contextReserve: 2_048,
   maxToolOutputChars: 6_000,
@@ -161,6 +165,15 @@ function envNumber(name: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+/** Like envNumber but 0 and the word "unlimited" are accepted (0 = no cap). */
+function envLimit(name: string, fallback: number): number {
+  const value = process.env[name];
+  if (value === undefined) return fallback;
+  if (value.trim().toLowerCase() === "unlimited") return 0;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 export function loadConfig(): Config {
   const config: Config = { ...DEFAULTS };
   // Shallow spread shares the map reference with DEFAULTS: copy it so one
@@ -182,8 +195,8 @@ export function loadConfig(): Config {
       if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
       if (saved.shellMode === "auto" || saved.shellMode === "confirm") config.shellMode = saved.shellMode;
       if (typeof saved.allowOutsideWorkspace === "boolean") config.allowOutsideWorkspace = saved.allowOutsideWorkspace;
-      if (typeof saved.maxSteps === "number" && saved.maxSteps > 0) config.maxSteps = Math.floor(saved.maxSteps);
-      if (typeof saved.maxToolCalls === "number" && saved.maxToolCalls > 0) config.maxToolCalls = Math.floor(saved.maxToolCalls);
+      if (typeof saved.maxSteps === "number" && saved.maxSteps >= 0) config.maxSteps = Math.floor(saved.maxSteps);
+      if (typeof saved.maxToolCalls === "number" && saved.maxToolCalls >= 0) config.maxToolCalls = Math.floor(saved.maxToolCalls);
       if (typeof saved.maxRepeatedCalls === "number" && saved.maxRepeatedCalls > 0) {
         config.maxRepeatedCalls = Math.floor(saved.maxRepeatedCalls);
       }
@@ -276,8 +289,8 @@ export function loadConfig(): Config {
   if (process.env.CUCODE_ALLOW_OUTSIDE_WORKSPACE !== undefined) {
     config.allowOutsideWorkspace = envBool("CUCODE_ALLOW_OUTSIDE_WORKSPACE", config.allowOutsideWorkspace);
   }
-  config.maxSteps = envNumber("CUCODE_MAX_STEPS", config.maxSteps);
-  config.maxToolCalls = envNumber("CUCODE_MAX_TOOL_CALLS", config.maxToolCalls);
+  config.maxSteps = envLimit("CUCODE_MAX_STEPS", config.maxSteps);
+  config.maxToolCalls = envLimit("CUCODE_MAX_TOOL_CALLS", config.maxToolCalls);
   config.maxRepeatedCalls = envNumber("CUCODE_MAX_REPEATED_CALLS", config.maxRepeatedCalls);
   config.contextReserve = envNumber("CUCODE_CONTEXT_RESERVE", config.contextReserve);
   config.maxToolOutputChars = envNumber("CUCODE_MAX_TOOL_OUTPUT_CHARS", config.maxToolOutputChars);

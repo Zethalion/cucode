@@ -3,6 +3,8 @@ import {
   contextProbeUrls,
   detectContextSize,
   extractContextSize,
+  extractModelName,
+  modelProbeUrls,
 } from "../src/provider";
 
 describe("contextProbeUrls", () => {
@@ -22,6 +24,41 @@ describe("contextProbeUrls", () => {
   test("invalid or non-http URLs probe nothing", () => {
     expect(contextProbeUrls("not a url")).toEqual([]);
     expect(contextProbeUrls("ftp://host/x")).toEqual([]);
+  });
+});
+
+describe("modelProbeUrls", () => {
+  test("lists the model endpoint first, then the props endpoints", () => {
+    expect(modelProbeUrls("http://127.0.0.1:8080/v1")).toEqual([
+      "http://127.0.0.1:8080/v1/models",
+      "http://127.0.0.1:8080/props",
+      "http://127.0.0.1:8080/v1/props",
+    ]);
+  });
+
+  test("invalid or non-http URLs probe nothing", () => {
+    expect(modelProbeUrls("not a url")).toEqual([]);
+    expect(modelProbeUrls("ftp://host/x")).toEqual([]);
+  });
+});
+
+describe("extractModelName", () => {
+  test("reads the OpenAI model list id", () => {
+    expect(extractModelName({ data: [{ id: "qwen-7b" }] })).toBe("qwen-7b");
+    expect(extractModelName({ models: [{ id: "llama-3" }] })).toBe("llama-3");
+    expect(extractModelName([{ id: "a" }, { id: "b" }])).toBe("a");
+    expect(extractModelName(["just-a-string"])).toBe("just-a-string");
+  });
+
+  test("falls back to llama.cpp /props alias then path", () => {
+    expect(extractModelName({ model_alias: "my-model", model_path: "/x/y.gguf" })).toBe("my-model");
+    expect(extractModelName({ model_path: "/x/y.gguf" })).toBe("/x/y.gguf");
+  });
+
+  test("empty payloads yield null", () => {
+    expect(extractModelName({})).toBeNull();
+    expect(extractModelName({ data: [] })).toBeNull();
+    expect(extractModelName(null)).toBeNull();
   });
 });
 
