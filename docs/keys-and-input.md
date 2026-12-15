@@ -7,7 +7,7 @@
 | `Enter` | send the current prompt; in the `@` popup, insert the selected file and send |
 | `Shift+Enter` | insert a newline into the input without submitting; the box grows one row per newline, up to 10 rows, then scrolls with the cursor |
 | Paste | multi-line pastes land in the input as one block (bracketed paste); press `Enter` to send |
-| `ESC` | close the `@` popup; while streaming press twice to interrupt the reply; otherwise open / close the config menu |
+| `ESC` | close the innermost open window (config menu, memory manager, shell/resume picker, `@` popup, next-steps popup, shell output pane); while streaming press twice to interrupt the reply; otherwise open / close the config menu |
 | Click `cucode` (top left) | open the config menu; click again to close it |
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
 | `Home` / `End` | jump the input caret to the start / end of the input box |
@@ -77,6 +77,12 @@ command; repeated `Tab` advances through matching command names where applicable
 
 While a reply is streaming, the first `ESC` arms the interrupt ("Press ESC again
 to interrupt") and a second consecutive `ESC` aborts the reply; any other key
-cancels the armed state. During manual compaction `ESC` does nothing but report
-the state. When idle, a single `ESC` opens the config menu as usual. `Ctrl-C`
-interrupts a streaming reply and quits when idle.
+cancels the armed state. **An open window outranks the interrupt**: while the
+config menu, the memory manager, the shell/resume picker, the `@` popup, the
+next-steps popup or a shell output pane is up, `ESC` closes (or steps out of)
+the innermost layer instead of counting toward the stop — even mid-generation,
+when inference keeps running behind the overlay. Only with focus back on the
+conversation does the next `ESC` arm the interrupt. During manual compaction
+`ESC` does nothing but report the state. When idle, a single `ESC` opens the
+config menu as usual. `Ctrl-C` interrupts a streaming reply and quits when
+idle.

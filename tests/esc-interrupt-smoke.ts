@@ -1,5 +1,13 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
 const encoder = new TextEncoder();
 const PORT = 43230;
+// Isolated profile: this smoke runs in the repo folder, and without it its
+// mock sessions would land in the real ~/.cucode and be auto-restored as
+// tabs on the next run (and by real cucode sessions started here).
+const profile = mkdtempSync(join(tmpdir(), "cucode-esc-"));
 
 const server = Bun.serve({
   port: PORT,
@@ -35,6 +43,7 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   cwd: process.cwd(),
   env: {
     ...process.env,
+    USERPROFILE: profile,
     CUCODE_PROVIDER_URL: `http://127.0.0.1:${PORT}/v1`,
     CUCODE_MODEL: "mock-model",
     CUCODE_MAX_CONTEXT: "4096",
@@ -105,18 +114,49 @@ const escDidNotArm = !s5.includes("Press ESC again");
 await wait(2200);
 const streamSurvived = clean(output.slice(b4)).includes("chunk19");
 
-// Third ESC once idle: opens the config menu.
-const b3 = output.length;
+// --- @-file popup open mid-generation: ESC closes it, not the stream ---
+proc.terminal!.write("Stream once more.\r");
+await wait(600);
+
+// Typing "@" during the reply opens the file popup over the input line.
+const b6 = output.length;
+proc.terminal!.write("@");
+await wait(250);
+const s6 = clean(output.slice(b6));
+const filePopupOpensWhileStreaming = s6.includes("@ files");
+
+// ESC closes the popup; the stream keeps running and no interrupt is armed.
+const b7 = output.length;
 proc.terminal!.write("\x1b");
 await wait(250);
-const s3 = clean(output.slice(b3));
+const s7 = clean(output.slice(b7));
+const escClosedFilePopup = !s7.includes("@ files");
+const fileEscDidNotArm = !s7.includes("Press ESC again");
+
+// With focus back on the conversation the next ESC arms, the one after stops.
+proc.terminal!.write("\x1b");
+await wait(200);
+const armedAfterPopup = clean(output.slice(b7)).includes("Press ESC again");
+const b8 = output.length;
+proc.terminal!.write("\x1b");
+await wait(300);
+const interruptedAgain = clean(output.slice(b8)).includes("Interrupting generation");
+
+// ESC once idle: opens the config menu.
+const b9 = output.length;
+proc.terminal!.write("\x1b");
+await wait(250);
+const s3 = clean(output.slice(b9));
 const menuOpensWhenIdle = s3.includes("Provider URL");
 
 proc.terminal!.write("\x1b"); // close menu
 await wait(200);
+proc.terminal!.write("\x7f"); // drop the "@" left in the input line
+await wait(100);
 proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
+rmSync(profile, { recursive: true, force: true });
 
 console.log("--- checks ---");
 console.log("first ESC shows interrupt hint:", hintShown);
@@ -126,6 +166,11 @@ console.log("wordmark click opens menu while streaming:", menuOpensWhileStreamin
 console.log("ESC closes config menu while streaming:", escClosedMenu);
 console.log("that ESC did not arm the interrupt:", escDidNotArm);
 console.log("stream kept running behind the menu:", streamSurvived);
+console.log("typing @ opens the file popup while streaming:", filePopupOpensWhileStreaming);
+console.log("ESC closes the file popup:", escClosedFilePopup);
+console.log("that ESC did not arm the interrupt:", fileEscDidNotArm);
+console.log("next ESC arms once focus is back on the chat:", armedAfterPopup);
+console.log("and the one after interrupts:", interruptedAgain);
 console.log("ESC opens menu when idle:", menuOpensWhenIdle);
 console.log("stream actually stopped:", streamStopped);
 
@@ -138,6 +183,11 @@ process.exit(
     escClosedMenu &&
     escDidNotArm &&
     streamSurvived &&
+    filePopupOpensWhileStreaming &&
+    escClosedFilePopup &&
+    fileEscDidNotArm &&
+    armedAfterPopup &&
+    interruptedAgain &&
     menuOpensWhenIdle &&
     streamStopped
     ? 0

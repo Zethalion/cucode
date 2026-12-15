@@ -11,7 +11,8 @@ import {
   placementFor,
   previewScale,
 } from "./graphics";
-import type { Config } from "./config";
+import type { Config, DiffMode } from "./config";
+import type { DiffRow } from "./diff";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
 
@@ -26,6 +27,8 @@ export interface Entry {
   collapsed?: boolean;
   /** When set, the box renders a half-block truecolor preview of this image. */
   imagePath?: string;
+  /** Structured line diff of a write/edit result, drawn per config.diffMode. */
+  diff?: DiffRow[];
   /** Internal-only entries (memory tools) never reach the transcript. */
   hidden?: boolean;
 }
@@ -86,6 +89,7 @@ export type MenuFieldKey =
   | "debugEnabled"
   | "debugChannels"
   | "ambiguousWide"
+  | "diffMode"
   | "mouseCapture"
   | "maxSteps"
   | "maxToolCalls"
@@ -708,9 +712,88 @@ export function boxHasMoreToSee(entry: Entry, width: number, config: Config): bo
   if (entry.imagePath || entry.collapsed === false) return true;
   const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   const rawLines = cleaned.split(/\r?\n/);
-  if (rawLines.length > FILE_BOX_MAX_LINES) return true;
+  const diffRows = entry.diff ?? [];
+  if (rawLines.length + diffRows.length > FILE_BOX_MAX_LINES) return true;
   // Band content is clipped at width - 3 (accent + one space each side).
-  return rawLines.some((l) => displayWidth(l) > Math.max(20, width) - 3);
+  const limit = Math.max(20, width) - 3;
+  if (rawLines.some((l) => displayWidth(l) > limit)) return true;
+  // Merged diff lines clip when collapsed; side-by-side lines are built to
+  // fit the box, so they never hide anything by width.
+  return (
+    config.diffMode === "merged" &&
+    diffRows.some((r) => displayWidth(stripControls(r.text)) + 2 > limit)
+  );
+}
+
+const DIFF_DEL = "\x1b[91m";
+const DIFF_ADD = "\x1b[92m";
+const DIFF_CTX = "\x1b[90m";
+const DIFF_DIV = "\x1b[90m│\x1b[39m";
+
+/**
+ * Style diff rows for the configured layout. Merged: one unified column with
+ * red "- " / green "+ " lines. Side-by-side: old text left, new text right,
+ * split by a dim divider; change blocks pad the shorter side with blanks.
+ * Every line is built to fit `innerWidth` cells (side-by-side truncates).
+ */
+function renderDiffRows(rows: DiffRow[], mode: DiffMode, innerWidth: number): string[] {
+  if (mode !== "side-by-side") {
+    return rows.map((row) => {
+      const text = stripControls(row.text);
+      if (row.kind === "del") return `${DIFF_DEL}- ${text}${RESET}`;
+      if (row.kind === "add") return `${DIFF_ADD}+ ${text}${RESET}`;
+      if (row.kind === "skip") return `${DIFF_CTX}⋮${RESET}`;
+      return `${DIFF_CTX}  ${text}${RESET}`;
+    });
+  }
+
+  const leftW = Math.max(4, Math.floor((innerWidth - 1) / 2));
+  const rightW = Math.max(4, innerWidth - 1 - leftW);
+  const cell = (text: string, w: number, color: string): string => {
+    const fit = fitVisible(color + stripControls(text), w);
+    return fit + " ".repeat(Math.max(0, w - visibleLength(fit))) + RESET;
+  };
+  const pair = (left: string, right: string): string => `${left}${DIFF_DIV}${right}`;
+  const out: string[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const row = rows[i];
+    if (row.kind === "ctx") {
+      out.push(pair(cell(row.text, leftW, DIFF_CTX), cell(row.text, rightW, DIFF_CTX)));
+      i += 1;
+      continue;
+    }
+    if (row.kind === "skip") {
+      out.push(
+        pair(
+          `${DIFF_CTX}⋮${RESET}${" ".repeat(Math.max(0, leftW - 1))}`,
+          `${DIFF_CTX}⋮${RESET}${" ".repeat(Math.max(0, rightW - 1))}`,
+        ),
+      );
+      i += 1;
+      continue;
+    }
+    const dels: string[] = [];
+    const adds: string[] = [];
+    while (i < rows.length && rows[i].kind === "del") {
+      dels.push(rows[i].text);
+      i += 1;
+    }
+    while (i < rows.length && rows[i].kind === "add") {
+      adds.push(rows[i].text);
+      i += 1;
+    }
+    const n = Math.max(dels.length, adds.length);
+    for (let k = 0; k < n; k += 1) {
+      out.push(
+        pair(
+          k < dels.length ? cell(dels[k], leftW, DIFF_DEL) : " ".repeat(leftW),
+          k < adds.length ? cell(adds[k], rightW, DIFF_ADD) : " ".repeat(rightW),
+        ),
+      );
+    }
+  }
+  return out;
 }
 
 function renderFileReadEntry(entry: Entry, width: number, config: Config): string[] {
@@ -759,15 +842,29 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
   const lang = langForPath(entry.filePath ?? "");
   const accent = toolBoxAccent(name);
 
+  // Write/edit boxes append their diff rows after the summary line, styled
+  // for the configured layout (merged or side-by-side).
+  const diffRows = entry.diff ?? [];
+  const body: string[] = rawLines.map((line) => highlightCodeLine(line, lang));
+  if (diffRows.length) body.push(...renderDiffRows(diffRows, config.diffMode, boxWidth - 3));
+  const added = diffRows.reduce((n, r) => n + (r.kind === "add" ? 1 : 0), 0);
+  const removed = diffRows.reduce((n, r) => n + (r.kind === "del" ? 1 : 0), 0);
+  const countLabel = diffRows.length
+    ? `${DIFF_ADD}+${added}${RESET} ${DIFF_DEL}−${removed}${RESET}`
+    : `${body.length} lines`;
+
   if (collapsed) {
-    const shown = rawLines.slice(0, FILE_BOX_MAX_LINES);
-    const hidden = Math.max(0, rawLines.length - shown.length);
+    const shown = body.slice(0, FILE_BOX_MAX_LINES);
+    const hidden = Math.max(0, body.length - shown.length);
     // Collapsed lines are clipped to the box; expanded ones wrap. So even
     // with no hidden lines there is more to see when a line is too wide.
-    const clipped = rawLines.some((l) => displayWidth(l) > boxWidth - 2);
-    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines\x1b[0m`, boxWidth, accent));
+    const clipped =
+      rawLines.some((l) => displayWidth(l) > boxWidth - 2) ||
+      (config.diffMode === "merged" &&
+        diffRows.some((r) => displayWidth(stripControls(r.text)) + 2 > boxWidth - 2));
+    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${countLabel}\x1b[0m`, boxWidth, accent));
     for (const line of shown) {
-      lines.push(toolBoxLine(highlightCodeLine(line, lang), boxWidth, accent));
+      lines.push(toolBoxLine(line, boxWidth, accent));
     }
     const hint =
       hidden > 0 ? `LMB expand · ${hidden} more` : clipped ? "LMB expand" : "";
@@ -777,14 +874,14 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
 
   lines.push(
     toolBoxLine(
-      `${TOOL_BOX_HEAD}${name} · ${rawLines.length} lines · expanded\x1b[0m`,
+      `${TOOL_BOX_HEAD}${name} · ${countLabel} · expanded\x1b[0m`,
       boxWidth,
       accent,
     ),
   );
   const innerWidth = boxWidth - 3;
-  for (const raw of rawLines) {
-    const wrapped = wrapText(highlightCodeLine(raw, lang), innerWidth);
+  for (const styled of body) {
+    const wrapped = wrapText(styled, innerWidth);
     for (const chunk of wrapped) {
       lines.push(toolBoxLine(chunk, boxWidth, accent));
     }

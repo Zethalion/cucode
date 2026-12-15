@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./api";
 import type { Entry } from "./ui";
@@ -220,6 +220,72 @@ export function findSessions(query: string, sessions: SessionRecord[]): SessionR
     const name = session.name.toLowerCase();
     return id === q || name === q || id.startsWith(q) || name.startsWith(q);
   });
+}
+
+/**
+ * The tabs left open in one folder: session ids in tab order plus the active
+ * index. Sessions themselves stay global in the sessions dir; this file only
+ * records which of them were open where, so starting cucode again in the same
+ * folder rebuilds the same tab strip.
+ */
+export interface TabLayout {
+  tabs: string[];
+  active: number;
+  updatedAt: string;
+}
+
+const TABS_FILE = join(homedir(), ".cucode", "tabs.json");
+
+/** A folder's key in tabs.json: resolved, and case-folded on Windows. */
+export function tabLayoutKey(cwd: string): string {
+  const resolved = resolve(cwd);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function readAllTabLayouts(): Record<string, TabLayout> {
+  try {
+    if (!existsSync(TABS_FILE)) return {};
+    const parsed = JSON.parse(readFileSync(TABS_FILE, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, TabLayout> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const layout = value as Partial<TabLayout>;
+      if (!layout || !Array.isArray(layout.tabs)) continue;
+      out[key] = {
+        tabs: layout.tabs.filter((id): id is string => typeof id === "string"),
+        active: typeof layout.active === "number" ? layout.active : 0,
+        updatedAt: typeof layout.updatedAt === "string" ? layout.updatedAt : "",
+      };
+    }
+    return out;
+  } catch {
+    // A broken tabs.json must never block startup: treat it as "no layout".
+    return {};
+  }
+}
+
+/** The tab layout saved for a folder, or null when none was ever saved. */
+export function readTabLayout(cwd: string): TabLayout | null {
+  return readAllTabLayouts()[tabLayoutKey(cwd)] ?? null;
+}
+
+/**
+ * Replace (or, with an empty id list, remove) a folder's tab layout. The map
+ * is re-read on every write so a second cucode instance working in another
+ * folder does not get its entry clobbered.
+ */
+export function writeTabLayout(cwd: string, tabs: string[], active: number): void {
+  const key = tabLayoutKey(cwd);
+  const all = readAllTabLayouts();
+  if (tabs.length === 0) delete all[key];
+  else all[key] = { tabs, active, updatedAt: new Date().toISOString() };
+  try {
+    mkdirSync(join(homedir(), ".cucode"), { recursive: true });
+    writeFileSync(TABS_FILE, JSON.stringify(all, null, 2) + "\n", { encoding: "utf8" });
+  } catch {
+    // Layout persistence is a convenience: a failed write only loses the tab
+    // strip, never the conversations.
+  }
 }
 
 export function appendSessionLog(id: string, event: string, data?: unknown): void {

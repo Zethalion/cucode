@@ -50,8 +50,9 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, SKILL_STATES, loadConfig, saveConfig, type Config, type SkillState } from "./config";
+import { CONFIG_FILE, SKILL_STATES, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
+import { splitDiffBlock } from "./diff";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage, type ProviderTimings } from "./api";
 import { sessionAverage } from "./speedworker";
@@ -68,12 +69,14 @@ import {
   isDefaultSessionName,
   readAllSessions,
   readSessionEntries,
+  readTabLayout,
   saveSession,
   seedSessionEntries,
   sessionFilePath,
   sessionLogLines,
   sessionLogPath,
   titleExcerpt,
+  writeTabLayout,
   type TitleState,
   type SessionMeta,
   type SessionRecord,
@@ -782,6 +785,7 @@ function switchTab(i: number): void {
   if (i < 0 || i >= tabs.length || i === activeTab) return;
   saveCurrentSession();
   activateTab(i);
+  saveTabLayout();
   drawNow();
 }
 
@@ -790,6 +794,7 @@ function openTab(st: AppState): void {
   saveCurrentSession();
   tabs.push(st);
   activateTab(tabs.length - 1);
+  saveTabLayout();
 }
 
 /** Close tab i: save it, abort any in-flight turn, kill its shell jobs. */
@@ -802,6 +807,7 @@ function closeTab(i: number): void {
   tabs.splice(i, 1);
   if (tabs.length === 0) tabs.push(createState());
   activateTab(Math.min(i, activeTab));
+  saveTabLayout();
   drawNow();
 }
 
@@ -816,6 +822,51 @@ function startNewSession(name?: string): void {
   logAction("session_start", { id: st.session.id, name: st.session.name });
   info(`New session ${st.session.name} (${st.session.id}) in a new tab.`);
   drawNow();
+}
+
+/**
+ * Snapshot this folder's open tabs so the next cucode started in the same
+ * directory rebuilds the same strip. Untouched empty tabs are skipped: they
+ * carry nothing worth restoring, and saving the always-present fresh tab
+ * would resurrect a pointless empty session on every launch.
+ */
+function saveTabLayout(): void {
+  const ids: string[] = [];
+  let active = 0;
+  for (let i = 0; i < tabs.length; i += 1) {
+    if (tabIsEmpty(tabs[i])) continue;
+    if (i === activeTab) active = ids.length;
+    ids.push(tabs[i].session.id);
+  }
+  writeTabLayout(process.cwd(), ids, active);
+}
+
+/**
+ * Rebuild this folder's tab strip from the saved layout at startup. Sessions
+ * deleted since are skipped; when nothing survives, the fresh single tab
+ * stays. An explicit --resume overrides the restore (see start()).
+ */
+function restoreTabLayout(): void {
+  const layout = readTabLayout(process.cwd());
+  if (!layout || layout.tabs.length === 0) return;
+  const byId = new Map(readAllSessions().map((record) => [record.id, record]));
+  let opened = 0;
+  for (const id of layout.tabs) {
+    const record = byId.get(id);
+    if (!record) continue;
+    if (opened === 0) {
+      // The startup tab already exists: fill it instead of opening a twin.
+      restoreSession(record, tabs[0]);
+    } else {
+      const st = createState();
+      restoreSession(record, st);
+      tabs.push(st);
+    }
+    opened += 1;
+  }
+  if (opened === 0) return;
+  tabScroll = 0;
+  activateTab(Math.min(Math.max(0, layout.active), opened - 1));
 }
 
 /** Format a session timestamp for the picker rows ("2026-12-13 23:57"). */
@@ -878,6 +929,7 @@ function applyResumedSession(chosen: SessionRecord): void {
     // An empty tab resumes in place; the tab was opened for this session.
     restoreSession(chosen);
     saveCurrentSession();
+    saveTabLayout();
   } else {
     // The active tab already holds a conversation: resume in a new tab.
     const st = createState();
@@ -2173,6 +2225,13 @@ function openMenu(): void {
             hint: "on: draw ambiguous-width characters (emoji, some CJK) two cells wide. Turn it on if the transcript looks misaligned in your font.",
           },
           {
+            key: "diffMode",
+            label: "Diff layout",
+            value: config.diffMode,
+            cycle: ["merged", "side-by-side"],
+            hint: "How write/edit results draw the file diff: merged = one unified column with red '- ' removals and green '+ ' additions. side-by-side = old text in a left column, new text in a right one. Applies to new edits.",
+          },
+          {
             key: "mouseCapture",
             label: "Mouse capture",
             value: config.mouseCapture ? "on" : "off",
@@ -2782,6 +2841,12 @@ function saveMenu(): void {
     drawNow();
     return;
   }
+  const diffValue = get("diffMode").trim().toLowerCase();
+  if (diffValue !== "merged" && diffValue !== "side-by-side") {
+    menu.notice = "Diff layout must be 'merged' or 'side-by-side'.";
+    drawNow();
+    return;
+  }
   const mouseValue = get("mouseCapture").trim().toLowerCase();
   if (mouseValue !== "on" && mouseValue !== "off") {
     menu.notice = "Mouse capture must be 'on' or 'off'.";
@@ -2883,6 +2948,7 @@ function saveMenu(): void {
   config.debugEnabled = debugValue === "on";
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
+  config.diffMode = diffValue as DiffMode;
   config.mouseCapture = mouseValue === "on";
   config.imageVision = visionValue === "on";
   config.visionLowRes = lowresValue === "on";
@@ -3017,8 +3083,11 @@ function cleanup(): void {
   if (cleaned) return;
   cleaned = true;
 
-  // Every open tab's conversation is persisted on exit, not just the active one.
+  // Every open tab's conversation is persisted on exit, not just the active
+  // one, and the folder's tab strip is recorded so the next start here reopens
+  // exactly these sessions (see restoreTabLayout).
   for (const t of tabs) saveCurrentSession(t);
+  saveTabLayout();
 
   const worker = speedWorker;
   speedWorker = null;
@@ -3675,12 +3744,13 @@ function handleKey(key: Key): void {
     return;
   }
 
-  // The config screen owns the keyboard while it is open, even mid-
-  // generation: inference keeps running behind it, so Esc steps out of the
-  // (sub)menu — the memory manager first, then the menu itself — instead of
-  // counting toward the two-stage stop. The next Esc, with the screen
-  // closed, arms the interrupt. (Both are full-screen overlays that already
-  // hide everything else, so nothing beneath them is reachable anyway.)
+  // Every open window owns Esc while it is up — even mid-generation, when
+  // inference keeps running behind it: Esc closes (or steps out of) the
+  // window instead of counting toward the two-stage stop. Only once focus is
+  // back on the running conversation does Esc arm the interrupt. The order
+  // below mirrors the on-screen stacking: memory manager over the config
+  // menu, then the shell picker, resume picker, @-file and next-steps
+  // popups, and the image viewer.
   if (state.memoryPopup) {
     handleMemoryKey(key);
     return;
@@ -3688,25 +3758,6 @@ function handleKey(key: Key): void {
 
   if (state.menu) {
     handleMenuKey(key);
-    return;
-  }
-
-  // During streaming the two-stage ESC interrupt outranks the remaining
-  // input-line overlays (@-file popup, next-steps popup, shell picker): ESC
-  // means "stop the reply", so a stray open popup must not swallow the
-  // first press. The confirm prompt stays first because it is a modal that
-  // pauses the turn.
-  if (key.kind === "esc" && state.streaming) {
-    if (state.escPending) {
-      state.escPending = false;
-      escHintShown = false;
-      state.abort?.abort();
-      info("Interrupting generation.");
-    } else {
-      state.escPending = true;
-      escHintShown = true;
-      setStatusNote("Press ESC again to interrupt.", 0);
-    }
     return;
   }
 
@@ -3820,6 +3871,11 @@ function handleKey(key: Key): void {
   // budget, so detail actually appears — the terminal cannot add it.
   if (state.imagePopup) {
     const p = state.imagePopup;
+    if (key.kind === "esc") {
+      state.imagePopup = null;
+      drawNow();
+      return;
+    }
     if (key.kind === "char" && key.ch === "s") {
       sendPopupViewToModel();
       return;
@@ -3840,12 +3896,25 @@ function handleKey(key: Key): void {
     }
   }
 
-  if (key.kind === "esc") {
-    if (state.imagePopup) {
-      state.imagePopup = null;
-      drawNow();
-      return;
+  // Only now — with every open window dismissed and none of them holding the
+  // keyboard — does ESC belong to the conversation: during streaming it arms
+  // the two-stage stop. The confirm prompt stays first because it is a modal
+  // that pauses the turn.
+  if (key.kind === "esc" && state.streaming) {
+    if (state.escPending) {
+      state.escPending = false;
+      escHintShown = false;
+      state.abort?.abort();
+      info("Interrupting generation.");
+    } else {
+      state.escPending = true;
+      escHintShown = true;
+      setStatusNote("Press ESC again to interrupt.", 0);
     }
+    return;
+  }
+
+  if (key.kind === "esc") {
     if (state.compacting) {
       info("Compaction in progress. ESC opens the config menu when idle.");
       return;
@@ -5705,6 +5774,18 @@ async function runTurn(st: AppState = state): Promise<void> {
           bumpTranscript();
           requestRender();
         },
+        onToolCall: (chunk) => {
+          // A tool call is generated output like any other: the DSML draft
+          // never reaches onContent (the filter hides it) and native
+          // tool_calls deltas carry no content at all, so without this the
+          // live tok/s and ctx readouts sat frozen for the whole stretch of
+          // the stream where the model was writing the call.
+          st.outputTokens += estimateTokens(chunk);
+          st.tokensUsed = st.promptTokens + st.outputTokens;
+          if (st.firstTokenAt === null) st.firstTokenAt = performance.now();
+          postSpeedSample(false, st);
+          requestRender();
+        },
       });
 
       debugCall(config, "api", "response", {
@@ -5847,6 +5928,9 @@ async function runTurn(st: AppState = state): Promise<void> {
                   name: call.function.name,
                   content: output,
                 });
+                // The context just grew: move the ctx readout now instead of
+                // leaving it stale until the next request's snapshot.
+                st.tokensUsed = estimateContextTokens(st.messages);
                 drawNow();
                 continue;
               }
@@ -5895,13 +5979,21 @@ async function runTurn(st: AppState = state): Promise<void> {
         const callArgs = call.function.name === "read_file" ? parseToolArguments(args) : null;
         const resultCrop = callArgs ? parseImageCrop(callArgs.crop) : null;
         const resultSide = callArgs ? parseVisionSide(callArgs.maxSide) : null;
+        // File edits carry a structured diff: the box draws it merged or
+        // side-by-side per config.diffMode, while the model message keeps the
+        // full unified text.
+        const diffSplit =
+          call.function.name === "edit_file" || call.function.name === "write_file"
+            ? splitDiffBlock(output)
+            : null;
         addEntry({
           kind: "tool",
-          text: output,
+          text: diffSplit ? diffSplit.head : output,
           fileRead: true,
           toolName: call.function.name,
           filePath: callFilePath,
           imagePath: resultImage,
+          diff: diffSplit ? diffSplit.rows : undefined,
           collapsed: true,
           hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
         });
@@ -5923,6 +6015,9 @@ async function runTurn(st: AppState = state): Promise<void> {
           content: output,
           ...(visionImages ? { images: visionImages } : {}),
         });
+        // The result just entered the context: the ctx readout follows it
+        // immediately, rather than freezing until the next request snapshot.
+        st.tokensUsed = estimateContextTokens(st.messages);
         drawNow();
       }
 
@@ -6163,6 +6258,13 @@ function start(): void {
     return;
   }
 
+  // Tabs are per folder: reopen the strip that was left open in this
+  // directory, unless an explicit --resume picks the starting session (that
+  // flag is a deliberate choice, so it wins and the saved strip stays put
+  // until this run's own tabs are written on exit).
+  const resumeArg = startupResumeArg();
+  if (resumeArg === null) restoreTabLayout();
+
   logAction("session_start", {
     id: state.session.id,
     name: state.session.name,
@@ -6177,7 +6279,6 @@ function start(): void {
         `${unknownFlags.join(", ")}. Known: --resume [id], -r, --help, -h, --version, -v.`,
     );
   }
-  const resumeArg = startupResumeArg();
   if (resumeArg !== null) resumeSession(resumeArg);
   const seedPrompt = startupPositionalPrompt();
   if (seedPrompt !== null) {

@@ -88,6 +88,10 @@ Both readouts are live while a turn streams: `tok/s` is computed off-thread
 from token samples (about ten updates a second, `—` until the first tokens
 arrive), and `ctx` grows with the generated answer on top of the request
 size, snapping to the provider's exact usage figure when the turn ends.
+Generated **tool-call text counts too** — native `tool_calls` deltas and the
+DSML drafts the stream filter hides from the transcript — so the readouts keep
+moving through a tool round instead of sitting frozen while the model drafts
+its arguments.
 
 While a turn is streaming, compaction is running, or background shell jobs are
 still going, the mode slot shows an animated yellow braille spinner
@@ -151,6 +155,25 @@ family: **green** for reads (`read_file`, `list_dir`, `glob`, `grep`), **red**
 for writes (`write_file`, `edit_file`) and **yellow** for `shell`. Image boxes
 keep the lined frame, and so does the expanded image preview popup: the
 graphics would fight the background.
+
+## File-edit diffs
+
+`write_file` overwrites and `edit_file` replacements are file edits, so their
+result boxes also carry a **line diff** of what changed: unchanged context
+lines (dim), removals (red `- `) and additions (green `+ `), with long
+unchanged runs collapsed to a `…` marker. New files have no diff — the box
+already shows the whole content.
+
+How the diff is drawn follows **Diff layout** in the config menu
+(`config.diffMode`, env `CUCODE_DIFF_MODE`):
+
+- `merged` (default): one unified column, removals above additions.
+- `side-by-side`: old text in a left column, new text in a right one, split by
+  a dim divider; change blocks pad the shorter side with blanks.
+
+The layout only affects the transcript. The model always receives the diff as
+plain unified text inside the tool result, and switching the layout changes
+how *new* edits render, not past ones.
 
 ## Hidden reasoning
 

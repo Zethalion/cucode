@@ -75,7 +75,10 @@ test("file-read boxes highlight using the entry's file path", () => {
   const content = lines.find((l) => l.includes("greet"));
   expect(content).toBeDefined();
   expect(strip(content!)).toContain('const x = greet("hi"); // done');
-  expect(content!).toContain("│"); // box borders survive highlighting
+  // The tool box is a band, not a lined frame: the accent bar and the box
+  // background must survive highlighting.
+  expect(content!).toContain("▍");
+  expect(content!).toContain("\x1b[48;5;17m");
 });
 
 test("file-read boxes for unknown extensions stay plain green", () => {

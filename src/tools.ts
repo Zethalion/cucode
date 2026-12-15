@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, ShellChoice } from "./config";
 import { startShell, type ShellJob } from "./shell";
@@ -12,6 +12,7 @@ export const SHELL_GRACE_MS = Math.max(
 );
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
 import { loadSkill } from "./skills";
+import { diffBlock } from "./diff";
 import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
 
 export const IMAGE_READ_NOTE =
@@ -344,9 +345,13 @@ export async function runTool(
       if (!path) throw new Error("write_file requires a path");
       const content = String(args.content ?? "");
       const abs = resolvePath(cwd, path, config);
+      // Snapshot the old version before overwriting: an overwrite is a file
+      // edit too, so its diff lands in the result (a brand-new file has no
+      // diff — the call box already shows the whole content).
+      const previous = existsSync(abs) ? await Bun.file(abs).text() : "";
       mkdirSync(dirname(abs), { recursive: true });
       const bytes = await Bun.write(abs, content);
-      return `Wrote ${formatNumber(bytes)} bytes to ${abs}`;
+      return `Wrote ${formatNumber(bytes)} bytes to ${abs}${previous ? diffBlock(previous, content) : ""}`;
     }
 
     case "edit_file": {
@@ -376,7 +381,7 @@ export async function runTool(
       }
 
       const bytes = await Bun.write(abs, updated);
-      return `Edited ${abs} (${count} replacement(s), ${formatNumber(bytes)} bytes written)`;
+      return `Edited ${abs} (${count} replacement(s), ${formatNumber(bytes)} bytes written)${diffBlock(original, updated)}`;
     }
 
     case "list_dir": {

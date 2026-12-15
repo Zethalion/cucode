@@ -112,6 +112,13 @@ interface StreamOptions {
   signal?: AbortSignal;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
+  /**
+   * Generated tool-call text: native tool_calls delta fragments, or the DSML
+   * draft the content filter swallows (it never reaches onContent, but the
+   * model really did generate it). Callers count it as output tokens so the
+   * live tok/s and ctx readouts keep moving while a tool call streams.
+   */
+  onToolCall?: (chunk: string) => void;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -212,6 +219,7 @@ interface StreamState {
   reasoningFilter: DSMLStreamFilter;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
+  onToolCall?: (chunk: string) => void;
 }
 
 function applyPayload(payload: any, state: StreamState): void {
@@ -240,6 +248,10 @@ function applyPayload(payload: any, state: StreamState): void {
     state.rawContent += delta.content;
     const clean = state.contentFilter.feed(delta.content);
     if (clean.length) state.onContent?.(clean);
+    // The DSML draft the filter hid is still generated output: report it.
+    if (state.contentFilter.lastSwallowed.length) {
+      state.onToolCall?.(state.contentFilter.lastSwallowed);
+    }
   }
 
   if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length) {
@@ -251,6 +263,10 @@ function applyPayload(payload: any, state: StreamState): void {
   const calls = delta.tool_calls;
   if (Array.isArray(calls)) {
     for (const call of calls) {
+      const frag =
+        (typeof call.function?.name === "string" ? call.function.name : "") +
+        (typeof call.function?.arguments === "string" ? call.function.arguments : "");
+      if (frag.length) state.onToolCall?.(frag);
       mergeToolCall(state.toolCalls, call, state.toolCalls.size);
     }
   }
@@ -304,6 +320,15 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
 
   const combined = dedupeToolCalls([...providerCalls, ...dsmlCalls]);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags);
+
+  // Non-streaming replies land in one piece: hand the tool-call text to the
+  // same callback the streaming path uses, so the token accounting matches.
+  if (options.onToolCall) {
+    for (const call of combined) {
+      const frag = `${call.function.name}${call.function.arguments}`;
+      if (frag.length) options.onToolCall(frag);
+    }
+  }
 
   return {
     content: parsedContent.text,
@@ -362,6 +387,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     reasoningFilter: new DSMLStreamFilter(),
     onContent: options.onContent,
     onReasoning: options.onReasoning,
+    onToolCall: options.onToolCall,
   };
 
   let buffer = "";

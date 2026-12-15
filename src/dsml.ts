@@ -150,6 +150,11 @@ export class DSMLStreamFilter {
   // model is drafting a tool call, and its argument values must not be
   // emitted ahead of the closing tag.
   private inCall = false;
+  // The tool-call text the last feed() swallowed (drafted arguments, whole
+  // blocks, the opening tag). The caller counts it as generated tokens: the
+  // model really did produce it, and without it the live tok/s and ctx
+  // readouts sit frozen for the whole tool-call stretch of the stream.
+  public lastSwallowed = "";
 
   private clean(value: string): string {
     const result = stripDSML(value);
@@ -159,6 +164,7 @@ export class DSMLStreamFilter {
   }
 
   feed(chunk: string): string {
+    this.lastSwallowed = "";
     this.pending += chunk;
     let text = this.pending;
 
@@ -168,8 +174,10 @@ export class DSMLStreamFilter {
         // Still drafting: swallow, keeping only a possible split closer.
         const lt = text.lastIndexOf("<");
         this.pending = lt >= 0 && !text.slice(lt).includes(">") ? text.slice(lt) : "";
+        this.lastSwallowed = text.slice(0, text.length - this.pending.length);
         return "";
       }
+      this.lastSwallowed = text.slice(0, close.index + close[0].length);
       text = text.slice(close.index + close[0].length);
       this.inCall = false;
       this.tags += 1;
@@ -181,6 +189,7 @@ export class DSMLStreamFilter {
       const block = /<\s*tool_call\s*>[\s\S]*?<\s*\/\s*tool_call\s*>/i.exec(text);
       if (!block) break;
       text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
+      this.lastSwallowed += block[0];
       this.tags += 1;
     }
 
@@ -188,6 +197,7 @@ export class DSMLStreamFilter {
     const open = /<\s*tool_call\s*>/i.exec(text);
     if (open) {
       const before = text.slice(0, open.index);
+      this.lastSwallowed += text.slice(open.index);
       this.pending = "";
       this.inCall = true;
       return this.clean(before);

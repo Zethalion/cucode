@@ -18,7 +18,7 @@ text. Submenus and their fields:
 - **Connection**: Provider URL, API key (optional), Model
 - **Context**: Max context, Reasoning in context (`include` / `exclude`),
   Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
-  Mouse capture (`on` / `off`)
+  Diff layout (`merged` / `side-by-side`), Mouse capture (`on` / `off`)
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
   Compact instructions, Show summary (`on` / `off` — puts the generated
   recap in the chat as a collapsible box after every compaction)
@@ -99,6 +99,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `memoryEnabled` | true |
 | `memoryMaxChars` | 4,000 |
 | `ambiguousWide` | false |
+| `diffMode` | `merged` |
 
 ## Environment overrides
 
@@ -115,6 +116,7 @@ CUCODE_PWSH
 CUCODE_REASONING_IN_CONTEXT
 CUCODE_SHOW_REASONING
 CUCODE_AMBIGUOUS_WIDE
+CUCODE_DIFF_MODE
 CUCODE_SHELL_MODE
 CUCODE_ALLOW_OUTSIDE_WORKSPACE
 CUCODE_MAX_STEPS

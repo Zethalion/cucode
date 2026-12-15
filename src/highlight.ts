@@ -10,6 +10,8 @@
  * to end of line. Comment style follows the fence language tag.
  */
 
+import { charWidth } from "./text";
+
 const RESET = "\x1b[0m";
 
 /** Base color of code-block text (green, as the transcript has always used). */
@@ -96,11 +98,38 @@ export function langForPath(path: string): string {
 }
 
 /**
- * Style one plain-text code line. The returned string carries its own colors
- * and ends with a reset; the visible text is unchanged, so the transcript's
- * ANSI-aware wrapping and width math keep working untouched.
+ * Expand tab characters to spaces up to the next 8-column stop. Written raw,
+ * a tab makes the terminal skip cells without painting them, so inside a
+ * colored tool box the gap after a read_file line number showed the default
+ * background instead of the box band. Real spaces carry the band color, and
+ * they also keep the width math honest: displayWidth counts a tab as one
+ * column, not the distance to the stop.
+ */
+function expandTabs(line: string, tabSize = 8): string {
+  if (!line.includes("\t")) return line;
+  let out = "";
+  let col = 0;
+  for (const ch of line) {
+    if (ch === "\t") {
+      const pad = tabSize - (col % tabSize);
+      out += " ".repeat(pad);
+      col += pad;
+    } else {
+      out += ch;
+      col += charWidth(ch);
+    }
+  }
+  return out;
+}
+
+/**
+ * Style one plain-text code line. Tabs are expanded to spaces first; apart
+ * from that the returned string carries its own colors and ends with a
+ * reset, and the visible text is unchanged, so the transcript's ANSI-aware
+ * wrapping and width math keep working untouched.
  */
 export function highlightCodeLine(line: string, lang = ""): string {
+  line = expandTabs(line);
   const re = HASH_LANGS.has(lang.trim().toLowerCase()) ? HASH_TOKEN_RE : SLASH_TOKEN_RE;
   re.lastIndex = 0;
   let out = CODE_BASE;

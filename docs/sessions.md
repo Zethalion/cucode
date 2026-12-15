@@ -145,6 +145,19 @@ and header tab in one go (running jobs stay — they are stopped one by one with
 their own `×`), and confirms with `Cleared N completed shells.` on the status
 row.
 
+## Tab strip restore
+
+On exit cucode records **which tabs were open in the current folder** — the
+session ids in tab order plus the active one — in `~/.cucode/tabs.json` (one
+entry per resolved folder path, so instances working in different folders
+never clobber each other's strip). Starting cucode again in that folder
+reopens exactly those sessions, in the same order, with the same tab active;
+ids whose snapshot was deleted are skipped. A `/resume <id>` or `--resume`
+given on the command line loads into the current tab and takes precedence over
+the saved layout. A broken or unreadable `tabs.json` never blocks startup: it
+is simply treated as "no layout", and a failed write only loses the tab strip,
+never the conversations.
+
 ## Naming
 
 Session names are free text and are used for lookup: `/resume` matches an exact

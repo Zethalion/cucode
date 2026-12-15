@@ -4,6 +4,13 @@ import { join } from "node:path";
 
 export type ShellChoice = "pwsh" | "bash";
 export type ShellMode = "auto" | "confirm";
+/**
+ * How a file-edit result draws its diff in the transcript:
+ * - merged: one unified column, red "- " removals above green "+ " additions.
+ * - side-by-side: old text in a left column, new text in a right one, with
+ *   the change columns highlighted the same way.
+ */
+export type DiffMode = "merged" | "side-by-side";
 
 /**
  * Lifecycle of an installed skill. The system prompt keeps three separate
@@ -46,6 +53,8 @@ export interface Config {
   memoryEnabled: boolean;
   memoryMaxChars: number;
   ambiguousWide: boolean;
+  /** How write/edit results show the file diff (see DiffMode). */
+  diffMode: DiffMode;
   /**
    * Display name for your messages in the transcript (set with /nick).
    * Empty means the default "user".
@@ -125,6 +134,7 @@ const DEFAULTS: Config = {
   memoryEnabled: true,
   memoryMaxChars: 4_000,
   ambiguousWide: false,
+  diffMode: "merged",
   userNick: "",
   mouseCapture: true,
   wheelScrollLines: 3,
@@ -209,6 +219,9 @@ export function loadConfig(): Config {
       }
       if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
       if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
+      if (saved.diffMode === "merged" || saved.diffMode === "side-by-side") {
+        config.diffMode = saved.diffMode;
+      }
       if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
       if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;
       if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
@@ -298,6 +311,9 @@ export function loadConfig(): Config {
   if (process.env.CUCODE_AMBIGUOUS_WIDE !== undefined) {
     config.ambiguousWide = envBool("CUCODE_AMBIGUOUS_WIDE", config.ambiguousWide);
     config.mouseCapture = envBool("CUCODE_MOUSE", config.mouseCapture);
+  }
+  if (process.env.CUCODE_DIFF_MODE === "merged" || process.env.CUCODE_DIFF_MODE === "side-by-side") {
+    config.diffMode = process.env.CUCODE_DIFF_MODE;
   }
   if (process.env.CUCODE_MEMORY_MAX_CHARS !== undefined) {
     const n = Number(process.env.CUCODE_MEMORY_MAX_CHARS);
