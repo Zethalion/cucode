@@ -82,6 +82,11 @@ export const TOOL_DEFINITIONS = [
             },
             required: ["x", "y", "w", "h"],
           },
+          maxSide: {
+            type: "integer",
+            description:
+              "Images only: long side in pixels of the attached picture (128-1536), overriding the default tier — e.g. 256 for a very cheap thumbnail read, or 1536 for extra detail. Combine with crop to control a region's exact resolution.",
+          },
         },
         required: ["path"],
       },

@@ -19,6 +19,7 @@ import {
   loadImage,
   loadVisionImage,
   parseImageCrop,
+  parseVisionSide,
   peekImage,
   VISION_DETAIL_SIDE,
   VISION_OVERVIEW_SIDE,
@@ -5452,9 +5453,10 @@ async function runTurn(st: AppState = state): Promise<void> {
             : undefined;
         // Two-phase vision: a crop argument means the model is pulling a
         // high-res detail pass; otherwise the attach is the (optionally
-        // low-res) overview.
-        const resultCrop =
-          call.function.name === "read_file" ? parseImageCrop(parseToolArguments(args).crop) : null;
+        // low-res) overview. maxSide overrides the tier outright.
+        const callArgs = call.function.name === "read_file" ? parseToolArguments(args) : null;
+        const resultCrop = callArgs ? parseImageCrop(callArgs.crop) : null;
+        const resultSide = callArgs ? parseVisionSide(callArgs.maxSide) : null;
         addEntry({
           kind: "tool",
           text: output,
@@ -5471,7 +5473,8 @@ async function runTurn(st: AppState = state): Promise<void> {
         let visionImages: string[] | undefined;
         if (resultImage && config.imageVision) {
           const side =
-            resultCrop || !config.visionLowRes ? VISION_DETAIL_SIDE : VISION_OVERVIEW_SIDE;
+            resultSide ??
+            (resultCrop || !config.visionLowRes ? VISION_DETAIL_SIDE : VISION_OVERVIEW_SIDE);
           const url = await loadVisionImage(resultImage, side, resultCrop);
           if (url) visionImages = [url];
         }

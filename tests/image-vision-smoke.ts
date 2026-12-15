@@ -49,7 +49,10 @@ function sse(lines: string[]): Response {
   return new Response(stream, { headers: { "content-type": "text/event-stream" } });
 }
 
-const toolCall = (imgPath: string, crop?: { x: number; y: number; w: number; h: number }) =>
+const toolCall = (
+  imgPath: string,
+  opts?: { crop?: { x: number; y: number; w: number; h: number }; maxSide?: number },
+) =>
   sse([
     `data: ${JSON.stringify({
       choices: [
@@ -59,7 +62,12 @@ const toolCall = (imgPath: string, crop?: { x: number; y: number; w: number; h: 
             role: "assistant",
             content: "",
             tool_calls: [
-              { index: 0, id: `call_${crop ? "crop" : "full"}`, type: "function", function: { name: "read_file", arguments: "" } },
+              {
+                index: 0,
+                id: opts?.maxSide ? "call_small" : opts?.crop ? "call_crop" : "call_full",
+                type: "function",
+                function: { name: "read_file", arguments: "" },
+              },
             ],
           },
         },
@@ -74,7 +82,13 @@ const toolCall = (imgPath: string, crop?: { x: number; y: number; w: number; h: 
             tool_calls: [
               {
                 index: 0,
-                function: { arguments: JSON.stringify(crop ? { path: imgPath, crop } : { path: imgPath }) },
+                function: {
+                  arguments: JSON.stringify({
+                    path: imgPath,
+                    ...(opts?.crop ? { crop: opts.crop } : {}),
+                    ...(opts?.maxSide ? { maxSide: opts.maxSide } : {}),
+                  }),
+                },
               },
             ],
           },
@@ -115,7 +129,8 @@ async function runScenario(vision: boolean, imgPath: string) {
       chatRequests.push(body);
       const toolMsgs = (body.messages ?? []).filter((m: any) => m.role === "tool").length;
       if (toolMsgs === 0) return toolCall(imgPath); // overview read
-      if (toolMsgs === 1) return toolCall(imgPath, { x: 0, y: 0, w: 1000, h: 1000 }); // detail pull
+      if (toolMsgs === 1) return toolCall(imgPath, { crop: { x: 0, y: 0, w: 1000, h: 1000 } }); // detail pull
+      if (toolMsgs === 2) return toolCall(imgPath, { maxSide: 256 }); // explicit tiny read
       return plain();
     },
   });
@@ -144,7 +159,7 @@ async function runScenario(vision: boolean, imgPath: string) {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   await wait(600); // startup + graphics probe
   proc.terminal!.write("look at the image\r");
-  await wait(13000); // two tool turns: overview decode+encode, crop decode+encode
+  await wait(18000); // three tool turns: overview, crop detail, 256px read
 
   if (vision) {
     // TUI zoom -> model: click the thumbnail box to open the popup, zoom in
@@ -162,11 +177,14 @@ async function runScenario(vision: boolean, imgPath: string) {
       }
       return last;
     };
-    // The box border carries the file name (pure ASCII; the "·" separators
-    // are multi-byte and can split across terminal data chunks).
+    // The image box border carries the file name but never "read_file" (the
+    // call lines do, and they sit above the boxes); scanning bottom-up lands
+    // on the newest image box, which is always on screen. The border's
+    // dimensions use a unicode ×, so don't search for "1200x1200".
     let boxTop = 0;
-    for (let r = 2; r <= 30; r += 1) {
-      if (lastRowText(r).includes("vision-test.bmp")) {
+    for (let r = 30; r >= 2; r -= 1) {
+      const t = lastRowText(r);
+      if (t.includes("vision-test.bmp") && !t.includes("read_file")) {
         boxTop = r;
         break;
       }
@@ -241,8 +259,10 @@ const off = await runScenario(false, imgPath);
 rmSync(profile0, { recursive: true, force: true });
 
 const overviewMsg = on[1]?.messages?.find((m: any) => m.role === "tool");
-// Request 3 carries both tool results; the crop read is the last of them.
+// Request 4 carries all three tool results; the crop read is second-to-last
+// and the 256px read last.
 const detailMsg = on[2]?.messages?.filter((m: any) => m.role === "tool").at(-1);
+const smallMsg = on[3]?.messages?.filter((m: any) => m.role === "tool").at(-1);
 const offMsg = off.at(-1)?.messages?.find((m: any) => m.role === "tool");
 // Teardown may add extra drained-turn requests, so scan every request.
 const sentMsg = on
@@ -255,14 +275,16 @@ const sentMsg = on
   );
 const overviewSize = partImage(overviewMsg) ? jpegSize(partImage(overviewMsg).image_url.url) : null;
 const detailSize = partImage(detailMsg) ? jpegSize(partImage(detailMsg).image_url.url) : null;
+const smallSize = partImage(smallMsg) ? jpegSize(partImage(smallMsg).image_url.url) : null;
 
 console.log("--- checks ---");
-console.log("three chat requests:", on.length >= 3);
+console.log("four chat requests:", on.length >= 4);
 console.log("overview: measured summary:", String(partText(overviewMsg) ?? "").includes("1200x1200 BMP"));
 console.log("overview: low-res strategy explained:", String(partText(overviewMsg) ?? "").includes("low-resolution overview"));
 console.log("overview: image attached at 512px:", overviewSize?.w === 512 && overviewSize?.h === 512);
 console.log("detail: crop summary:", String(partText(detailMsg) ?? "").includes("crop 1000x1000 at (0,0)"));
 console.log("detail: crop attached at 1000px:", detailSize?.w === 1000 && detailSize?.h === 1000);
+console.log("small: maxSide 256 attached at 256px:", smallSize?.w === 256 && smallSize?.h === 256);
 console.log("off: summary still present:", String(offMsg?.content ?? "").includes("1200x1200 BMP"));
 console.log("off: no image attached:", !!offMsg && !Array.isArray(offMsg.content));
 console.log("popup send: crop view attached as image_url:", !!partImage(sentMsg)?.image_url?.url?.startsWith("data:image/jpeg;base64,"));

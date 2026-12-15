@@ -235,6 +235,18 @@ export function imageKnown(path: string, maxW: number, maxH: number, crop?: Imag
 export const VISION_OVERVIEW_SIDE = 512;
 /** Long-side px for detail attaches: crops and full-res single-pass mode. */
 export const VISION_DETAIL_SIDE = 1024;
+/** Bounds for the read_file maxSide override. */
+export const VISION_SIDE_MIN = 128;
+export const VISION_SIDE_MAX = 1536;
+
+/**
+ * Validate a model-supplied maxSide tool argument: clamp to sane bounds.
+ * Anything non-numeric means "use the default tier".
+ */
+export function parseVisionSide(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(VISION_SIDE_MAX, Math.max(VISION_SIDE_MIN, Math.floor(value)));
+}
 
 // null value = encode attempted and failed (prevents retry storms).
 const visionCache = new Map<string, string | null>();
