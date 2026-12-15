@@ -182,3 +182,31 @@ test("sampling knobs reach the request body", async () => {
   expect(body.top_p).toBeUndefined();
   server.stop();
 });
+
+test("loops inside the thinking channel trip the guard too", async () => {
+  let requests = 0;
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      requests += 1;
+      if (requests === 1) {
+        // The loop lives only in reasoning_content (the tetris session's
+        // shape); the cap is off, so only the sentinel can trip here.
+        const lines: string[] = [];
+        for (let i = 0; i < 8; i += 1) lines.push(delta(undefined, LOOP_UNIT));
+        return sse(lines);
+      }
+      return sse([delta(undefined, "concise thought"), delta("recovered"), DONE]);
+    },
+  });
+  const result = await streamChat({
+    config: mockConfig(server.port, { maxReasoningChars: 0 }),
+    messages: [{ role: "user", content: "go" }],
+    tools: [],
+  });
+  expect(result.attempt).toBe(2);
+  expect(result.reasoning).toBe("concise thought");
+  expect(result.content).toBe("recovered");
+  expect(result.loopAborted).toBeUndefined();
+  server.stop();
+});
