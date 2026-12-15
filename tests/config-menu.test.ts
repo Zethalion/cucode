@@ -217,6 +217,25 @@ describe("system prompt editor", () => {
     expect(screen.lines.some((l) => l.includes("\x1b[7m"))).toBe(true);
   });
 
+  test("the right border lines up with the corners on every row", () => {
+    // The reported bug: content rows were one cell narrower than the
+    // border rows, so their │ sat a column left of the ┐/┘ corners.
+    const screen = renderScreen(
+      editorWith({ text: "alignment check", caret: 0, anchor: null, scroll: 0 }),
+    );
+    const rows = screen.lines.map(strip);
+    const corner = rows.find((l) => l.includes("┌"))!.indexOf("┐");
+    expect(corner).toBeGreaterThan(0);
+    const content = rows.find((l) => strip(l).includes("alignment check"))!;
+    expect(content.lastIndexOf("│")).toBe(corner);
+    const bottom = rows.find((l) => l.includes("└"))!;
+    expect(bottom.indexOf("┘")).toBe(corner);
+    // Every border row spans the same columns.
+    for (const l of rows.filter((l) => l.includes("│"))) {
+      expect(l.lastIndexOf("│")).toBe(corner);
+    }
+  });
+
   test("a caret-only state paints no selection", () => {
     const screen = renderScreen(
       editorWith({ text: "no selection here", caret: 4, anchor: null, scroll: 0 }),

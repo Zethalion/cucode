@@ -1631,7 +1631,11 @@ export function promptEditorLayout(cols: number, rows: number): {
   const textRows = Math.max(3, rows - 7);
   const area = Math.max(1, rows - 3);
   const top = Math.max(0, Math.floor((area - (textRows + 4)) / 2));
-  const textWidth = Math.max(8, width - 4);
+  // The content rows are "│ <textWidth> │": border + space + text + border
+  // must span exactly `width`, so the text is width - 3 (same math as the
+  // config menu's inner - 1). Anything narrower leaves the right border a
+  // column left of the ┐/┘ corners.
+  const textWidth = Math.max(8, width - 3);
   return { left, top, width, textWidth, textRows };
 }
 
@@ -1701,7 +1705,7 @@ export function renderPromptEditor(
   const caretRow = 1 + (caretLine - scroll); // box-local row of the caret line
   const caretRowData = all[scroll + (caretRow - 1)];
   const caretCol = caretRowData
-    ? Math.min(left + width - 2, left + 3 + displayWidth(caretRowData.text.slice(0, Math.max(0, ed.caret - caretRowData.start))))
+    ? Math.min(left + width - 1, left + 3 + displayWidth(caretRowData.text.slice(0, Math.max(0, ed.caret - caretRowData.start))))
     : left + 3;
   return { lines, cursorRow: caretRow, cursorCol: caretCol };
 }
