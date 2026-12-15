@@ -24,6 +24,56 @@ server exposes. Any OpenAI-compatible provider works too — point cucode at it
 and name its model with `/url`, `/model`, the `ESC` config menu, or environment
 variables.
 
+## Why cucode exists
+
+Most AI coding tools assume a browser, a cloud model, a large IDE, or all
+three. cucode started because the tools available at the time — useful ones
+like Pi and OpenCode — kept leaving out the same tradeoffs: less overhead,
+more control, easier customization, and a workflow that feels natural in a
+terminal.
+
+Instead of patching around those frustrations, a small prototype grew — the
+first commit landed in December 2026 — into the terminal-native coding
+environment described in this README: chat, sessions, shell integration, tool
+execution, image support, memory, skills, and local OpenAI-compatible model
+servers in one plain process.
+
+TypeScript was chosen deliberately. The goal was not maximum runtime
+performance but rapid iteration: changing agent behavior, adding tools, and
+refactoring features quickly as new ideas emerge.
+
+## Design philosophy
+
+Many AI projects solve problems by adding layers — more frameworks, more
+abstractions, more services, more caches. cucode tries the opposite approach.
+Its guiding principles:
+
+- **Local-first** — designed around local and self-hosted models.
+- **Terminal-native** — works naturally over SSH, tmux, WSL, and remote machines.
+- **Resource-conscious** — bounded memory usage, streaming everywhere, minimal background overhead.
+- **Model-agnostic** — any OpenAI-compatible endpoint or llama.cpp-style server.
+- **Graceful degradation** — features keep working when providers lack native capabilities.
+- **Dependency-light and easy to modify** — plain files, append-only logs, explicit state, few dependencies.
+
+When possible it favors streaming over buffering, lazy loading over
+preloading, plain files over databases, simple queues over orchestration
+systems, and predictable behavior over complex automation. The aim is not to
+compete with full IDEs, but to provide a capable coding environment that
+stays fast, transparent, and comfortable to use from a terminal.
+
+## Project status
+
+cucode is primarily a personal project that grew over time through
+experiments with local models, agent workflows, and terminal interfaces. If
+some parts feel unusually simple, that is often intentional — the project
+values maintainability and predictability over feature count. It is still
+evolving, and its purpose remains the same: a practical coding assistant that
+works well with local models, stays lightweight, and is easy to understand
+and modify.
+
+Contributions, ideas, bug reports, and discussion are welcome — see the
+[GitHub issues](https://github.com/Zethalion/cucode/issues).
+
 ## How it runs
 
 - **Very little RAM in a session**: one Bun process, zero runtime dependencies,
@@ -88,56 +138,6 @@ transcript, and `Ctrl-C` interrupts or quits.
 | Source layout, tests, caveats | [Development](docs/development.md) |
 
 All documentation chapters live in [`docs/`](docs/README.md).
-
-## Why cucode exists
-
-Most AI coding tools assume a browser, a cloud model, a large IDE, or all
-three. cucode started because the tools available at the time — useful ones
-like Pi and OpenCode — kept leaving out the same tradeoffs: less overhead,
-more control, easier customization, and a workflow that feels natural in a
-terminal.
-
-Instead of patching around those frustrations, a small prototype grew — the
-first commit landed in December 2026 — into the terminal-native coding
-environment described above: chat, sessions, shell integration, tool
-execution, image support, memory, skills, and local OpenAI-compatible model
-servers in one plain process.
-
-TypeScript was chosen deliberately. The goal was not maximum runtime
-performance but rapid iteration: changing agent behavior, adding tools, and
-refactoring features quickly as new ideas emerge.
-
-## Design philosophy
-
-Many AI projects solve problems by adding layers — more frameworks, more
-abstractions, more services, more caches. cucode tries the opposite approach.
-Its guiding principles:
-
-- **Local-first** — designed around local and self-hosted models.
-- **Terminal-native** — works naturally over SSH, tmux, WSL, and remote machines.
-- **Resource-conscious** — bounded memory usage, streaming everywhere, minimal background overhead.
-- **Model-agnostic** — any OpenAI-compatible endpoint or llama.cpp-style server.
-- **Graceful degradation** — features keep working when providers lack native capabilities.
-- **Dependency-light and easy to modify** — plain files, append-only logs, explicit state, few dependencies.
-
-When possible it favors streaming over buffering, lazy loading over
-preloading, plain files over databases, simple queues over orchestration
-systems, and predictable behavior over complex automation. The aim is not to
-compete with full IDEs, but to provide a capable coding environment that
-stays fast, transparent, and comfortable to use from a terminal.
-
-## Project status
-
-cucode is primarily a personal project that grew over time through
-experiments with local models, agent workflows, and terminal interfaces. If
-some parts feel unusually simple, that is often intentional — the project
-values maintainability and predictability over feature count. It is still
-evolving, and its purpose remains the same: a practical coding assistant that
-works well with local models, stays lightweight, and is easy to understand
-and modify.
-
-Contributions, ideas, bug reports, and discussion are welcome — see the
-[GitHub issues](https://github.com/Zethalion/cucode/issues).
 
 ## Defaults at a glance
 
