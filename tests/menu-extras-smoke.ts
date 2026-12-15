@@ -70,8 +70,8 @@ drawnSince();
 // --- Agent submenu: Space toggles Max steps to unlimited, Enter saves 0 ---
 proc.terminal!.write("\x1b"); // open menu (Connection group, index 0)
 await wait(300);
-for (let i = 0; i < 6; i += 1) {
-  proc.terminal!.write("\x1b[C"); // -> Agent
+for (let i = 0; i < 7; i += 1) {
+  proc.terminal!.write("\x1b[C"); // -> Agent (MCP now sits between Skills and Debug)
   await wait(120);
 }
 proc.terminal!.write(" "); // Space on Max steps -> "unlimited"

@@ -52,6 +52,16 @@ import { Worker } from "node:worker_threads";
 
 import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
+import {
+  callMcpTool,
+  closeMcpConnection,
+  connectMcpServer,
+  isMcpToolName,
+  mcpEndpoint,
+  mcpToolDefinitions,
+  type McpConnection,
+  type McpServerConfig,
+} from "./mcp";
 import { splitDiffBlock } from "./diff";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage, type ProviderTimings } from "./api";
@@ -185,6 +195,7 @@ const SLASH_COMMANDS = [
   "menu",
   "model",
   "models",
+  "mcp",
   "url",
   "key",
   "shell",
@@ -2127,6 +2138,110 @@ function startModelDetection(force = false): Promise<string | null> {
   });
 }
 
+// ---------------------------------------------------------------- MCP clients
+// Live connections to external MCP tool servers, keyed by config name.
+// Global (not per-tab): the server list lives in config.json, and every
+// tab's turns draw from the same tool pool.
+
+const mcpConns = new Map<string, McpConnection>();
+
+/** One OpenAI-style tool entry as sent to the provider. */
+type ToolDefinition = {
+  type: "function";
+  function: { name: string; description: string; parameters: unknown };
+};
+
+/** Tool definitions contributed by every connected MCP server. */
+function mcpToolDefs(): ToolDefinition[] {
+  return [...mcpConns.values()].flatMap((c) => mcpToolDefinitions(c));
+}
+
+/** The full tool list for a request: built-ins plus whatever MCP offers. */
+function allToolDefinitions(): ToolDefinition[] {
+  return [...TOOL_DEFINITIONS, ...mcpToolDefs()];
+}
+
+/** One-line status for /mcp and the menu hint. */
+function mcpStatusLine(entry: McpServerConfig): string {
+  const conn = mcpConns.get(entry.name);
+  const status = conn ? conn.status : entry.enabled ? "idle" : "off";
+  const err = conn?.status === "failed" && conn.error ? ` — ${conn.error}` : "";
+  const tools = conn ? `, ${conn.tools.length} tool(s)` : "";
+  return `${entry.name}  ${entry.enabled ? "on" : "off"}  ${entry.transport}  ${mcpEndpoint(entry)}  ${status}${err}${tools}`;
+}
+
+/** Rows for the config menu's MCP tab: one switch per connection. */
+function mcpMenuFields(): MenuField[] {
+  const fields: MenuField[] = config.mcpServers.map((entry) => {
+    const conn = mcpConns.get(entry.name);
+    const status = conn ? conn.status : entry.enabled ? "idle" : "off";
+    const err = conn?.status === "failed" && conn.error ? `: ${conn.error}` : "";
+    return {
+      key: "mcpState" as const,
+      label: entry.name,
+      value: entry.enabled ? "on" : "off",
+      cycle: ["on", "off"],
+      hint: `${entry.transport} · ${mcpEndpoint(entry)} · ${status}${err}. Space toggles this connection on/off (Enter saves); /mcp add and /mcp remove manage the list, /mcp reconnect retries a failed one.`,
+    };
+  });
+  if (!fields.length) {
+    fields.push({
+      key: "mcpState",
+      label: "Servers",
+      value: "none",
+      readonly: true,
+      hint: "No MCP connections configured. Add one with /mcp add <name> stdio <command> [args...] or /mcp add <name> http <url>; a connected server contributes its tools to the model automatically.",
+    });
+  }
+  return fields;
+}
+
+/** Drop a connection (kill a stdio server, fail pending calls). */
+function closeMcpOne(name: string): void {
+  const conn = mcpConns.get(name);
+  if (!conn) return;
+  mcpConns.delete(name);
+  closeMcpConnection(conn);
+}
+
+/**
+ * Connect one enabled server in the background: a placeholder lands in the
+ * map immediately (status connecting) so the menu and /mcp show it, and the
+ * handshake result redraws when it lands.
+ */
+function connectMcpOne(entry: McpServerConfig): void {
+  closeMcpOne(entry.name);
+  mcpConns.set(entry.name, {
+    config: entry,
+    status: "connecting",
+    error: "",
+    tools: [],
+    nextId: 0,
+    pending: new Map(),
+  });
+  void connectMcpServer(entry).then((conn) => {
+    // The entry may have been removed or re-added while connecting.
+    if (mcpConns.get(entry.name)?.config !== entry) {
+      closeMcpConnection(conn);
+      return;
+    }
+    mcpConns.set(entry.name, conn);
+    if (conn.status === "connected") {
+      info(`MCP "${entry.name}" connected: ${conn.tools.length} tool(s).`);
+    } else {
+      info(`MCP "${entry.name}" failed: ${conn.error}`);
+    }
+    drawNow();
+  });
+}
+
+/** Connect every enabled server at startup (fire-and-forget). */
+function connectMcpAll(): void {
+  for (const entry of config.mcpServers) {
+    if (entry.enabled) connectMcpOne(entry);
+  }
+}
+
 function startUpdateCheck(): void {
   updateCheck = { status: "checking" };
   void fetchLatestRelease().then((result) => {
@@ -2390,6 +2505,10 @@ function openMenu(): void {
       {
         name: "Skills",
         fields: skillMenuFields(),
+      },
+      {
+        name: "MCP",
+        fields: mcpMenuFields(),
       },
       {
         name: "Debug",
@@ -3232,6 +3351,20 @@ function saveMenu(): void {
     }
     skillStates[field.label] = state as SkillState;
   }
+  // MCP rows share the mcpState key; the label carries the connection name.
+  // Space flips enabled; the connect/disconnect happens right after the
+  // config is saved so the live map and the file agree.
+  const mcpToggles = new Map<string, boolean>();
+  for (const field of allFields) {
+    if (field.key !== "mcpState" || field.readonly) continue;
+    const value = field.value.trim().toLowerCase();
+    if (value !== "on" && value !== "off") {
+      menu.notice = `MCP "${field.label}" must be on or off.`;
+      drawNow();
+      return;
+    }
+    mcpToggles.set(field.label, value === "on");
+  }
 
   const providerChanged = config.providerUrl !== providerUrl;
   config.providerUrl = providerUrl;
@@ -3279,6 +3412,15 @@ function saveMenu(): void {
   info(`Config saved to ${CONFIG_FILE}`);
   // A new provider may run a different context window: re-probe it.
   if (providerChanged) startContextDetection();
+  // MCP switches: connect newly enabled servers, drop disabled ones.
+  for (const entry of config.mcpServers) {
+    const want = mcpToggles.get(entry.name);
+    if (want === undefined || want === entry.enabled) continue;
+    entry.enabled = want;
+    if (want) connectMcpOne(entry);
+    else closeMcpOne(entry.name);
+  }
+  if (mcpToggles.size) saveConfig(config);
 }
 
 function handleMenuKey(key: Key): void {
@@ -3420,6 +3562,9 @@ function cleanup(): void {
   const worker = speedWorker;
   speedWorker = null;
   worker?.terminate().catch(() => {});
+
+  // External MCP servers: stdio children die with us, pending calls fail.
+  for (const name of [...mcpConns.keys()]) closeMcpOne(name);
 
   if (rawMode) {
     try {
@@ -4557,6 +4702,7 @@ function handleSlash(line: string): void {
           "  /reload            reload config and settings from disk/environment",
           "  /model [name]      show the model, or set it; no arg also asks the provider which model it serves and adopts it",
           "  /models            list the models the provider exposes",
+          "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
           "  /url <url>         set the provider base URL",
           "  /key <key|clear>   set or clear the API key",
           "  /shell <bash|pwsh> set the tool shell",
@@ -4678,6 +4824,88 @@ function handleSlash(line: string): void {
           info(models.join("\n"));
         }
       });
+      return;
+    }
+
+    case "mcp": {
+      const usage =
+        "Usage: /mcp · /mcp add <name> stdio <command> [args...] · /mcp add <name> http <url>\n/mcp remove <name> · /mcp on|off <name> · /mcp reconnect [name]";
+      const parts = rest.length ? rest.split(/\s+/) : [];
+      const sub = (parts[0] ?? "").toLowerCase();
+      if (!sub || sub === "list") {
+        info(
+          config.mcpServers.length
+            ? config.mcpServers.map(mcpStatusLine).join("\n")
+            : "No MCP connections. /mcp add <name> stdio <command> [args...] or /mcp add <name> http <url>.",
+        );
+        return;
+      }
+      if (sub === "add") {
+        const name = parts[1] ?? "";
+        const transport = (parts[2] ?? "").toLowerCase();
+        const tail = parts.slice(3);
+        if (!name || (transport !== "stdio" && transport !== "http") || !tail.length) {
+          info(usage);
+          return;
+        }
+        if (config.mcpServers.some((s) => s.name === name)) {
+          info(`MCP "${name}" already exists: /mcp remove ${name} first.`);
+          return;
+        }
+        const entry: McpServerConfig =
+          transport === "stdio"
+            ? { name, transport, command: tail[0], args: tail.slice(1), enabled: true }
+            : { name, transport, url: tail[0], enabled: true };
+        config.mcpServers.push(entry);
+        saveConfig(config);
+        connectMcpOne(entry);
+        info(`MCP "${name}" added (${transport}).`);
+        return;
+      }
+      if (sub === "remove" || sub === "rm") {
+        const name = parts[1] ?? "";
+        const at = config.mcpServers.findIndex((s) => s.name === name);
+        if (at === -1) {
+          info(`No MCP connection named "${name}".`);
+          return;
+        }
+        config.mcpServers.splice(at, 1);
+        saveConfig(config);
+        closeMcpOne(name);
+        info(`MCP "${name}" removed.`);
+        return;
+      }
+      if (sub === "on" || sub === "off") {
+        const name = parts[1] ?? "";
+        const entry = config.mcpServers.find((s) => s.name === name);
+        if (!entry) {
+          info(`No MCP connection named "${name}".`);
+          return;
+        }
+        entry.enabled = sub === "on";
+        saveConfig(config);
+        if (entry.enabled) connectMcpOne(entry);
+        else closeMcpOne(name);
+        info(`MCP "${name}" ${entry.enabled ? "enabled" : "disabled"}.`);
+        return;
+      }
+      if (sub === "reconnect") {
+        const name = parts[1] ?? "";
+        const targets = name
+          ? config.mcpServers.filter((s) => s.name === name)
+          : config.mcpServers;
+        if (!targets.length) {
+          info(`No MCP connection named "${name}".`);
+          return;
+        }
+        for (const entry of targets) {
+          closeMcpOne(entry.name);
+          if (entry.enabled) connectMcpOne(entry);
+        }
+        info(name ? `Reconnecting MCP "${name}"...` : "Reconnecting all enabled MCP servers...");
+        return;
+      }
+      info(usage);
       return;
     }
 
@@ -5567,7 +5795,7 @@ function handleSlash(line: string): void {
       return;
 
     case "tools":
-      info(TOOL_DEFINITIONS.map((tool) => `  ${tool.function.name} — ${tool.function.description}`).join("\n"));
+      info(allToolDefinitions().map((tool) => `  ${tool.function.name} — ${tool.function.description}`).join("\n"));
       return;
 
     default:
@@ -6107,7 +6335,7 @@ async function runTurn(st: AppState = state): Promise<void> {
         provider: config.providerUrl,
         model: config.model,
         messages: st.messages.length,
-        tools: TOOL_DEFINITIONS.length,
+        tools: allToolDefinitions().length,
       });
 
       // Snapshot the request size so the status bar's ctx readout can grow
@@ -6127,7 +6355,7 @@ async function runTurn(st: AppState = state): Promise<void> {
       const result = await streamChat({
         config,
         messages: st.messages,
-        tools: TOOL_DEFINITIONS,
+        tools: allToolDefinitions(),
         signal: controller.signal,
         onContent: (chunk) => {
           assistantEntry.text += chunk;
@@ -6312,13 +6540,15 @@ async function runTurn(st: AppState = state): Promise<void> {
             }
           }
 
-          output = await runTool(
-            call.function.name,
-            args,
-            config,
-            process.cwd(),
-            (job) => onShellBackgrounded(job, st),
-          );
+          output = isMcpToolName(call.function.name)
+            ? await callMcpTool(mcpConns, call.function.name, args)
+            : await runTool(
+                call.function.name,
+                args,
+                config,
+                process.cwd(),
+                (job) => onShellBackgrounded(job, st),
+              );
         } catch (error) {
           output = `Tool error: ${(error as Error).message}`;
         }
@@ -6664,6 +6894,9 @@ function start(): void {
   startGraphicsProbe();
   startUpdateCheck();
   startContextDetection();
+  // Enabled MCP servers connect in the background: their tools join the
+  // model's list as soon as the handshake lands, never blocking startup.
+  connectMcpAll();
   drawNow();
 
   // Animated status spinner: while a turn is streaming or background shell

@@ -29,6 +29,10 @@ text. Submenus and their fields:
 - **Skills**: Skills index (`on` / `off`), the two scan folders (read-only),
   and one row per installed skill cycling `enabled` / `dormant` / `disabled`
   (see docs/skills.md)
+- **MCP**: one switch row per configured MCP tool server (Space toggles
+  enabled/disabled; the hint shows transport, endpoint, live connection
+  status and tool count). Add or remove connections with `/mcp` — see
+  [MCP tool servers](mcp.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Show thinking
@@ -130,6 +134,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `memoryMaxChars` | 4,000 |
 | `ambiguousWide` | false |
 | `diffMode` | `merged` |
+| `mcpServers` | `[]` (see [MCP tool servers](mcp.md)) |
 
 ## Environment overrides
 

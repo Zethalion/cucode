@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { McpServerConfig } from "./mcp";
 
 export type ShellChoice = "pwsh" | "bash";
 export type ShellMode = "auto" | "confirm";
@@ -55,6 +56,12 @@ export interface Config {
   ambiguousWide: boolean;
   /** How write/edit results show the file diff (see DiffMode). */
   diffMode: DiffMode;
+  /**
+   * MCP (Model Context Protocol) servers whose tools join the model's tool
+   * list: stdio (spawned subprocess) or http(s) (streamable HTTP endpoint).
+   * Managed from the config menu's MCP tab or with /mcp.
+   */
+  mcpServers: McpServerConfig[];
   /**
    * Display name for your messages in the transcript (set with /nick).
    * Empty means the default "user".
@@ -139,6 +146,7 @@ const DEFAULTS: Config = {
   memoryMaxChars: 4_000,
   ambiguousWide: false,
   diffMode: "merged",
+  mcpServers: [],
   userNick: "",
   mouseCapture: true,
   wheelScrollLines: 3,
@@ -234,6 +242,31 @@ export function loadConfig(): Config {
       if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
       if (saved.diffMode === "merged" || saved.diffMode === "side-by-side") {
         config.diffMode = saved.diffMode;
+      }
+      if (Array.isArray(saved.mcpServers)) {
+        config.mcpServers = (saved.mcpServers as unknown[])
+          .map((raw) => {
+            if (!raw || typeof raw !== "object") return null;
+            const s = raw as Record<string, unknown>;
+            const name = typeof s.name === "string" ? s.name.trim() : "";
+            if (!name) return null;
+            if (s.transport !== "stdio" && s.transport !== "http") return null;
+            const entry: McpServerConfig = {
+              name,
+              transport: s.transport,
+              enabled: s.enabled !== false,
+            };
+            if (typeof s.command === "string" && s.command.trim()) entry.command = s.command.trim();
+            if (Array.isArray(s.args)) entry.args = s.args.map((a) => String(a));
+            if (typeof s.url === "string" && s.url.trim()) entry.url = s.url.trim();
+            if (s.headers && typeof s.headers === "object" && !Array.isArray(s.headers)) {
+              entry.headers = Object.fromEntries(
+                Object.entries(s.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+              );
+            }
+            return entry;
+          })
+          .filter((s): s is McpServerConfig => s !== null);
       }
       if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
       if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;

@@ -90,6 +90,7 @@ export type MenuFieldKey =
   | "debugChannels"
   | "ambiguousWide"
   | "diffMode"
+  | "mcpState"
   | "mouseCapture"
   | "maxSteps"
   | "maxToolCalls"

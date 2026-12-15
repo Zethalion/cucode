@@ -28,6 +28,21 @@ menu; `/help` prints the same summary in the terminal.
 /reload            reload config and settings from disk/environment (session kept alive)
 ```
 
+## MCP tool servers
+
+```text
+/mcp                       list connections: transport, endpoint, status, tool count
+/mcp add <name> stdio <command> [args...]
+                           spawn an MCP server and connect
+/mcp add <name> http <url> connect to an HTTP(S) MCP endpoint
+/mcp remove <name>         drop the connection and its config entry
+/mcp on|off <name>         enable/disable without deleting
+/mcp reconnect [name]      retry a failed connection (one or all)
+```
+
+Connected servers contribute their tools to the model as `mcp_<name>_<tool>`.
+See [MCP tool servers](mcp.md).
+
 ## Interface and shell
 
 ```text
