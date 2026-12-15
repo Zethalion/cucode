@@ -65,6 +65,13 @@ export interface StreamResult {
   toolCalls: ToolCall[];
   usage?: Usage;
   timings?: ProviderTimings;
+  /**
+   * performance.now() of the first generated delta of the stream (content,
+   * reasoning or tool-call arguments). Tool-call-only replies never fire
+   * onContent, so this is what lets the caller measure their generation
+   * window; undefined for non-streaming responses.
+   */
+  firstDeltaAt?: number;
   dsmlTags: number;
 }
 
@@ -199,6 +206,7 @@ interface StreamState {
   rawReasoning: string;
   usage?: Usage;
   timings?: ProviderTimings;
+  firstDeltaAt?: number;
   toolCalls: Map<number, ToolCall>;
   contentFilter: DSMLStreamFilter;
   reasoningFilter: DSMLStreamFilter;
@@ -215,6 +223,18 @@ function applyPayload(payload: any, state: StreamState): void {
   if (!choice) return;
 
   const delta = choice.delta ?? choice.message ?? {};
+
+  // The first delta that carries generated payload opens the request's
+  // generation window, whatever its kind: a tool-call-only reply streams no
+  // content, and the session tok/s statistic still has to account for it.
+  if (
+    state.firstDeltaAt === undefined &&
+    ((typeof delta.content === "string" && delta.content.length) ||
+      (typeof delta.reasoning_content === "string" && delta.reasoning_content.length) ||
+      (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0))
+  ) {
+    state.firstDeltaAt = performance.now();
+  }
 
   if (typeof delta.content === "string" && delta.content.length) {
     state.rawContent += delta.content;
@@ -393,6 +413,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     toolCalls: sanitized.toolCalls,
     usage: state.usage,
     timings: state.timings,
+    firstDeltaAt: state.firstDeltaAt,
     dsmlTags: sanitized.tags,
   };
 }

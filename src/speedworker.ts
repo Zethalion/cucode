@@ -16,6 +16,11 @@
  * drag the numbers down. A `final` sample bypasses the throttle, and a
  * `stop` message flushes the newest pending sample and closes the port, so
  * the last number of a turn always lands before the worker exits.
+ *
+ * The third status-bar figure — the session average — is NOT computed here:
+ * the main thread owns the session totals (it folds each finished request
+ * into them with the provider's exact timings), so `sessionAverage` below is
+ * a pure helper it calls per sample.
  */
 import { parentPort } from "node:worker_threads";
 
@@ -42,6 +47,24 @@ interface SpeedUpdate {
 
 export const WINDOW_MS = 2_000;
 const MIN_INTERVAL_MS = 100;
+
+/**
+ * Session-wide throughput: every token generated in the session over the
+ * total time the model spent generating. `sessionTokens` / `sessionMs` are
+ * the totals of the finished requests; `tokens` / `elapsedMs` belong to the
+ * request still streaming (pass 0 / 0 once it has been folded in). Gaps
+ * between requests — tool rounds, prefill, idle time — are absent from the
+ * denominator by construction, which is what makes this an inference
+ * statistic rather than wall-clock throughput.
+ */
+export function sessionAverage(
+  sessionTokens: number,
+  sessionMs: number,
+  tokens: number,
+  elapsedMs: number,
+): number {
+  return (sessionTokens + tokens) / Math.max(0.05, (sessionMs + elapsedMs) / 1000);
+}
 
 /**
  * Pure tracker (exported for tests): feed it samples, it returns both

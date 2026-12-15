@@ -20,6 +20,9 @@ export interface SessionRecord extends SessionMeta {
   model: string;
   providerUrl: string;
   tokensUsed: number;
+  /** Session throughput statistic: tokens generated, generation time in ms. */
+  genTokensTotal?: number;
+  inferMsTotal?: number;
   messages: ChatMessage[];
   entries: Entry[];
   /** Entries in the .entries log that predate the in-memory `entries` window. */
@@ -190,6 +193,9 @@ export function readAllSessions(): SessionRecord[] {
         model: typeof parsed.model === "string" ? parsed.model : "",
         providerUrl: typeof parsed.providerUrl === "string" ? parsed.providerUrl : "",
         tokensUsed: typeof parsed.tokensUsed === "number" ? parsed.tokensUsed : 0,
+        genTokensTotal:
+          typeof parsed.genTokensTotal === "number" ? parsed.genTokensTotal : 0,
+        inferMsTotal: typeof parsed.inferMsTotal === "number" ? parsed.inferMsTotal : 0,
         messages: parsed.messages,
         entries: Array.isArray(parsed.entries) ? parsed.entries : [],
         pagedBase: typeof parsed.pagedBase === "number" ? parsed.pagedBase : 0,

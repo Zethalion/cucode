@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SpeedTracker, WINDOW_MS } from "../src/speedworker";
+import { SpeedTracker, WINDOW_MS, sessionAverage } from "../src/speedworker";
 import { renderScreen } from "../src/ui";
 import { loadConfig } from "../src/config";
 
@@ -36,6 +36,27 @@ describe("SpeedTracker", () => {
     const t = new SpeedTracker();
     const u = t.add({ tokens: 5, elapsedMs: 30, seq: 1 });
     expect(u.realtime).toBe(u.speed);
+  });
+
+});
+
+describe("session average", () => {
+  test("spans every request of the session", () => {
+    // Second request: 60 tokens in 2s, on top of 140 tokens over 10s already
+    // folded in by the main thread. Per request: 60 / 2s = 30; over the
+    // session: 200 / 12s = 16.7.
+    expect(sessionAverage(140, 10_000, 60, 2_000)).toBeCloseTo(200 / 12, 1);
+  });
+
+  test("ignores the gaps between requests", () => {
+    // A tool round or a thinking pause costs wall-clock time but no
+    // generation time, so it must not drag the session average down: the
+    // main thread only folds generation windows into sessionMs.
+    expect(sessionAverage(90, 4_500, 30, 1_500)).toBeCloseTo(120 / 6, 1);
+  });
+
+  test("folded totals read back without a request in flight", () => {
+    expect(sessionAverage(200, 3_000, 0, 0)).toBeCloseTo(66.7, 1);
   });
 });
 
@@ -111,6 +132,18 @@ describe("speed readout toggle", () => {
     const screen = renderScreen({ ...base, speedMode: "live", speedLive: 99 });
     const status = strip(screen.lines[screen.lines.length - 1]);
     expect(status).toContain("99.0 tok/s live");
+  });
+
+  test("avg mode prefers the session statistic over the last request", () => {
+    const screen = renderScreen({
+      ...base,
+      speedMode: "avg",
+      speed: 40,
+      speedSession: 25,
+    });
+    const status = strip(screen.lines[screen.lines.length - 1]);
+    expect(status).toContain("25.0 tok/s avg");
+    expect(status).not.toContain("40.0");
   });
 
   test("the segment is a click region on the status row", () => {

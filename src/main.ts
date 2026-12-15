@@ -53,7 +53,8 @@ import { Worker } from "node:worker_threads";
 import { CONFIG_FILE, SKILL_STATES, loadConfig, saveConfig, type Config, type SkillState } from "./config";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
-import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage } from "./api";
+import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage, type ProviderTimings } from "./api";
+import { sessionAverage } from "./speedworker";
 import { isDangerousCommand, findListeningPid, KILL_VERB_RE, type ShellJob } from "./shell";
 import { redactSecrets } from "./redact";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
@@ -227,6 +228,21 @@ interface AppState {
   /** Recent-window throughput from the speed worker (live mode display). */
   speedLive: number | null;
   /**
+   * Session-wide throughput: every token this session generated over the
+   * total time the model spent generating. This is the figure the status
+   * bar shows in "avg" mode.
+   */
+  speedSession: number | null;
+  /** Session-average numerator: generated tokens of all finished requests. */
+  genTokensTotal: number;
+  /** Session-average denominator: generation time of all finished requests, ms. */
+  inferMsTotal: number;
+  /** The request in flight has already been folded into the session totals. */
+  speedCommitted: boolean;
+  /** The last request's rate came from the provider's own timings, which
+   *  beat our measurement: the worker's closing update must not replace it. */
+  speedFromEngine: boolean;
+  /**
    * Prefill (prompt processing) speed of the last request: the provider's
    * own timings when it reports them, else prompt_tokens / time-to-first-token.
    */
@@ -369,6 +385,11 @@ function createState(name?: string): AppState {
     tokensUsed: 0,
     speed: null,
     speedLive: null,
+    speedSession: null,
+    genTokensTotal: 0,
+    inferMsTotal: 0,
+    speedCommitted: false,
+    speedFromEngine: false,
     prefillSpeed: null,
     stepIndex: 0,
     requestStartAt: null,
@@ -420,8 +441,8 @@ let cursorBlinkOn = true;
 // Last cursor style written to the terminal, so drawNow only re-emits the
 // DECSCUSR/OSC sequences when the mode actually flips.
 let lastCursorStyle = "";
-// Which tok/s figure the status bar shows: the whole-request average
-// (comparable with the engine's number) or the recent-window live speed.
+// Which tok/s figure the status bar shows: the session average (every token
+// generated over the total generation time) or the recent-window live speed.
 // Clicking the tok/s segment flips it.
 let speedMode: "avg" | "live" = "avg";
 // Open tool-shell picker (index 0 = Git Bash, 1 = PowerShell), opened by
@@ -532,6 +553,8 @@ function saveCurrentSession(st: AppState = state): void {
     model: config.model,
     providerUrl: config.providerUrl,
     tokensUsed: st.tokensUsed,
+    genTokensTotal: st.genTokensTotal,
+    inferMsTotal: st.inferMsTotal,
     messages: st.messages,
     entries: st.entries,
     pagedBase: st.pagedBase,
@@ -581,6 +604,17 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
   st.queue = record.queue;
   st.tokensUsed = record.tokensUsed || estimateContextTokens(st.messages);
   st.speed = null;
+  st.speedLive = null;
+  st.prefillSpeed = null;
+  // The session's throughput statistic survives a resume: the totals are
+  // persisted with the record, so the status bar keeps showing the average
+  // over everything this session has generated.
+  st.genTokensTotal = record.genTokensTotal ?? 0;
+  st.inferMsTotal = record.inferMsTotal ?? 0;
+  st.speedCommitted = false;
+  st.speedFromEngine = false;
+  st.speedSession =
+    st.inferMsTotal > 0 ? st.genTokensTotal / (st.inferMsTotal / 1000) : null;
   st.streaming = false;
   st.scrollOffset = 0;
   st.historyIndex = st.history.length;
@@ -1551,6 +1585,7 @@ function drawNow(): void {
     usedTokens: state.tokensUsed,
     speedMode,
     speedLive: state.speedLive,
+    speedSession: state.speedSession,
     shellPick,
     overwrite: state.overwrite,
     cursorBlinkOn,
@@ -1716,23 +1751,34 @@ function requestRender(): void {
  * The tok/s readout in the status bar is computed off-thread: `speedworker.ts`
  * receives token samples while the model streams and posts back throttled speed
  * values. The main thread only stores the number and schedules a redraw, so a
- * burst of stream chunks never stalls the UI on the arithmetic.
+ * burst of stream chunks never stalls the UI on the arithmetic. The session
+ * average is the exception: the main thread owns the session totals (it folds
+ * each finished request in with the provider's exact timings), so it computes
+ * that one figure itself with `sessionAverage`.
  */
 let speedWorker: Worker | null = null;
 let speedWorkerBroken = false;
 // The tab whose turn is currently feeding the speed worker; samples land on
 // it even after the user switches tabs.
 let speedTarget: AppState | null = null;
+// The tab that owned the most recent turn. The worker's closing update is
+// processed on a later tick than the turn's `finally` block, by which time
+// speedTarget is already cleared, so the final numbers land here instead.
+let lastSpeedTarget: AppState | null = null;
 
 function startSpeedWorker(): void {
   if (speedWorker || speedWorkerBroken) return;
   try {
     const worker = new Worker(new URL("./speedworker.ts", import.meta.url));
     worker.on("message", (update: { speed: number; realtime: number; final: boolean }) => {
-      // Final values still apply after the turn ends; interim ones do not.
-      const target = speedTarget;
+      // Final values still apply after the turn ends: the worker's closing
+      // update is processed after the turn's `finally` block cleared
+      // speedTarget, so it lands on the tab that owned the turn. Interim
+      // updates only apply while that turn is still streaming.
+      const target = update.final ? speedTarget ?? lastSpeedTarget : speedTarget;
       if (!target || (!target.streaming && !update.final)) return;
-      target.speed = update.speed;
+      // The provider's own decode rate beats our estimate-based one.
+      if (!target.speedFromEngine) target.speed = update.speed;
       target.speedLive = update.realtime;
       if (target === state) requestRender();
     });
@@ -1768,7 +1814,11 @@ function stopSpeedWorker(): void {
   if (typeof maybeUnref.unref === "function") maybeUnref.unref();
 }
 
-/** Push a speed sample to the worker; falls back to inline math if it died. */
+/**
+ * Push a speed sample to the worker (per-request + live figures) and refresh
+ * the session average on this thread. `tokens` defaults to the request's
+ * running estimate; the final sample passes the provider's exact count.
+ */
 function postSpeedSample(final: boolean, st: AppState = state, tokens: number = st.outputTokens): void {
   if (st.firstTokenAt === null) return;
   const elapsedMs = performance.now() - st.firstTokenAt;
@@ -1776,17 +1826,55 @@ function postSpeedSample(final: boolean, st: AppState = state, tokens: number = 
   if (speedWorker) {
     try {
       speedWorker.postMessage({ tokens, elapsedMs, seq: st.stepIndex, final });
-      return;
     } catch {
       speedWorkerBroken = true;
       stopSpeedWorker();
     }
   }
 
+  // The session average is main-thread math: only this thread owns the
+  // session totals (and folds the provider's exact timings into them), so
+  // the worker's per-request numbers can never clobber it. One division per
+  // sample is negligible; the redraw stays throttled by requestRender.
+  st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, tokens, elapsedMs);
+
+  if (speedWorker) return;
+
   const computed = tokens / Math.max(0.05, elapsedMs / 1000);
   st.speed = computed;
   st.speedLive = computed;
   if (!final) requestRender();
+}
+
+/**
+ * Fold the finished provider request into the session speed totals, so the
+ * status bar's avg readout is a statistic over the whole session instead of
+ * the last request: every generated token over the total time the model
+ * spent generating. The engine's own numbers win when it reports them (exact
+ * decode time); otherwise the measured first-token-to-last-token window and
+ * our token estimate are used. Requests that only streamed a tool call never
+ * fire onContent, so the stream's first delta is the fallback window start.
+ * Tool rounds, prefill and idle time stay out of the denominator on purpose.
+ */
+function foldRequestSpeed(
+  st: AppState,
+  tokens: number,
+  timings?: ProviderTimings,
+  firstDeltaAt?: number,
+): void {
+  if (st.speedCommitted || tokens <= 0) return;
+  const windowStart = st.firstTokenAt ?? firstDeltaAt ?? null;
+  const decodeMs =
+    timings?.predictedMs && timings.predictedMs > 0
+      ? timings.predictedMs
+      : windowStart !== null
+        ? performance.now() - windowStart
+        : 0;
+  if (decodeMs <= 0) return;
+  st.speedCommitted = true;
+  st.genTokensTotal += tokens;
+  st.inferMsTotal += decodeMs;
+  st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, 0, 0);
 }
 
 function info(text: string): void {
@@ -3990,6 +4078,10 @@ function handleSlash(line: string): void {
       bumpTranscript();
       state.tokensUsed = estimateContextTokens(state.messages);
       state.speed = null;
+      state.speedLive = null;
+      state.speedSession = null;
+      state.genTokensTotal = 0;
+      state.inferMsTotal = 0;
       state.scrollOffset = 0;
       state.queue = [];
       state.pendingShell = [];
@@ -4897,7 +4989,8 @@ function handleSlash(line: string): void {
           `shell:      ${config.shell === "bash" ? "bash (Git Bash)" : "pwsh"}`,
           `max ctx:    ${config.maxContext.toLocaleString("en-US")}`,
           `used ctx:   ${state.tokensUsed.toLocaleString("en-US")}`,
-          `tok/s:      ${state.speed === null ? "—" : state.speed.toFixed(1)} avg · ${state.speedLive === null ? "—" : state.speedLive.toFixed(1)} live`,
+          `tok/s:      ${state.speedSession === null ? "—" : state.speedSession.toFixed(1)} session · ${state.speed === null ? "—" : state.speed.toFixed(1)} request · ${state.speedLive === null ? "—" : state.speedLive.toFixed(1)} live`,
+          `generated:  ${state.genTokensTotal.toLocaleString("en-US")} tokens in ${(state.inferMsTotal / 1000).toFixed(1)}s of inference`,
           `prefill:    ${state.prefillSpeed === null ? "—" : `${state.prefillSpeed.toFixed(0)} tok/s`}`,
           `reasoning ctx: ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display: ${config.showReasoning ? "show" : "hide"}`,
@@ -5345,6 +5438,7 @@ async function runTurn(st: AppState = state): Promise<void> {
   st.stepIndex = 0;
   st.requestStartAt = null;
   speedTarget = st;
+  lastSpeedTarget = st;
   startSpeedWorker();
 
   logAction("turn_start", {
@@ -5417,10 +5511,13 @@ async function runTurn(st: AppState = state): Promise<void> {
       st.promptTokens = estimateContextTokens(st.messages);
       st.tokensUsed = st.promptTokens;
       // Speed is measured per provider request (that is what the engine's
-      // own numbers cover too): new step, new clock and token counter.
+      // own numbers cover too): new step, new clock and token counter. The
+      // session totals accumulate separately, in foldRequestSpeed.
       st.stepIndex += 1;
       st.firstTokenAt = null;
       st.outputTokens = 0;
+      st.speedCommitted = false;
+      st.speedFromEngine = false;
       st.requestStartAt = performance.now();
       const result = await streamChat({
         config,
@@ -5467,9 +5564,13 @@ async function runTurn(st: AppState = state): Promise<void> {
 
       const usageTotal = result.usage?.total_tokens;
 
-      if (result.usage?.completion_tokens !== undefined && st.firstTokenAt !== null) {
-        postSpeedSample(true, st, result.usage.completion_tokens);
-      }
+      // Close the request's measurement window: the final sample flushes the
+      // worker with the exact completion count when the provider reports one,
+      // then the request is folded into the session totals (the status bar's
+      // avg figure is a session statistic, not a per-request one).
+      const finalTokens = result.usage?.completion_tokens ?? st.outputTokens;
+      if (st.firstTokenAt !== null) postSpeedSample(true, st, finalTokens);
+      foldRequestSpeed(st, finalTokens, result.timings, result.firstDeltaAt);
 
       const assistantContent = config.reasoningInContext && result.reasoning
         ? `${result.content}\n\n[reasoning]\n${result.reasoning}`
@@ -5488,7 +5589,10 @@ async function runTurn(st: AppState = state): Promise<void> {
 
       // Prefer the engine's own measurements over our estimates: llama.cpp
       // reports exact prefill/decode speeds in the final chunk's timings.
-      if (result.timings?.predictedPerSecond) st.speed = result.timings.predictedPerSecond;
+      if (result.timings?.predictedPerSecond) {
+        st.speed = result.timings.predictedPerSecond;
+        st.speedFromEngine = true;
+      }
       const ttftMs =
         st.firstTokenAt !== null && st.requestStartAt !== null
           ? st.firstTokenAt - st.requestStartAt
@@ -5674,6 +5778,9 @@ async function runTurn(st: AppState = state): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     logAction("turn_error", { message });
     debugCall(config, "turn", "error", { message });
+    // An interrupted or failed stream still generated tokens: count what
+    // arrived, with the measured window as the time base.
+    foldRequestSpeed(st, st.outputTokens);
     flushStepEntries();
     if (message.toLowerCase().includes("abort")) {
       info("Generation interrupted.");

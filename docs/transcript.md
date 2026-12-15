@@ -64,18 +64,25 @@ The last terminal row always shows:
 <tok/s> <avg|live>  ·  ctx <used>/<max>  ·  <shell>  ·  <idle|spinner>
 ```
 
-The speed readout is a button: clicking it flips between **avg** (tokens /
-time over the whole provider request — the figure comparable with the
-engine's own rate) and **live** (throughput over the last 2 seconds, so
-bursts and stalls show at once). Samples before 250 ms of generation are
-ignored — dividing a handful of tokens by a few dozen milliseconds used to
-paint a huge optimistic spike at stream start. When the request ends, the
-number is calibrated with the provider's real counts: usage `completion_tokens`
-and, on llama.cpp-style servers, the exact `timings` reported in the final
-chunk. That same `timings.prompt_per_second` gives the **prefill speed**
-(when the server does not report it, cucode estimates it from
-`prompt_tokens / time-to-first-token`); `/status` shows avg, live and
-prefill together.
+The speed readout is a button: clicking it flips between **avg** (the session
+statistic: every token the session generated over the total time the model
+spent generating) and **live** (throughput over the last 2 seconds, so bursts
+and stalls show at once). Samples before 250 ms of generation are ignored —
+dividing a handful of tokens by a few dozen milliseconds used to paint a huge
+optimistic spike at stream start. When the request ends, the number is
+calibrated with the provider's real counts: usage `completion_tokens` and, on
+llama.cpp-style servers, the exact `timings` reported in the final chunk.
+
+The session average deliberately counts **generation time only**: each
+provider request is folded in as its first-token-to-last-token window (or the
+engine's `timings.predicted_ms` when it reports one), so tool rounds, prefill
+and idle time between turns never drag it down. The totals live on the tab
+(`genTokensTotal` / `inferMsTotal`) and are saved with the session, so a
+resumed session keeps its statistic. `/status` breaks it down further: session
+average, the last request's average (comparable with the engine's own rate)
+and the live window, plus the raw token/time totals. That same
+`timings.prompt_per_second` gives the **prefill speed** (when the server does
+not report it, cucode estimates it from `prompt_tokens / time-to-first-token`).
 
 Both readouts are live while a turn streams: `tok/s` is computed off-thread
 from token samples (about ten updates a second, `—` until the first tokens
@@ -103,10 +110,12 @@ Turn results worth keeping (compaction outcomes, session titles) go to the
 transcript as `info` entries too.
 
 The token speed is measured while the model streams a reply: token samples go to
-a worker thread (`src/speedworker.ts`) that computes the rate and posts back
-throttled updates, so the readout refreshes at a steady pace even when chunks
-arrive in bursts. Context usage comes from the provider's `usage.total_tokens`
-when available, otherwise from a local estimate.
+a worker thread (`src/speedworker.ts`) that computes the per-request and
+recent-window rates and posts back throttled updates, so the readout refreshes
+at a steady pace even when chunks arrive in bursts; the session average is
+computed on the main thread, which owns the session totals. Context usage
+comes from the provider's `usage.total_tokens` when available, otherwise from a
+local estimate.
 
 ## Markdown rendering
 

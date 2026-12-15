@@ -217,6 +217,8 @@ export interface ScreenState {
   speed: number | null;
   /** Recent-window throughput (live mode); mirrors the speed worker. */
   speedLive?: number | null;
+  /** Session-wide throughput (avg mode); mirrors the speed worker. */
+  speedSession?: number | null;
   /** Which figure the status bar shows; toggled by clicking the readout. */
   speedMode?: "avg" | "live";
   /** Open tool-shell picker popup (from clicking the status shell segment). */
@@ -1214,10 +1216,13 @@ export function spinnerFrame(now = Date.now()): string {
 export function speedSegmentText(state: {
   speed: number | null;
   speedLive?: number | null;
+  speedSession?: number | null;
   speedMode?: "avg" | "live";
 }): string {
   const live = state.speedMode === "live";
-  const shown = live ? state.speedLive ?? state.speed : state.speed;
+  const shown = live
+    ? state.speedLive ?? state.speed
+    : state.speedSession ?? state.speed;
   return `${shown === null ? "—" : shown.toFixed(1)} tok/s ${live ? "live" : "avg"}`;
 }
 
