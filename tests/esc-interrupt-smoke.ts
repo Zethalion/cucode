@@ -80,6 +80,31 @@ const interrupted = s2.includes("Interrupting generation") || s2.includes("Gener
 await wait(2300);
 const streamStopped = !clean(output).includes("chunk19");
 
+// --- config screen open mid-generation: ESC closes it, not the stream ---
+proc.terminal!.write("Stream something else.\r");
+await wait(600);
+
+// Click the "cucode" wordmark (row 1) to open the config screen while the
+// reply is still streaming.
+const b4 = output.length;
+proc.terminal!.write("\x1b[<0;2;1M");
+await wait(250);
+const s4 = clean(output.slice(b4));
+const menuOpensWhileStreaming = s4.includes("Provider URL");
+
+// ESC must close the config screen, not arm the interrupt.
+const b5 = output.length;
+proc.terminal!.write("\x1b");
+await wait(250);
+const s5 = clean(output.slice(b5));
+const escClosedMenu = s5.includes("Config menu closed");
+const escDidNotArm = !s5.includes("Press ESC again");
+
+// Inference survived the detour: the mock streams for ~2.4s from submit, so
+// the final chunk must still arrive after the config screen closed.
+await wait(2200);
+const streamSurvived = clean(output.slice(b4)).includes("chunk19");
+
 // Third ESC once idle: opens the config menu.
 const b3 = output.length;
 proc.terminal!.write("\x1b");
@@ -97,10 +122,24 @@ console.log("--- checks ---");
 console.log("first ESC shows interrupt hint:", hintShown);
 console.log("first ESC does not open menu:", menuNotOpen);
 console.log("second ESC interrupts stream:", interrupted);
+console.log("wordmark click opens menu while streaming:", menuOpensWhileStreaming);
+console.log("ESC closes config menu while streaming:", escClosedMenu);
+console.log("that ESC did not arm the interrupt:", escDidNotArm);
+console.log("stream kept running behind the menu:", streamSurvived);
 console.log("ESC opens menu when idle:", menuOpensWhenIdle);
 console.log("stream actually stopped:", streamStopped);
 
 export {};
 process.exit(
-  hintShown && menuNotOpen && interrupted && menuOpensWhenIdle && streamStopped ? 0 : 1,
+  hintShown &&
+    menuNotOpen &&
+    interrupted &&
+    menuOpensWhileStreaming &&
+    escClosedMenu &&
+    escDidNotArm &&
+    streamSurvived &&
+    menuOpensWhenIdle &&
+    streamStopped
+    ? 0
+    : 1,
 );

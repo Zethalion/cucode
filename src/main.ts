@@ -3675,10 +3675,27 @@ function handleKey(key: Key): void {
     return;
   }
 
-  // During streaming the two-stage ESC interrupt outranks every overlay
-  // (config menu, @-file popup, next-steps popup): ESC means "stop the
-  // reply", so a stray open popup must not swallow the first press. The
-  // confirm prompt stays first because it is a modal that pauses the turn.
+  // The config screen owns the keyboard while it is open, even mid-
+  // generation: inference keeps running behind it, so Esc steps out of the
+  // (sub)menu — the memory manager first, then the menu itself — instead of
+  // counting toward the two-stage stop. The next Esc, with the screen
+  // closed, arms the interrupt. (Both are full-screen overlays that already
+  // hide everything else, so nothing beneath them is reachable anyway.)
+  if (state.memoryPopup) {
+    handleMemoryKey(key);
+    return;
+  }
+
+  if (state.menu) {
+    handleMenuKey(key);
+    return;
+  }
+
+  // During streaming the two-stage ESC interrupt outranks the remaining
+  // input-line overlays (@-file popup, next-steps popup, shell picker): ESC
+  // means "stop the reply", so a stray open popup must not swallow the
+  // first press. The confirm prompt stays first because it is a modal that
+  // pauses the turn.
   if (key.kind === "esc" && state.streaming) {
     if (state.escPending) {
       state.escPending = false;
@@ -3697,18 +3714,6 @@ function handleKey(key: Key): void {
   // Enter applies, Esc closes).
   if (shellPick) {
     handleShellPickKey(key);
-    return;
-  }
-
-  // The memory manager owns the keyboard while open (it sits on top of the
-  // config menu, which stays parked behind it).
-  if (state.memoryPopup) {
-    handleMemoryKey(key);
-    return;
-  }
-
-  if (state.menu) {
-    handleMenuKey(key);
     return;
   }
 
