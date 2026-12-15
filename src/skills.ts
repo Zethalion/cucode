@@ -151,6 +151,20 @@ export function discoverSkills(config: Config, cwd: string, roots = skillRoots(c
 }
 
 /**
+ * The system-prompt index carries only a brief of each description — just
+ * enough for the model to decide whether to load the skill. Verbose skills
+ * (long frontmatter descriptions) must not bloat the frozen prefix; the
+ * config-menu Skills tab still shows the full text, and the skill tool
+ * delivers the whole body anyway.
+ */
+function brief(text: string, max = 100): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 40 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/**
  * The compact three-section index injected into the system prompt. Empty
  * string when skills are off or none are installed, so the prompt stays
  * byte-identical for users who never touch the feature.
@@ -168,11 +182,11 @@ export function renderSkillIndexBlock(config: Config, cwd: string, roots = skill
   };
   section(
     "Available skills (load on demand when a task matches):",
-    skills.filter((s) => s.state === "enabled").map((s) => `- ${s.name}: ${s.description}`),
+    skills.filter((s) => s.state === "enabled").map((s) => `- ${s.name}: ${brief(s.description)}`),
   );
   section(
     "Dormant skills (installed but idle — load only when the user asks for one by name):",
-    skills.filter((s) => s.state === "dormant").map((s) => `- ${s.name}: ${s.description}`),
+    skills.filter((s) => s.state === "dormant").map((s) => `- ${s.name}: ${brief(s.description)}`),
   );
   section(
     "Disabled skills (the skill tool refuses them):",

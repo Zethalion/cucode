@@ -31,6 +31,13 @@ writeFileSync(
   join(roots.workspace, "ws-helper", "SKILL.md"),
   "---\nname: ws-helper\ndescription: Workspace helper tasks\n---\nBODY-HELPER-MARKER\n",
 );
+// A verbose skill: its long frontmatter description must be brief-ed down to
+// a short one-liner in the system-prompt index.
+mkdirSync(join(roots.global, "verbose"), { recursive: true });
+writeFileSync(
+  join(roots.global, "verbose", "SKILL.md"),
+  `---\nname: verbose\ndescription: ${"lorem ipsum dolor sit amet consectetur ".repeat(8)}\n---\nBODY-VERBOSE-MARKER\n`,
+);
 
 const baseConfig = loadConfig();
 const cfg = (skillStates: Record<string, SkillState> = {}, skillsEnabled = true): Config => ({
@@ -46,7 +53,7 @@ afterAll(() => rmSync(base, { recursive: true, force: true }));
 describe("skill discovery", () => {
   test("folder and flat skills are found, workspace overrides by name", () => {
     const skills = discoverSkills(cfg(states), ws, roots);
-    expect(skills.map((s) => s.name)).toEqual(["legacy-note", "PDF report", "ws-helper"]);
+    expect(skills.map((s) => s.name)).toEqual(["legacy-note", "PDF report", "verbose", "ws-helper"]);
     const pdf = skills.find((s) => s.name === "PDF report")!;
     expect(pdf.description).toBe("Workspace override");
     expect(pdf.source).toBe("workspace");
@@ -80,6 +87,17 @@ describe("skill index block", () => {
 
   test("disabled skills list names only, no description", () => {
     expect(block).not.toContain("Workspace helper tasks");
+  });
+
+  test("a verbose skill's index line is brief, not the full description", () => {
+    const line = block.split("\n").find((l) => l.startsWith("- verbose:"))!;
+    // name + ": " + at most 100 chars of description + the ellipsis.
+    expect(line.length).toBeLessThanOrEqual("- verbose: ".length + 100 + 1);
+    expect(line).toMatch(/…$/);
+    // The full 200-char stored description must NOT ride in the prompt.
+    const [verbose] = discoverSkills(cfg(states), ws, roots).filter((s) => s.name === "verbose");
+    expect(block).not.toContain(verbose.description);
+    expect(verbose.description.length).toBeGreaterThan(line.length);
   });
 
   test("no skill body text leaks into the index", () => {
