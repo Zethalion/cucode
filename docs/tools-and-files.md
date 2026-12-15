@@ -39,6 +39,19 @@ and process kills that target cucode's own PID or the local inference
 server's PID (kills of anything else, including `kill %1` of the agent's
 own jobs, run freely). `/shellmode confirm` asks before every command.
 
+## Parallel tasks
+
+All tool calls share one global budget of **16 running tasks** - file
+tools, MCP calls and live shells together, not per kind. Tool calls the
+model issues in one step start concurrently; a command that finishes
+inside the grace period answers inline, anything slower moves to the
+background (its output lands in the conversation at the next step
+boundary). A 17th task stacks in a FIFO queue and spawns as soon as a
+slot frees - the monitor strip shows it dimmed as `queued`, and the tool
+result says so too. Inference never waits on the queue: background jobs
+hold their slot across steps and the turn loop only awaits its own calls.
+Closing a queued job's tab cancels it before it ever spawns.
+
 ## Attaching files with `@`
 
 Prefix a path in the prompt to attach that file automatically:

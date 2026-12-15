@@ -63,6 +63,7 @@ import {
   type McpServerConfig,
 } from "./mcp";
 import { splitDiffBlock } from "./diff";
+import { TOOL_SLOTS } from "./taskpool";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage, type ProviderTimings } from "./api";
 import { sessionAverage } from "./speedworker";
@@ -1412,15 +1413,18 @@ function jobViewEntries(st: AppState): { entries: Entry[]; revision: string } | 
   const owned = shellJobs.get(id);
   if (!owned || owned.owner !== st) return null;
   const job = owned.job;
-  const elapsedS = Math.max(
-    0,
-    Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000),
-  );
+  // startedAt 0: the job is stacked behind the parallel-task cap, not
+  // executing yet, so there is no elapsed time to show.
+  const elapsedS = job.startedAt
+    ? Math.max(0, Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000))
+    : 0;
   const phase = job.killed
     ? "stopped"
     : job.done
       ? `done in ${elapsedS}s`
-      : `running ${elapsedS}s`;
+      : job.startedAt === 0
+        ? "queued (waiting for a free task slot)"
+        : `running ${elapsedS}s`;
   const output = (job.done ? job.result : job.tail) || "(no output)";
   return {
     entries: [
@@ -1762,11 +1766,12 @@ function drawNow(): void {
         id: job.id,
         command: job.command,
         tail: job.tail,
-        // Elapsed time freezes at the exit moment for finished jobs.
-        elapsedS: Math.max(
-          0,
-          Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000),
-        ),
+        // startedAt 0: still queued behind the parallel-task cap. The
+        // strip shows "queued" instead of an elapsed time.
+        queued: job.startedAt === 0 && !job.done,
+        elapsedS: job.startedAt
+          ? Math.max(0, Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000))
+          : 0,
         done: job.done,
       })),
     scrollOffset: state.scrollOffset,
@@ -6468,92 +6473,16 @@ async function runTurn(st: AppState = state): Promise<void> {
 
       let broke = false;
 
-      for (const call of result.toolCalls) {
-        if (config.maxToolCalls > 0 && toolCallCount >= config.maxToolCalls) {
-          stopReason = `Stopped after ${config.maxToolCalls} tool calls.`;
-          broke = true;
-          break;
-        }
-
-        const args = call.function.arguments || "{}";
-        const signature = `${call.function.name}\u0000${args}`;
-        const currentRepeats = repeatCounts.get(signature) ?? 0;
-
-        if (currentRepeats >= config.maxRepeatedCalls) {
-          stopReason = `Stopped after repeated tool call: ${call.function.name}(${args}).`;
-          broke = true;
-          break;
-        }
-
-        repeatCounts.set(signature, currentRepeats + 1);
-        toolCallCount += 1;
-
-        const callText = formatToolCall(call.function.name, redactSecrets(args, config));
-        const callPath = parseToolArguments(args).path;
-        const callFilePath = typeof callPath === "string" ? callPath : undefined;
-        const callAsBox = callText.split("\n").length > CALL_BOX_LINE_LIMIT;
-        addEntry({
-          kind: "tool",
-          text: callText,
-          fileRead: callAsBox || undefined,
-          collapsed: callAsBox || undefined,
-          toolName: callAsBox ? call.function.name : undefined,
-          filePath: callFilePath,
-          hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
-        });
-        logAction("tool_call", {
-          name: call.function.name,
-          arguments: redactSecrets(args, config),
-        });
-        debugCall(config, "tool", "call", {
-          name: call.function.name,
-          arguments: redactSecrets(args, config),
-        });
-        drawNow();
-
-        let output: string;
-
-        try {
-          if (call.function.name === "shell") {
-            const parsedArgs = parseToolArguments(args);
-            const command = String(parsedArgs.command ?? "");
-            if (config.shellMode === "confirm" || isDangerousCommand(command, protectedShellTargets(config, command))) {
-              const approved = await askConfirmation(st, `Run shell command? ${command}`);
-              if (!approved) {
-                output = "Shell command cancelled by user.";
-                output = redactSecrets(output, config);
-                logAction("tool_cancelled", { name: call.function.name });
-                debugCall(config, "tool", "cancelled", { name: call.function.name });
-                addEntry({ kind: "tool", text: output });
-                st.messages.push({
-                  role: "tool",
-                  tool_call_id: call.id,
-                  name: call.function.name,
-                  content: output,
-                });
-                // The context just grew: move the ctx readout now instead of
-                // leaving it stale until the next request's snapshot.
-                st.tokensUsed = estimateContextTokens(st.messages);
-                drawNow();
-                continue;
-              }
-            }
-          }
-
-          output = isMcpToolName(call.function.name)
-            ? await callMcpTool(mcpConns, call.function.name, args)
-            : await runTool(
-                call.function.name,
-                args,
-                config,
-                process.cwd(),
-                (job) => onShellBackgrounded(job, st),
-              );
-        } catch (error) {
-          output = `Tool error: ${(error as Error).message}`;
-        }
-
-        output = redactSecrets(output, config);
+      // Handle one finished call: transcript box, logs, vision attach and
+      // the tool message back to the model. Runs per call as results land,
+      // so with parallel execution they arrive in completion order; each
+      // message carries its own call id, so that order is safe.
+      const finishToolCall = async (
+        call: (typeof result.toolCalls)[number],
+        args: string,
+        rawOutput: string,
+      ): Promise<void> => {
+        const output = redactSecrets(rawOutput, config);
         logAction("tool_result", {
           name: call.function.name,
           outputLength: output.length,
@@ -6572,6 +6501,8 @@ async function runTurn(st: AppState = state): Promise<void> {
           logAction("memory_change", { change: "tool_remember" });
           debugCall(config, "memory", "tool_remember", {});
         }
+        const callPath = parseToolArguments(args).path;
+        const callFilePath = typeof callPath === "string" ? callPath : undefined;
         // Every tool result renders as a collapsed box (like read_file) that
         // the user expands/collapses with a left click.
         const resultImage =
@@ -6624,7 +6555,109 @@ async function runTurn(st: AppState = state): Promise<void> {
         // immediately, rather than freezing until the next request snapshot.
         st.tokensUsed = estimateContextTokens(st.messages);
         drawNow();
+      };
+
+      // Pass 1 (sequential): guardrails, call boxes and shell approvals —
+      // confirmations stay one at a time. Everything that survives runs in
+      // pass 2.
+      const pending: { call: (typeof result.toolCalls)[number]; args: string }[] = [];
+      for (const call of result.toolCalls) {
+        if (config.maxToolCalls > 0 && toolCallCount >= config.maxToolCalls) {
+          stopReason = `Stopped after ${config.maxToolCalls} tool calls.`;
+          broke = true;
+          break;
+        }
+
+        const args = call.function.arguments || "{}";
+        const signature = `${call.function.name}\u0000${args}`;
+        const currentRepeats = repeatCounts.get(signature) ?? 0;
+
+        if (currentRepeats >= config.maxRepeatedCalls) {
+          stopReason = `Stopped after repeated tool call: ${call.function.name}(${args}).`;
+          broke = true;
+          break;
+        }
+
+        repeatCounts.set(signature, currentRepeats + 1);
+        toolCallCount += 1;
+
+        const callText = formatToolCall(call.function.name, redactSecrets(args, config));
+        const callPath = parseToolArguments(args).path;
+        const callFilePath = typeof callPath === "string" ? callPath : undefined;
+        const callAsBox = callText.split("\n").length > CALL_BOX_LINE_LIMIT;
+        addEntry({
+          kind: "tool",
+          text: callText,
+          fileRead: callAsBox || undefined,
+          collapsed: callAsBox || undefined,
+          toolName: callAsBox ? call.function.name : undefined,
+          filePath: callFilePath,
+          hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
+        });
+        logAction("tool_call", {
+          name: call.function.name,
+          arguments: redactSecrets(args, config),
+        });
+        debugCall(config, "tool", "call", {
+          name: call.function.name,
+          arguments: redactSecrets(args, config),
+        });
+
+        if (call.function.name === "shell") {
+          const parsedArgs = parseToolArguments(args);
+          const command = String(parsedArgs.command ?? "");
+          if (config.shellMode === "confirm" || isDangerousCommand(command, protectedShellTargets(config, command))) {
+            const approved = await askConfirmation(st, `Run shell command? ${command}`);
+            if (!approved) {
+              const output = redactSecrets("Shell command cancelled by user.", config);
+              logAction("tool_cancelled", { name: call.function.name });
+              debugCall(config, "tool", "cancelled", { name: call.function.name });
+              addEntry({ kind: "tool", text: output });
+              st.messages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                name: call.function.name,
+                content: output,
+              });
+              // The context just grew: move the ctx readout now instead of
+              // leaving it stale until the next request's snapshot.
+              st.tokensUsed = estimateContextTokens(st.messages);
+              continue;
+            }
+          }
+        }
+        pending.push({ call, args });
       }
+      drawNow();
+
+      // Pass 2: start every surviving call at once. All tool kinds share one
+      // global budget of MAX_PARALLEL_TASKS running tasks - file tools, MCP
+      // calls and live shells together; the 17th stacks in the queue and
+      // starts as soon as a slot frees, while inference keeps running. A
+      // shell job takes its slot itself and holds it from spawn to exit, so
+      // the wrapper must not claim a second one for it.
+      await Promise.all(
+        pending.map(async ({ call, args }) => {
+          const exec = async (): Promise<string> => {
+            try {
+              return isMcpToolName(call.function.name)
+                ? await callMcpTool(mcpConns, call.function.name, args)
+                : await runTool(
+                    call.function.name,
+                    args,
+                    config,
+                    process.cwd(),
+                    (job) => onShellBackgrounded(job, st),
+                  );
+            } catch (error) {
+              return `Tool error: ${(error as Error).message}`;
+            }
+          };
+          const output =
+            call.function.name === "shell" ? await exec() : await TOOL_SLOTS.run(exec);
+          await finishToolCall(call, args, output);
+        }),
+      );
 
       if (broke) break;
       // The tool round is complete (every tool result is in the context):

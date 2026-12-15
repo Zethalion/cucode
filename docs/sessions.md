@@ -139,7 +139,9 @@ session accumulates dozens of finished ones, and the oldest are the least
 interesting — with the rest counted on a summary row above:
 `… +31 earlier jobs`. The strip refreshes as a job prints; a finished job's
 result lands in the chat (or at the next step boundary if a turn is still
-running).
+running). A job still waiting behind the 16-task parallel budget shows
+`queued` instead of an elapsed time (dimmed, no output yet) and starts on
+its own as soon as a slot frees.
 
 That summary row also carries a **`[ clear N completed ]`** chip whenever
 finished jobs are still listed: clicking it drops every done job's strip line

@@ -242,7 +242,7 @@ export interface ScreenState {
   queued?: string | null;
   /** Background shell jobs of the active tab: live monitor strip. Finished
    * ones stay listed (tab open) until the user closes their tab. */
-  jobs?: { id: number; command: string; tail: string; elapsedS: number; done?: boolean }[];
+  jobs?: { id: number; command: string; tail: string; elapsedS: number; done?: boolean; queued?: boolean }[];
   confirm: string | null;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
@@ -2507,7 +2507,10 @@ function renderJobMonitor(
     const tail = job.tail || "(no output yet)";
     const head = job.done
       ? `\x1b[92m$ shell ${job.id}${RESET}\x1b[90m · ${command} · done ${job.elapsedS}s${RESET}`
-      : `\x1b[33m$ shell ${job.id}${RESET}\x1b[90m · ${command} · ${job.elapsedS}s${RESET}`;
+      : job.queued
+        ? // Stacked behind the parallel-task cap: no elapsed time yet.
+          `\x1b[38;5;244m$ shell ${job.id}${RESET}\x1b[90m · ${command} · queued${RESET}`
+        : `\x1b[33m$ shell ${job.id}${RESET}\x1b[90m · ${command} · ${job.elapsedS}s${RESET}`;
     const line = `${head}  ↳ \x1b[37m${tail}${RESET}`;
     lines.push(fitVisible(line, cols));
   }

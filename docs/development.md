@@ -64,6 +64,7 @@ bun run tests/esc-interrupt-smoke.ts
 bun run tests/tabs-restore-smoke.ts
 bun run tests/tool-live-smoke.ts
 bun run tests/menu-extras-smoke.ts
+bun run tests/parallel-tools-smoke.ts
 ```
 
 The live smoke test needs the local provider running:

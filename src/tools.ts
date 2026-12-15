@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, ShellChoice } from "./config";
 import { startShell, type ShellJob } from "./shell";
+import { MAX_PARALLEL_TASKS } from "./taskpool";
 
 // How long a shell command may run in the foreground before it is moved to
 // the background so the model keeps working; the output is injected into the
@@ -181,7 +182,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "shell",
       description:
-        "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code. Commands that do not finish within a few seconds move to the background automatically; their output arrives later as a system message, so do not re-run a command you have already backgrounded.",
+        "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code. Several tool calls issued together run in parallel (up to 16 tasks at once, shared with every other tool kind); commands that do not finish within a few seconds move to the background automatically, and anything beyond the cap stacks in a queue until a slot frees. Background output arrives later as a system message, so do not re-run a command you have already backgrounded.",
       parameters: {
         type: "object",
         properties: {
@@ -468,6 +469,11 @@ export async function runTool(
       if (finishedFirst) return job.result;
       job.extendTimeout(Math.max(timeout, 600_000));
       onShellBackground?.(job);
+      // startedAt 0 means the job never got a task slot yet: it is stacked
+      // in the queue behind the running tasks, not executing.
+      if (job.startedAt === 0) {
+        return `[shell ${job.id}: "${command}" is queued behind the running tasks (cucode runs at most ${MAX_PARALLEL_TASKS} parallel tasks at once, all kinds together). It will start on its own when a slot frees; its output will be added to the conversation automatically when it finishes. Keep working, do not re-run or poll for it.]`;
+      }
       return `[shell ${job.id}: "${command}" is still running after ${Math.round(SHELL_GRACE_MS / 100) / 10}s and was moved to the background. Its output will be added to the conversation automatically when it finishes; keep working, do not re-run or poll for it.]`;
     }
 

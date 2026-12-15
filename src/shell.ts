@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { ShellChoice } from "./config";
+import { TOOL_SLOTS } from "./taskpool";
 
 function findFirst(candidates: Array<string | undefined>, fallback: string): string {
   for (const candidate of candidates) {
@@ -306,12 +307,14 @@ export interface ShellJob {
   extendTimeout(ms: number): void;
   /** True when the user closed the job's tab; suppresses result delivery. */
   killed: boolean;
-  /**
-   * Last non-empty output line produced so far. Updated as the streams
-   * arrive, so the owning tab can show a live monitor strip.
-   */
+  /** Last non-empty output line produced so far. Updated as the streams
+   * arrive, so the owning tab can show a live monitor strip. */
   tail: string;
-  /** Date.now() at spawn; the monitor shows elapsed time from this. */
+  /**
+   * Date.now() when the process actually spawned; 0 while the job is still
+   * queued behind the parallel-task cap. The monitor shows elapsed time
+   * from this point (or "queued" while it is 0).
+   */
   startedAt: number;
   /** Date.now() when the process exited; 0 while running. The monitor
    * freezes the elapsed readout at this point for finished jobs. */
@@ -329,22 +332,20 @@ export function startShell(
   timeoutMs = 30_000,
   maxOutputChars = 8_000,
 ): ShellJob {
-  const proc = Bun.spawn(shellCommand(shell, command), {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(
-    () => {
-      try {
-        proc.kill();
-      } catch {
-        // already gone
-      }
-    },
-    Math.min(Math.max(timeoutMs, 1_000), 120_000),
-  );
+  // The process spawns only once a shared task slot frees (see
+  // src/taskpool.ts): beyond the parallel-task cap, jobs stack in the
+  // queue with startedAt still 0. The kill timer is armed at spawn, but
+  // extendTimeout may re-arm it earlier — the value simply carries over.
+  let proc: any;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeoutValue = Math.min(Math.max(timeoutMs, 1_000), 120_000);
+  const killProc = () => {
+    try {
+      proc?.kill();
+    } catch {
+      // already gone
+    }
+  };
 
   const job: ShellJob = {
     id: nextJobId++,
@@ -354,29 +355,19 @@ export function startShell(
     finished: null as unknown as Promise<string>,
     killed: false,
     tail: "",
-    startedAt: Date.now(),
+    startedAt: 0,
     endedAt: 0,
     kill() {
       job.killed = true;
-      try {
-        proc.kill();
-      } catch {
-        // already gone
-      }
+      killProc();
     },
     extendTimeout(ms: number) {
-      if (job.done || !timer) return;
-      clearTimeout(timer);
-      timer = setTimeout(
-        () => {
-          try {
-            proc.kill();
-          } catch {
-            // already gone
-          }
-        },
-        Math.max(ms, 1_000),
-      );
+      if (job.done) return;
+      timeoutValue = Math.max(ms, 1_000);
+      if (timer) {
+        clearTimeout(timer);
+        timer = setTimeout(killProc, timeoutValue);
+      }
     },
   };
 
@@ -411,25 +402,45 @@ export function startShell(
     return text;
   };
 
-  job.finished = Promise.all([
-    collect(proc.stdout as unknown as ReadableStream<Uint8Array>),
-    collect(proc.stderr as unknown as ReadableStream<Uint8Array>),
-    proc.exited,
-  ]).then(([stdout, stderr, exitCode]) => {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
-    const stdoutText = stdout.replace(/\r\n/g, "\n").trim();
-    const stderrText = stderr.replace(/\r\n/g, "\n").trim();
+  job.finished = TOOL_SLOTS.acquire().then((release) => {
+    if (job.killed) {
+      // The user closed the tab while the job was still queued: settle it
+      // without ever spawning, and hand the slot to the next waiter.
+      release();
+      job.result = "exit -1\n(cancelled before it started)";
+      job.done = true;
+      job.endedAt = Date.now();
+      return job.result;
+    }
+    job.startedAt = Date.now();
+    proc = Bun.spawn(shellCommand(shell, command), {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    timer = setTimeout(killProc, timeoutValue);
+    return Promise.all([
+      collect(proc.stdout as unknown as ReadableStream<Uint8Array>),
+      collect(proc.stderr as unknown as ReadableStream<Uint8Array>),
+      proc.exited,
+    ])
+      .then(([stdout, stderr, exitCode]) => {
+        if (timer) clearTimeout(timer);
+        timer = undefined;
+        const stdoutText = stdout.replace(/\r\n/g, "\n").trim();
+        const stderrText = stderr.replace(/\r\n/g, "\n").trim();
 
-    const parts: string[] = [];
-    if (stdoutText) parts.push(stdoutText);
-    if (stderrText) parts.push(`stderr:\n${stderrText}`);
-    if (!parts.length) parts.push("(no output)");
+        const parts: string[] = [];
+        if (stdoutText) parts.push(stdoutText);
+        if (stderrText) parts.push(`stderr:\n${stderrText}`);
+        if (!parts.length) parts.push("(no output)");
 
-    job.result = `exit ${exitCode}\n${truncate(parts.join("\n"), maxOutputChars)}`;
-    job.done = true;
-    job.endedAt = Date.now();
-    return job.result;
+        job.result = `exit ${exitCode}\n${truncate(parts.join("\n"), maxOutputChars)}`;
+        job.done = true;
+        job.endedAt = Date.now();
+        return job.result;
+      })
+      .finally(release);
   });
 
   return job;

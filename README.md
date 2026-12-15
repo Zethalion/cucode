@@ -30,8 +30,10 @@ variables.
   and a renderer that rewrites only the rows that actually changed — an idle
   session costs a fraction of what the browser-based harnesses burn.
 - **Built for faster agentic coding tasks**: short tool rounds, live tok/s and
-  context readouts, backgrounded shells, and compaction that keeps the working
-  set small, so turns end sooner and the next one starts immediately.
+  context readouts, up to 16 parallel background tasks at once (every tool
+  call shares one budget - shells stack in a queue beyond it while inference
+  keeps running), and compaction that keeps the working set small, so turns
+  end sooner and the next one starts immediately.
 - **Steers the model to act and think efficiently** — likely more so than most
   other coding harnesses: tight tool contracts, a DSML leak guard, guardrails
   against repeated calls, and prompts tuned for local models all push the agent

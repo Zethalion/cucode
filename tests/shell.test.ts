@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { isDangerousCommand } from "../src/shell";
+import { isDangerousCommand, startShell } from "../src/shell";
+import { MAX_PARALLEL_TASKS, TOOL_SLOTS } from "../src/taskpool";
 
 const PROT = { pids: new Set([8028, 4711]), names: new Set(["bun.exe"]) };
 
@@ -127,5 +128,41 @@ describe("shell approval gate (auto mode)", () => {
     expect(isDangerousCommand("format D:", PROT)).toBe(true);
     expect(isDangerousCommand("kill 8028", PROT)).toBe(true);
     expect(isDangerousCommand("Remove-Item C:\\Apps\\stuff -Recurse", PROT)).toBe(true);
+  });
+});
+
+describe("parallel-task gate (shared slot budget)", () => {
+  const cwd = process.cwd();
+
+  test("beyond 16 live shells the rest stack in the queue and all still run", async () => {
+    // 18 quick jobs: at most the cap spawns at once, the rest wait their
+    // turn, and every one of them eventually produces its output.
+    const jobs = Array.from({ length: 18 }, (_, i) =>
+      startShell(`echo q${i}`, "bash", cwd, 10_000),
+    );
+    const stats = TOOL_SLOTS.stats();
+    expect(stats.running + stats.queued).toBe(18);
+    expect(stats.running).toBeLessThanOrEqual(MAX_PARALLEL_TASKS);
+    const results = await Promise.all(jobs.map((j) => j.finished));
+    results.forEach((r, i) => expect(r, `job ${i}`).toContain(`q${i}`));
+    // Every slot is handed back once the batch drains.
+    expect(TOOL_SLOTS.stats()).toEqual({ running: 0, queued: 0 });
+  });
+
+  test("a queued job killed before its slot settles without spawning", async () => {
+    // Fill the budget with sleepers, queue a victim behind them, close its
+    // tab: when a slot frees it must settle as cancelled, never spawn.
+    const fillers = Array.from({ length: MAX_PARALLEL_TASKS }, () =>
+      startShell("sleep 1.5", "bash", cwd, 20_000),
+    );
+    const victim = startShell("echo never", "bash", cwd, 10_000);
+    expect(TOOL_SLOTS.stats().queued).toBe(1);
+    expect(victim.startedAt).toBe(0);
+    victim.kill();
+    const result = await victim.finished;
+    expect(result).toContain("cancelled before it started");
+    fillers.forEach((j) => j.kill());
+    await Promise.all(fillers.map((j) => j.finished));
+    expect(TOOL_SLOTS.stats()).toEqual({ running: 0, queued: 0 });
   });
 });
