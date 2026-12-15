@@ -91,3 +91,37 @@ test("stream filter handles a closer split mid-tag and a dangling block", () => 
   f2.feed("a <tool_call>never closed");
   expect(f2.flush().text).toBe("a ");
 });
+
+// --- DeepSeek V4.1 template spelling (chat_template.jinja): fullwidth
+// prefix with a space before the tag name, the `calls` wrapper, and
+// string="false" JSON parameter values. ---
+
+test("extracts V4.1 spaced fullwidth DSML with typed parameters", () => {
+  const result = extractDSMLToolCalls(
+    'Looking. <｜DSML｜ calls><｜DSML｜ invoke name="glob">' +
+      '<｜DSML｜ parameter name="pattern" string="true">**/*.ts</｜DSML｜ parameter>' +
+      '<｜DSML｜ parameter name="max_results" string="false">50</｜DSML｜ parameter>' +
+      "</｜DSML｜ invoke></｜DSML｜ calls> done",
+  );
+  expect(result.toolCalls).toHaveLength(1);
+  expect(result.toolCalls[0].name).toBe("glob");
+  expect(JSON.parse(result.toolCalls[0].arguments)).toEqual({ pattern: "**/*.ts", max_results: 50 });
+  expect(result.text).toBe("Looking.  done");
+});
+
+test("string=false with a non-JSON body keeps the raw text", () => {
+  const result = extractDSMLToolCalls(
+    '<｜DSML｜ invoke name="t"><｜DSML｜ parameter name="v" string="false">oops(</｜DSML｜ parameter></｜DSML｜ invoke>',
+  );
+  expect(JSON.parse(result.toolCalls[0].arguments)).toEqual({ v: "oops(" });
+});
+
+test("stream filter swallows a whole V4.1 DSML calls block", () => {
+  const filter = new DSMLStreamFilter();
+  expect(filter.feed('Working.<｜DSML｜ calls><｜DSML｜ invoke name="shell">')).toBe("Working.");
+  expect(filter.feed('<｜DSML｜ parameter name="command" string="true">ls</｜DSML｜ parameter>')).toBe("");
+  expect(filter.feed("</｜DSML｜ invoke></｜DSML｜ calls>All set.")).toBe("All set.");
+  const out = filter.flush();
+  expect(out.text).toBe("Working.All set.");
+  expect(out.tags).toBeGreaterThan(0);
+});

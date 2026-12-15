@@ -97,12 +97,27 @@ export function extractDSMLToolCalls(input: string): DSMLParseResult {
     const inner = match[2];
     const name = attribute(attrs, "name");
 
-    const args: Record<string, string> = {};
+    const args: Record<string, unknown> = {};
     PARAMETER_BLOCK_PATTERN.lastIndex = 0;
     let parameterMatch: RegExpExecArray | null;
     while ((parameterMatch = PARAMETER_BLOCK_PATTERN.exec(inner)) !== null) {
       const parameterName = attribute(parameterMatch[1], "name");
-      if (parameterName) args[parameterName] = parameterMatch[2].trim();
+      if (!parameterName) continue;
+      const rawValue = parameterMatch[2].trim();
+      // The template types each parameter with string="true|false": false
+      // means the body is JSON (numbers, booleans, arrays, objects), so
+      // parse it instead of keeping it a string; absent or true keeps the
+      // raw text.
+      const asString = (attribute(parameterMatch[1], "string") ?? "true").toLowerCase() !== "false";
+      if (!asString) {
+        try {
+          args[parameterName] = JSON.parse(rawValue);
+          continue;
+        } catch {
+          // Not valid JSON after all: keep the raw text.
+        }
+      }
+      args[parameterName] = rawValue;
     }
 
     // Some providers put plain JSON inside the invoke block.
@@ -113,7 +128,7 @@ export function extractDSMLToolCalls(input: string): DSMLParseResult {
           const parsed = JSON.parse(rawInner);
           if (parsed && typeof parsed === "object") {
             for (const [key, value] of Object.entries(parsed)) {
-              args[key] = String(value);
+              args[key] = value;
             }
           }
         } catch {
@@ -150,6 +165,11 @@ export class DSMLStreamFilter {
   // model is drafting a tool call, and its argument values must not be
   // emitted ahead of the closing tag.
   private inCall = false;
+  // True while inside a V4.1 template DSML `calls` wrapper (spelled with
+  // a space: "<｜DSML｜ calls>"): the invoke blocks and their
+  // argument values are swallowed whole, like  drafts, so a
+  // tool call the model writes into its content never leaks to screen.
+  private inDsml = false;
   // The tool-call text the last feed() swallowed (drafted arguments, whole
   // blocks, the opening tag). The caller counts it as generated tokens: the
   // model really did produce it, and without it the live tok/s and ctx
@@ -183,10 +203,34 @@ export class DSMLStreamFilter {
       this.tags += 1;
     }
 
+    if (this.inDsml) {
+      const close = /<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*calls\s*>/i.exec(text);
+      if (!close) {
+        // Still inside the block: swallow, keeping a possible split closer.
+        const lt = text.lastIndexOf("<");
+        this.pending = lt >= 0 && !text.slice(lt).includes(">") ? text.slice(lt) : "";
+        this.lastSwallowed = text.slice(0, text.length - this.pending.length);
+        return "";
+      }
+      this.lastSwallowed = text.slice(0, close.index + close[0].length);
+      text = text.slice(close.index + close[0].length);
+      this.inDsml = false;
+      this.tags += 1;
+    }
+
     // Drop complete blocks (there may be several in one chunk).
     let guard = 0;
     while (guard++ < 64) {
       const block = /<\s*tool_call\s*>[\s\S]*?<\s*\/\s*tool_call\s*>/i.exec(text);
+      if (!block) break;
+      text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
+      this.lastSwallowed += block[0];
+      this.tags += 1;
+    }
+    guard = 0;
+    while (guard++ < 64) {
+      const block =
+        /<\s*[|｜]\s*DSML\s*[|｜]\s*calls\b[^>]*>[\s\S]*?<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*calls\s*>/i.exec(text);
       if (!block) break;
       text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
       this.lastSwallowed += block[0];
@@ -200,6 +244,14 @@ export class DSMLStreamFilter {
       this.lastSwallowed += text.slice(open.index);
       this.pending = "";
       this.inCall = true;
+      return this.clean(before);
+    }
+    const dsmlOpen = /<\s*[|｜]\s*DSML\s*[|｜]\s*calls\b[^>]*>/i.exec(text);
+    if (dsmlOpen) {
+      const before = text.slice(0, dsmlOpen.index);
+      this.lastSwallowed += text.slice(dsmlOpen.index);
+      this.pending = "";
+      this.inDsml = true;
       return this.clean(before);
     }
 
@@ -217,7 +269,7 @@ export class DSMLStreamFilter {
 
   flush(): { text: string; tags: number } {
     // A block that never closed: its drafted tail stays swallowed.
-    if (this.inCall) this.pending = "";
+    if (this.inCall || this.inDsml) this.pending = "";
     const result = stripDSML(this.pending);
     this.tags += result.tags;
     this.emitted += result.text;
