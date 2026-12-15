@@ -66,23 +66,34 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const clean = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+// The diff renderer only rewrites changed rows, so force a full redraw
+// (resize) and sample after the last clear to read the CURRENT screen.
+const headerNow = async (): Promise<string> => {
+  proc.terminal!.resize(99, 30);
+  await wait(250);
+  proc.terminal!.resize(100, 30);
+  await wait(250);
+  const screen = clean(output.slice(output.lastIndexOf("\x1b[2J")));
+  return screen.split("\r\n")[0] ?? "";
+};
 
 proc.terminal!.write("run the slow thing\r");
 await wait(1800); // grace (1s) elapsed, command backgrounded, turn finished
 const afterGrace = clean(output);
 const toldBackground = afterGrace.includes("moved to the background");
 backgroundedAt = Date.now();
+// The subtask tab is labelled with the task ("sleep"), never with the raw
+// command or the `cd ... &&` boilerplate around it.
+const tabWhileRunning = (await headerNow()).includes("sleep ×");
 
 await wait(4000); // sleep 3 finished; output delivered as a new turn
 const finalClean = clean(output);
 const delivered = finalClean.includes("late-output");
 const modelSawBoth = finalClean.includes("bg=true out=true");
-// The subtask tab must survive the job: a finished shell keeps its header
-// tab (static "$" mark + close ×) until the user closes it. The transcript
-// renders the same command as `shell(command="...")` and the monitor strip
-// as `$ shell N · ...`, so "$ sleep 3" only ever matches the header tab.
-const tabStillOpen = finalClean.includes("$ sleep 3");
+// Nobody opened the tab to inspect it, so it retires itself once the result
+// has been delivered into the conversation (an inspected tab would stay).
+const tabRetiredAfterDelivery = !(await headerNow()).includes("sleep ×");
 
 proc.terminal!.write("/quit\r");
 await proc.exited;
@@ -92,7 +103,10 @@ console.log("--- checks ---");
 console.log("model told command was backgrounded:", toldBackground);
 console.log("late output delivered into chat:", delivered);
 console.log("model saw note + output:", modelSawBoth);
-console.log("finished shell tab stays open until closed:", tabStillOpen);
+console.log("subtask tab labelled with the task while running:", tabWhileRunning);
+console.log("uninspected tab retires after delivery:", tabRetiredAfterDelivery);
 
 export {};
-process.exit(toldBackground && delivered && modelSawBoth && tabStillOpen ? 0 : 1);
+process.exit(
+  toldBackground && delivered && modelSawBoth && tabWhileRunning && tabRetiredAfterDelivery ? 0 : 1,
+);

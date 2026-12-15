@@ -120,6 +120,7 @@ import {
   fitTranscript,
   renderInputBox,
   renderScreen,
+  shellJobLabel,
   tabWindow,
   TabInfo,
   renderTranscriptDetailed,
@@ -293,6 +294,12 @@ interface AppState {
    *  step boundary. Kept out of the user queue so Shift+Up, the queue count,
    *  and the queue strip only ever deal with the user's own messages. */
   pendingShell: string[];
+  /**
+   * Shell subtask whose output this tab is showing instead of the
+   * conversation (clicking the subtask's tab opens it, Esc or clicking a
+   * session tab closes it).
+   */
+  jobView: number | null;
   /** Protects unlogged entries of the in-flight step from eviction. */
   evictFloor: number;
   /** Session auto-naming state: "default" = generated name, "manual" = renamed. */
@@ -418,6 +425,7 @@ function createState(name?: string): AppState {
     compacting: false,
     escPending: false,
     pendingShell: [],
+    jobView: null,
     evictFloor: 0,
     titleState: name?.trim() ? "manual" : "default",
     titlePending: false,
@@ -712,11 +720,12 @@ function sessionTabLabel(st: AppState): string {
   return isDefaultSessionName(st.session.name) ? "new" : st.session.name;
 }
 
-/** The header strip: every open session tab, then running shell subtasks. */
+/** The header strip: every open session tab, then the shell subtasks. */
 function headerTabs(): TabInfo[] {
   // Count running background jobs per owning tab so the session tab itself
   // advertises them (spinner + ·$N): open that tab to monitor the work.
-  // Finished jobs keep their subtask tab open but no longer count here.
+  // A finished job no longer counts here; its subtask tab lingers only if the
+  // user opened it, otherwise it retires when the result is delivered.
   const jobCounts = new Map<AppState, number>();
   for (const { job, owner } of shellJobs.values()) {
     if (job.done) continue;
@@ -726,7 +735,9 @@ function headerTabs(): TabInfo[] {
     kind: "session" as const,
     label: sessionTabLabel(t),
     index: i,
-    active: i === activeTab,
+    // A session showing one of its shell panes is not itself the active tab:
+    // the subtask tab carries the highlight instead.
+    active: i === activeTab && t.jobView === null,
     streaming: t.streaming || t.compacting,
     waiting: !!t.confirm,
     jobs: jobCounts.get(t) ?? 0,
@@ -736,10 +747,14 @@ function headerTabs(): TabInfo[] {
     if (ownerIndex < 0) continue;
     list.push({
       kind: "shell" as const,
-      label: job.command.replace(/\s+/g, " ").slice(0, 24),
+      // The task, not the boilerplate: the agent wraps every command in
+      // `cd <dir> && ...`, which would label all these tabs "cd /c/...".
+      label: shellJobLabel(job.command),
       jobId: job.id,
       owner: ownerIndex,
-      active: false,
+      // The subtask tab lights up while its owning session is showing that
+      // job's output pane.
+      active: ownerIndex === activeTab && owner.jobView === job.id,
       // Spinner while the process runs; a finished one sits still until the
       // user closes its tab.
       streaming: !job.done,
@@ -751,6 +766,8 @@ function headerTabs(): TabInfo[] {
 function activateTab(i: number): void {
   activeTab = Math.min(i, tabs.length - 1);
   state = tabs[activeTab];
+  // Landing on a session tab means the conversation, not a shell pane.
+  state.jobView = null;
   // Keep the active tab inside the (possibly scrolled) header window.
   const win = tabWindow(headerTabs(), cols(), tabScroll);
   if (activeTab < win.first || activeTab > win.last) tabScroll = activeTab;
@@ -1311,17 +1328,67 @@ function addEntry(entry: Entry, st: AppState = state): void {
   bumpTranscript(st);
 }
 
+/**
+ * The shell output pane: while a subtask tab is open on this tab, the
+ * transcript area shows the job itself — what it is, how long it has run and
+ * what it has printed — instead of the conversation. These entries are
+ * synthetic (never logged to the session), and the revision string changes
+ * whenever the pane's content does, so the render cache refreshes with it.
+ */
+function jobViewEntries(st: AppState): { entries: Entry[]; revision: string } | null {
+  const id = st.jobView;
+  if (id === null) return null;
+  const owned = shellJobs.get(id);
+  if (!owned || owned.owner !== st) return null;
+  const job = owned.job;
+  const elapsedS = Math.max(
+    0,
+    Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000),
+  );
+  const phase = job.killed
+    ? "stopped"
+    : job.done
+      ? `done in ${elapsedS}s`
+      : `running ${elapsedS}s`;
+  const output = (job.done ? job.result : job.tail) || "(no output)";
+  return {
+    entries: [
+      {
+        kind: "info",
+        text:
+          `shell ${job.id} · ${shellJobLabel(job.command)} · ${phase}\n` +
+          `$ ${job.command.replace(/\s+/g, " ")}`,
+      },
+      { kind: "tool", text: output },
+      {
+        kind: "info",
+        text: job.done
+          ? "Finished. Press Esc or click a session tab to go back to the conversation."
+          : "Still running. Press Esc or click a session tab to go back to the conversation.",
+      },
+    ],
+    revision: `${phase}|${output.length}`,
+  };
+}
+
 function getTranscriptRender(c: number, area: number): TranscriptRender {
-  const key =
-    `${state.uid}|${state.entriesRev}|${c}|${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}|${config.userNick}`;
+  const view = jobViewEntries(state);
+  const knobs = `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}|${config.userNick}`;
+  const key = view
+    ? `${state.uid}|job|${state.jobView}|${view.revision}|${c}|${knobs}`
+    : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
   if (!transcriptCache || transcriptCache.key !== key) {
-    const full = renderTranscriptDetailed(state.entries, c, config);
+    const full = renderTranscriptDetailed(view ? view.entries : state.entries, c, config);
     transcriptCache = { key, full: { ...full, width: c, showBar: false }, narrow: null };
   }
   const cache = transcriptCache;
   if (area <= 0 || cache.full.lines.length <= area) return cache.full;
   if (!cache.narrow) {
-    const narrower = renderTranscriptDetailed(state.entries, Math.max(1, c - 2), config);
+    const narrower = renderTranscriptDetailed(
+      view ? view.entries : state.entries,
+      Math.max(1, c - 2),
+      config,
+    );
     cache.narrow = { ...narrower, width: Math.max(1, c - 2), showBar: true };
   }
   return cache.narrow;
@@ -1344,6 +1411,10 @@ function getTranscriptRender(c: number, area: number): TranscriptRender {
 
 function maybeEvict(): void {
   if (state.scrollOffset !== 0) return; // reading history: don't pull the rug
+  // While the shell pane is on screen the render cache holds the pane's
+  // synthetic entries, not the conversation: its ranges say nothing about
+  // which session entries scrolled away.
+  if (state.jobView !== null) return;
   const cache = transcriptCache;
   if (!cache) return;
   const { lines, ranges } = cache.full;
@@ -1401,6 +1472,12 @@ function loadOlderEntries(): number {
 /** Scroll up by `delta` lines, paging older history in when memory runs out. */
 function scrollUp(delta: number): void {
   const max = maxScrollOffset();
+  // The shell pane holds its own (short) content: no session history to page.
+  if (state.jobView !== null) {
+    state.scrollOffset = Math.min(max, state.scrollOffset + delta);
+    drawNow();
+    return;
+  }
   if (state.scrollOffset + delta > max && state.pagedBase > 0) {
     const added = loadOlderEntries();
     if (added > 0) {
@@ -1572,12 +1649,15 @@ function drawNow(): void {
     state.scrollOffset += transcriptLength - lastTranscriptLength;
   }
   lastTranscriptLength = transcriptLength;
+  // What the transcript area actually shows this frame: the shell pane's
+  // synthetic entries when a subtask tab is open, the conversation otherwise.
+  const pane = jobViewEntries(state);
 
   const screen = renderScreen({
     cols: c,
     rows: r,
     config,
-    entries: state.entries,
+    entries: pane ? pane.entries : state.entries,
     input: state.input,
     cursor: state.cursor,
     menu: state.menu,
@@ -3130,8 +3210,9 @@ function handleMouse(key: {
     return;
   }
 
-  // Header tab strip (row 1): the body switches tabs (a subtask jumps to
-  // its owning session), the × closes a session tab or kills a subtask.
+  // Header tab strip (row 1): a session tab's body switches to it, a subtask
+  // tab's body opens that job's output pane, the × closes a session tab or
+  // kills a subtask.
   // Handled on press so header clicks never arm a text selection.
   if (key.y === 1 && key.button === 0) {
     const region = clickRegions.find(
@@ -3166,7 +3247,10 @@ function handleMouse(key: {
         if (region.jobId !== undefined) killShellJob(region.jobId);
         else if (region.tabIndex !== undefined) closeTab(region.tabIndex);
       } else if (region.tabIndex !== undefined) {
-        switchTab(region.tabIndex);
+        // Clicking the session tab that owns an open shell pane closes the
+        // pane (switchTab would early-return: that tab is already active).
+        if (region.tabIndex === activeTab && state.jobView !== null) exitJobView();
+        else switchTab(region.tabIndex);
       } else if (region.jobId !== undefined) {
         focusShellTab(region.jobId);
       } else if (region.ownerIndex !== undefined) {
@@ -3401,7 +3485,12 @@ function handleTranscriptClick(x: number, y: number): void {
           (candidate.xEnd === undefined || x <= candidate.xEnd))),
   );
   if (!region) {
-    // A click outside an open picker dismisses it.
+    // A click outside an open picker dismisses it; a click in the shell
+    // output pane closes the pane and shows the conversation again.
+    if (state.jobView !== null) {
+      exitJobView();
+      return;
+    }
     if (shellPick) {
       shellPick = null;
       drawNow();
@@ -3426,11 +3515,11 @@ function handleTranscriptClick(x: number, y: number): void {
     return;
   }
 
-  // The tok/s readout is a button: click to flip between the request
+  // The tok/s readout is a button: click to flip between the session
   // average and the recent-window live speed.
   if (region.speedToggle) {
     speedMode = speedMode === "avg" ? "live" : "avg";
-    info(speedMode === "live" ? "Speed readout: live (last 2s window)." : "Speed readout: average (whole request).");
+    info(speedMode === "live" ? "Speed readout: live (last 2s window)." : "Speed readout: average (whole session).");
     drawNow();
     return;
   }
@@ -3438,6 +3527,13 @@ function handleTranscriptClick(x: number, y: number): void {
   if (region.suggestionIndex !== undefined && state.suggestions) {
     state.suggestions.index = region.suggestionIndex;
     acceptSuggestion(region.suggestionIndex);
+    return;
+  }
+
+  // The pane's own rows stand in for the conversation: a click on one closes
+  // the pane rather than toggling session entries that are not on screen.
+  if (state.jobView !== null && region.entryIndex >= 0) {
+    exitJobView();
     return;
   }
 
@@ -3563,6 +3659,13 @@ function handleKey(key: Key): void {
       pending.resolve(false);
       quit(0);
     }
+    return;
+  }
+
+  // A shell output pane is an overlay on the conversation: Esc closes it and
+  // shows the session again, before the streaming-interrupt logic sees it.
+  if (key.kind === "esc" && state.jobView !== null) {
+    exitJobView();
     return;
   }
 
@@ -4058,7 +4161,7 @@ function handleSlash(line: string): void {
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
           "Tab completes the current / command.",
-          "Tabs: the header lists open sessions and running shell subtasks; click a tab to switch, click its × to close (kills the subtask).",
+          "Tabs: the header lists open sessions and shell subtasks (labelled by task); click a session tab to switch, click a subtask tab to read its output pane (Esc or a session tab closes it), click × to close (kills a running subtask).",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
           "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
         ].join("\n"),
@@ -5049,6 +5152,10 @@ function isShellNotice(text: string): boolean {
 
 function submitPrompt(text: string, st: AppState = state): void {
   const shellNotice = isShellNotice(text);
+  // The user typed something: show them the conversation again. A delivered
+  // shell result does not: an open output pane stays open (its result is in
+  // the transcript either way, and the tab is still there to reopen).
+  if (!shellNotice) st.jobView = null;
   const refs = shellNotice ? [] : parseFileReferences(text);
   const blocks: string[] = [];
   const attachedImages: string[] = [];
@@ -5132,10 +5239,13 @@ function submitPrompt(text: string, st: AppState = state): void {
   }
 }
 
-/** Background shell jobs still running, keyed by id; each remembers the
- * tab that started it so results land in the right conversation. Drives the
- * subtask tabs in the header and the animated status spinner. */
-const shellJobs = new Map<number, { job: ShellJob; owner: AppState }>();
+/** Background shell jobs, keyed by id; each remembers the tab that started
+ * it so results land in the right conversation. Drives the subtask tabs in
+ * the header and the animated status spinner. `inspected` records whether the
+ * user ever opened the job's tab: a job nobody looked at retires its tab once
+ * the result has been delivered into the conversation, while an inspected one
+ * stays open until the user closes it with its ×. */
+const shellJobs = new Map<number, { job: ShellJob; owner: AppState; inspected: boolean }>();
 
 /**
  * Inject everything the user queued (and any finished background shell
@@ -5267,13 +5377,16 @@ function openImageExternally(path: string): void {
 }
 
 function onShellBackgrounded(job: ShellJob, owner: AppState = state): void {
-  shellJobs.set(job.id, { job, owner });
+  shellJobs.set(job.id, { job, owner, inspected: false });
   drawNow();
   void job.finished.then(() => {
-    // The tab is NOT dropped here: a finished subtask stays open (still
-    // listed in the header and the monitor strip, elapsed time frozen)
-    // until the user closes it with its ×. Only a job the user already
-    // killed leaves the map — killShellJob removed it.
+    const entry = shellJobs.get(job.id);
+    // A finished subtask normally stays open (still listed in the header and
+    // the monitor strip, elapsed time frozen) until the user closes its tab —
+    // unless nobody ever opened it to inspect: then the result landing in the
+    // conversation is the end of its usefulness and the tab retires itself.
+    // Only a job the user already killed leaves the map early.
+    const retire = !!entry && !entry.inspected;
     if (job.killed) {
       shellJobs.delete(job.id);
       drawNow();
@@ -5289,10 +5402,14 @@ function onShellBackgrounded(job: ShellJob, owner: AppState = state): void {
         pending: owner.pendingShell.length,
         source: "shell",
       });
-      drawNow();
     } else {
       submitPrompt(text, owner);
     }
+    if (retire) {
+      shellJobs.delete(job.id);
+      if (owner.jobView === job.id) owner.jobView = null;
+    }
+    drawNow();
   });
 }
 
@@ -5304,22 +5421,36 @@ function runningShellJobCount(): number {
 }
 
 /**
- * Click on a shell subtask tab's body: jump to the owning session and show
- * its live end (monitor strip + the job's result once delivered). When the
- * owner is already active the click still scrolls to the bottom, so the tab
- * always answers.
+ * Click on a shell subtask tab's body: open the job's own output pane. The
+ * pane belongs to the owning session (the tab switches there first), so Esc
+ * or clicking a session tab returns to the conversation. Clicking also marks
+ * the job inspected: a subtask the user watched keeps its tab after the
+ * result lands, instead of retiring with the others.
  */
 function focusShellTab(id: number): void {
   const entry = shellJobs.get(id);
   if (!entry) return;
   const ownerIndex = tabs.indexOf(entry.owner);
   if (ownerIndex < 0) return;
-  if (ownerIndex !== activeTab) {
-    switchTab(ownerIndex);
+  entry.inspected = true;
+  // Clicking the subtask that is already on screen closes the pane again.
+  if (ownerIndex === activeTab && entry.owner.jobView === id) {
+    exitJobView(entry.owner);
     return;
   }
+  if (ownerIndex !== activeTab) switchTab(ownerIndex);
+  entry.owner.jobView = id;
   entry.owner.scrollOffset = 0;
   drawNow();
+}
+
+/** Leave the shell output pane: back to the owning session's conversation. */
+function exitJobView(st: AppState = state): boolean {
+  if (st.jobView === null) return false;
+  st.jobView = null;
+  st.scrollOffset = 0;
+  drawNow();
+  return true;
 }
 
 /** The user closed a subtask tab: terminate a running process, drop the tab. */
@@ -5327,6 +5458,7 @@ function killShellJob(id: number): void {
   const entry = shellJobs.get(id);
   if (!entry) return;
   shellJobs.delete(id);
+  if (entry.owner.jobView === id) entry.owner.jobView = null;
   if (entry.job.done) {
     info(`Closed shell ${id}.`);
     drawNow();

@@ -26,8 +26,9 @@
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter` | save the config menu |
 | Left mouse click | expand or collapse a collapsed file-read box |
-| Header tab click | switch to that session tab (a subtask tab jumps to its owning session) |
+| Header tab click | switch to that session tab; a shell-subtask tab opens its output pane |
 | Header `×` click | close a session tab, or kill a running shell subtask |
+| `Esc` in a shell output pane | close the pane, back to the conversation |
 | Status `bash (git)`/`pwsh` click | open the tool-shell picker (↑↓/1/2 choose, Enter sets, Esc closes) |
 | Status tok/s click | flip the speed readout between session average and live window |
 

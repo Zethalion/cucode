@@ -1139,6 +1139,76 @@ export function tabWindow(
 }
 
 /**
+ * The command as a human typed it, minus the boilerplate the agent always
+ * wraps its shell calls in: the leading `cd <dir> &&` chain and the trailing
+ * output pipes (`2>&1 | tail -20`) carry no information about the task, so
+ * they are cut. Whitespace is collapsed; the result stays recognizable.
+ */
+export function shellCommandSummary(command: string): string {
+  let text = command.replace(/\s+/g, " ").trim();
+  text = text.replace(/^(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*)+/i, "");
+  text = text.replace(/\s*(?:2>&1\s*)?\|\s*(?:tail|head|grep|less|more|out-file|select-object)\b.*$/i, "");
+  text = text.split(/\s*(?:;|&&)\s*/)[0];
+  return text.trim();
+}
+
+/**
+ * Short tab label for a shell job: what the job *is*, not how it was
+ * launched. The raw command would label every agent-spawned tab "cd /c/...",
+ * so the boilerplate is stripped first, then the runner (`bun`, `git`, …)
+ * and a generic verb (`run`, `x`) drop out in favour of the program or task
+ * that follows, and a file argument contributes its bare name.
+ *   cd /x && bun test tests/speed.test.ts 2>&1 | tail -5  ->  test speed.test
+ *   cd /x && bun run tmp/smoke.ts                          ->  run smoke
+ *   cd /x && git log --oneline -5                          ->  log
+ */
+export function shellJobLabel(command: string): string {
+  const RUNNERS = new Set([
+    "bun", "bunx", "node", "npm", "npx", "pnpm", "yarn", "deno", "dotnet",
+    "cargo", "make", "git", "docker", "python", "python3", "pwsh", "bash", "sh",
+  ]);
+  const VERBS = new Set([
+    "test", "build", "fmt", "lint", "check", "typecheck", "audit", "start",
+    "dev", "watch", "serve", "commit", "log", "status", "diff", "add",
+    "install", "update", "remove", "repl",
+  ]);
+  const EXEC = new Set(["run", "x", "exec", "execute", "script"]);
+  const base = (p: string) =>
+    (p.split(/[\\/]/).pop() ?? p).replace(/^["']|["']$/g, "");
+  const stem = (p: string) => base(p).replace(/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|sh|ps1)$/i, "");
+
+  const tokens = shellCommandSummary(command).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return "shell";
+  let rest = tokens;
+  let head = "";
+  if (RUNNERS.has(rest[0].toLowerCase())) {
+    const second = (rest[1] ?? "").toLowerCase();
+    if (EXEC.has(second)) {
+      head = stem(rest[2] ?? "");
+      rest = rest.slice(3);
+    } else if (VERBS.has(second)) {
+      head = second;
+      rest = rest.slice(2);
+    } else {
+      rest = rest.slice(1);
+    }
+  }
+  if (!head) {
+    head = base(rest[0]).toLowerCase();
+    rest = rest.slice(1);
+  }
+  // The first real argument (not a flag, not a bare number) names the task.
+  const arg = rest.find((t) => t && !t.startsWith("-") && !/^\d+[;.]?$/.test(t) && t !== "2>&1");
+  // A bare directory change is about the directory itself: keep the path.
+  const label = arg
+    ? head === "cd"
+      ? `cd ${arg}`
+      : `${head} ${stem(arg)}`
+    : head;
+  return truncatePlain(label || "shell", 24);
+}
+
+/**
  * The header line: "cucode" plus one tab per open session and per running
  * background shell job. Each tab is `mark label ×`; the body switches (or,
  * for a subtask, jumps to its owning session) and the × closes / kills.
@@ -2103,7 +2173,7 @@ function renderJobMonitor(
 ): string[] {
   const out: string[] = [];
   for (const job of jobs.slice(0, 3)) {
-    const command = truncatePlain(job.command.replace(/\s+/g, " "), 30);
+    const command = truncatePlain(shellCommandSummary(job.command), 30);
     const tail = job.tail || "(no output yet)";
     const head = job.done
       ? `\x1b[92m$ shell ${job.id}${RESET}\x1b[90m · ${command} · done ${job.elapsedS}s${RESET}`

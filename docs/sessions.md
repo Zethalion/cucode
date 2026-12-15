@@ -101,21 +101,40 @@ of the current session and drops the queue; the snapshot on disk is overwritten.
 
 ## Tabs
 
-The header row shows one tab per open session plus one per running background
-shell job (a subtask). Each tab shows up to 18 characters of its session name;
-when the strip cannot fit every tab, 3-column `◀`/`▶` arrows scroll it. Click
-a tab body to switch to it; click its `×` to
+The header row shows one tab per open session plus one per background shell
+job (a subtask). Session tabs show up to 18 characters of their session name;
+a subtask tab is labelled with the **task**, not the raw command: the `cd <dir> &&`
+boilerplate every command is wrapped in and the trailing output pipes are
+stripped, the launcher and a generic verb (`bun`, `run`, `x`) drop out in
+favour of the program behind them, and a file argument contributes its bare
+name — `cd /x && bun test tests/speed.test.ts 2>&1 | tail -5` becomes
+`test speed.test`. When the strip cannot fit every tab, 3-column `◀`/`▶`
+arrows scroll it. Click a session tab body to switch to it; click its `×` to
 close it (a subtask's `×` kills the process instead). Closing a session tab
 saves its snapshot and leaves it resumable; it never kills anything. A tab
 whose turn is streaming shows the spinner as its mark; a tab waiting on a
 shell-approval prompt shows `!`.
 
+Clicking a **subtask tab body opens its output pane**: the transcript area
+swaps the conversation for that job's own view — `shell 7 · <task> · running
+42s`, the full command, and everything it has printed so far (the complete
+result once it has exited). The pane is read-only and belongs to the owning
+session: `Esc`, a click in the pane, or clicking any session tab closes it and
+shows the conversation again; clicking the same subtask tab again closes it
+too. While the pane is open the subtask tab is highlighted instead of its
+session tab.
+
+A subtask tab retires itself once its result has been delivered into the
+conversation — unless the user opened the pane at some point, in which case
+the tab stays (with elapsed time frozen) until they close it with its `×`.
+
 A session tab that is running background shell jobs advertises them: spinner
-mark plus a `·$N` count on its label. Open that tab to monitor the work —
-while jobs run, a live strip sits above the input box, one line per job:
-`$ shell 7 · <command> · 42s  ↳ <last output line>`. The strip refreshes as
-the job prints and disappears when the last job finishes; its result then
-lands in the chat (or in the next step boundary if a turn is still running).
+mark plus a `·$N` count on its label. While jobs run, a live strip also sits
+above the input box, one line per job:
+`$ shell 7 · <command> · 42s  ↳ <last output line>` (the command shown without
+its `cd` boilerplate). The strip refreshes as the job prints and disappears
+when the last job finishes; its result then lands in the chat (or at the next
+step boundary if a turn is still running).
 
 ## Naming
 

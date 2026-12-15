@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
-import { renderScreen, type ScreenState } from "../src/ui";
+import {
+  renderScreen,
+  shellCommandSummary,
+  shellJobLabel,
+  type ScreenState,
+} from "../src/ui";
 
 const config = loadConfig();
 
@@ -91,5 +96,34 @@ describe("background job monitor strip", () => {
     expect(lastOf(busy.lines)).toContain("❯");
     // The strip line sits directly above the input box.
     expect(strip(busy.lines[busy.lines.length - 3])).toContain("$ shell 1");
+  });
+});
+
+describe("shell job naming", () => {
+  // The agent wraps every command in `cd <dir> && ...`, so the raw command
+  // would label every subtask tab "cd /c/..." — useless next to each other.
+  test("summary drops the cd chain and the output pipes", () => {
+    expect(
+      shellCommandSummary("cd /c/Apps/cucode && bun test tests/speed.test.ts 2>&1 | tail -5"),
+    ).toBe("bun test tests/speed.test.ts");
+    expect(shellCommandSummary("cd C:\\Apps\\cucode; git status")).toBe("git status");
+  });
+
+  test("label names the task, not the launcher", () => {
+    expect(shellJobLabel("cd /c/Apps/cucode && bun test tests/speed.test.ts 2>&1 | tail -5")).toBe(
+      "test speed.test",
+    );
+    expect(shellJobLabel("cd /c/Apps/cucode && bun run tmp/speedsession-smoke.ts")).toBe(
+      "speedsession-smoke",
+    );
+    expect(shellJobLabel("cd /c/Apps/cucode && bun x tsc --noEmit 2>&1 | head -20")).toBe("tsc");
+    expect(shellJobLabel("cd /c/Apps/cucode && git log --oneline -5")).toBe("log");
+    expect(shellJobLabel("sleep 20; echo \"---\"")).toBe("sleep");
+  });
+
+  test("an unrecognisable command still gets a label", () => {
+    expect(shellJobLabel("")).toBe("shell");
+    // A bare directory change is about the directory itself: keep the path.
+    expect(shellJobLabel("cd /tmp")).toBe("cd /tmp");
   });
 });

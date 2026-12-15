@@ -127,17 +127,18 @@ proc.terminal!.write(click(tab2Close));
 await wait(500);
 const closedBackToOne = closeCols(lastHeader().plain).length === 1;
 
-// 5) A backgrounded shell job grows a subtask tab (spinner + command label).
+// 5) A backgrounded shell job grows a subtask tab (spinner + task label). The
+// label names the task, not the raw command: `sleep 30` becomes "sleep".
 proc.terminal!.write("run the slow thing\r");
 await wait(2200); // grace (1s) elapsed -> command backgrounded
 header = lastHeader();
-const subtaskTab = header.plain.includes("sleep 30");
+const subtaskTab = header.plain.includes("sleep ×");
 
 // 6) The subtask × kills the job: tab gone, notice shown.
 const subtaskClose = closeCols(header.plain).at(-1)!;
 proc.terminal!.write(click(subtaskClose));
 await wait(700);
-const killedTabGone = !lastHeader().plain.includes("sleep 30");
+const killedTabGone = !lastHeader().plain.includes("sleep ×");
 const killedNotice = stripAnsi(output).includes("Stopped shell");
 
 proc.terminal!.write("\x03");
