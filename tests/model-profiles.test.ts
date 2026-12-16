@@ -50,6 +50,25 @@ test("the qwen38-next profile matches the served Qwen id and sets a wide trigger
   expect(config.compactTriggerTokens).toBe(48_000);
 });
 
+test("the gemma4-26b profile matches 26B ids and applies card sampling", () => {
+  const p = profileForModel("gemma-4-26B-A4B-it-qat-IQ3_S-abliterated-524k");
+  expect(p?.id).toBe("gemma4-26b");
+  expect(profileForModel("unsloth/gemma4-26b-a4b-it-GGUF")?.id).toBe("gemma4-26b");
+  // Sibling sizes stay unprofiled: a 12B must not inherit 26B sampling.
+  expect(profileForModel("gemma-4-12b-it")).toBeNull();
+  const config = baseConfig();
+  expect(applyProfile(config, p)).toBe(true);
+  expect(config.temperature).toBe(1.0);
+  expect(config.topP).toBe(0.95);
+  expect(config.maxReasoningChars).toBe(0);
+  expect(config.compactTriggerTokens).toBe(200_000);
+  // applyProfile never reverts knobs the incoming profile does not own: the
+  // card top_p survives the switch back to the served Qwen.
+  expect(applyProfile(config, profileById("qwen38-next"))).toBe(true);
+  expect(config.compactTriggerTokens).toBe(400_000);
+  expect(config.topP).toBe(0.95);
+});
+
 test("profileById resolves by id and tolerates 'none'", () => {
   expect(profileById("ds4-1214")?.label).toContain("Maya");
   expect(profileById("none")).toBeNull();

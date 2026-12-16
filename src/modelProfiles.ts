@@ -65,6 +65,30 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     addendum:
       'Model profile "qwen38-next": this local Qwen3.8 Flash Next engine streams at roughly 55 tokens/s and keeps both tool-call grammar and speed intact up to ~400k prompt tokens (measured: zero malformed turns above 150k context). Work to those strengths: (1) batch independent tool calls in one turn - parallel calls are field-proven here; (2) a single write_file up to ~15k characters is safe; use edit_file for targeted follow-ups; (3) no one-call-per-turn discipline is needed - finish stages with momentum; (4) context stays usable until it nears ~400k prompt tokens: there, close the current stage cleanly and state progress in a few lines.',
   },
+  {
+    id: "gemma4-26b",
+    label: "Gemma 4 26B A4B, sampling and window straight from the google card",
+    patterns: ["gemma-4-26b", "gemma4-26b"],
+    set: {
+      // Straight off the publishing source: the google/gemma-4-26B-A4B-it
+      // card (Best Practices) and its bundled generation_config.json agree
+      // on ONE sampling configuration for every use case - temperature=1.0,
+      // top_p=0.95, top_k=64. cucode can only send the first two; top_k is
+      // engine-side and the addendum tells the model to ask for it.
+      temperature: 1.0,
+      topP: 0.95,
+      // The card designs every Gemma 4 as a reasoner with a switchable
+      // thinking channel, so long thinking is a feature, not a runaway:
+      // keep the repetition sentinel, drop the character cap.
+      maxReasoningChars: 0,
+      // The card states a 256k window for this class; compact with
+      // headroom. Quantized local engines often serve less - correct this
+      // in the config menu to match the -c the engine actually booted.
+      compactTriggerTokens: 200_000,
+    },
+    addendum:
+      'Model profile "gemma4-26b": per the originating card (google/gemma-4-26B-A4B-it - the real active-expert size is A4B, not A3B) this is a thinking MoE with native function calling and a 256k window. Card sampling temperature=1.0 and top_p=0.95 are adopted by this profile; the third leg, top_k=64, is engine-side - if the server was not started with it, run llama.cpp with --top-k 64. The wire format from the Google card uses channel mark-up with the pipe at the WRONG end of the closer: thinking streams as <|channel>thought ... <channel|> and tool calls as <|tool_call>call:NAME {json}<tool_call|>. The cucode stream filter speaks the DeepSeek dialect and cannot close those reversed-end tags, so serve the latest Google chat template (early GGUF quants were fixed by re-download) and let the engine translate tool calls natively; raw channel tags leaking into visible output are a template fault, not model chatter. With thinking disabled the model still emits an empty thought block - that is normal. Never feed thoughts from earlier turns back into history; tool-call turns should keep their thinking. Put images before text in multimodal prompts.',
+  },
 ];
 
 export function profileForModel(
