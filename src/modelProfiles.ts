@@ -1,0 +1,104 @@
+import type { Config } from "./config";
+
+/**
+ * Model profiles: named bundles of knobs and system-prompt guidance that a
+ * model family needs to work well on local engines, distilled from measured
+ * debug.log evidence rather than guesses. A profile applies when a matching
+ * model id is adopted (or via /profile); it never rewrites values behind the
+ * user's back afterwards - later knob edits belong to the user.
+ */
+export type ProfileKnob =
+  | "maxReasoningChars"
+  | "reasoningContextChars"
+  | "temperature"
+  | "topP"
+  | "repeatPenalty"
+  | "compactTriggerTokens"
+  | "compactKeepTokens";
+
+export interface ModelProfile {
+  id: string;
+  label: string;
+  /** Case-insensitive substrings matched against model ids. */
+  patterns: string[];
+  /** Knobs written when the profile applies (each value evidence-backed). */
+  set: Partial<Pick<Config, ProfileKnob>>;
+  /** Appended to the system prompt for every turn while the profile is active. */
+  addendum: string;
+}
+
+export const BUILTIN_PROFILES: ModelProfile[] = [
+  {
+    id: "ds4-1214",
+    label: "DeepSeek V4.1 Flash 1214, local Maya/GSQ engines (disk-streamed MoE)",
+    patterns: ["deepseek-v4.1-flash"],
+    set: {
+      // Measured: 1214-Maya reasons past 24,000 chars on ORDINARY turns; the
+      // generic cap aborted every turn and double-capped for ~16 min per
+      // action on engines whose template ignores thinking kwargs. Keep the
+      // repetition sentinel, drop the length cap.
+      maxReasoningChars: 0,
+      // Measured: tool-call grammar decays beyond ~50k prompt tokens
+      // (malformed DSML, garbage args, thinking-only turn-ends). Compact
+      // under the wall regardless of the window the engine serves today.
+      compactTriggerTokens: 48_000,
+    },
+    addendum:
+      'Model profile "ds4-1214": this local DeepSeek V4.1 Flash engine streams at roughly 11 tokens/s, reasons verbosely on every turn, and its tool-call grammar degrades beyond ~50k prompt tokens. Work inside that: (1) prefer ONE tool call per turn over parallel calls; (2) build large files through successive small edit_file appends (~100 lines each) instead of one huge write_file response; (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
+  },
+];
+
+export function profileForModel(
+  model: string,
+  profiles: ModelProfile[] = BUILTIN_PROFILES,
+): ModelProfile | null {
+  const m = (model || "").trim().toLowerCase();
+  if (!m) return null;
+  for (const p of profiles) {
+    if (p.patterns.some((pattern) => m.includes(pattern.toLowerCase()))) return p;
+  }
+  return null;
+}
+
+export function profileById(
+  id: string,
+  profiles: ModelProfile[] = BUILTIN_PROFILES,
+): ModelProfile | null {
+  const t = (id || "").trim().toLowerCase();
+  if (!t || t === "none") return null;
+  return profiles.find((p) => p.id === t) ?? null;
+}
+
+/**
+ * Write the profile's knobs into config and stamp its id (null clears).
+ * Returns true when anything changed, so callers save and announce once.
+ * Clearing removes the id and its guidance but keeps the knob values: the
+ * user may have tuned them since, and reversal must not clobber that.
+ */
+export function applyProfile(config: Config, profile: ModelProfile | null): boolean {
+  let changed = config.modelProfileId !== (profile?.id ?? "");
+  config.modelProfileId = profile?.id ?? "";
+  if (!profile) return changed;
+  for (const key of Object.keys(profile.set) as ProfileKnob[]) {
+    const value = profile.set[key];
+    if (value === undefined) continue;
+    if (config[key] !== value) {
+      changed = true;
+      config[key] = value;
+    }
+  }
+  return changed;
+}
+
+/** Lines for `/profile`: active marker, id, label, and the knobs it holds. */
+export function listProfiles(
+  activeId: string,
+  profiles: ModelProfile[] = BUILTIN_PROFILES,
+): string[] {
+  return profiles.map(
+    (p) =>
+      `${p.id === (activeId || "") ? "*" : " "} ${p.id} - ${p.label} (knobs: ${
+        Object.keys(p.set).join(", ") || "none"
+      })`,
+  );
+}

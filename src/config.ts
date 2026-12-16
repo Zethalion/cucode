@@ -71,6 +71,16 @@ export interface Config {
    */
   reasoningContextChars: number;
   compactTriggerPercent: number;
+  /**
+   * Absolute compaction budget in tokens. When > 0 it replaces the
+   * percent-of-maxContext trigger (still clamped under maxContext minus the
+   * reserve). Quantized engines degrade at an absolute context size, not at a
+   * fraction of whatever window the server happens to load, so model profiles
+   * pin the measured wall with an absolute number.
+   */
+  compactTriggerTokens: number;
+  /** Id of the active model profile ("" = none); see src/modelProfiles.ts. */
+  modelProfileId: string;
   compactKeepTokens: number;
   compactInstructions: string;
   /**
@@ -182,6 +192,8 @@ const DEFAULTS: Config = {
   maxReasoningChars: 24_000,
   reasoningContextChars: 8_000,
   compactTriggerPercent: 80,
+  compactTriggerTokens: 0,
+  modelProfileId: "",
   compactKeepTokens: 8_192,
   compactInstructions:
     "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
@@ -287,6 +299,10 @@ export function loadConfig(): Config {
       ) {
         config.compactTriggerPercent = Math.floor(saved.compactTriggerPercent);
       }
+      if (typeof saved.compactTriggerTokens === "number" && saved.compactTriggerTokens >= 0) {
+        config.compactTriggerTokens = Math.floor(saved.compactTriggerTokens);
+      }
+      if (typeof saved.modelProfileId === "string") config.modelProfileId = saved.modelProfileId.trim();
       if (typeof saved.compactKeepTokens === "number" && saved.compactKeepTokens > 0) {
         config.compactKeepTokens = Math.floor(saved.compactKeepTokens);
       }
@@ -409,6 +425,7 @@ export function loadConfig(): Config {
     100,
     envNumber("CUCODE_COMPACT_TRIGGER_PERCENT", config.compactTriggerPercent),
   );
+  config.compactTriggerTokens = envLimit("CUCODE_COMPACT_TRIGGER_TOKENS", config.compactTriggerTokens);
   config.compactKeepTokens = envNumber("CUCODE_COMPACT_KEEP_TOKENS", config.compactKeepTokens);
   if (process.env.CUCODE_COMPACT_INSTRUCTIONS) {
     config.compactInstructions = process.env.CUCODE_COMPACT_INSTRUCTIONS;

@@ -51,6 +51,7 @@ import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
 import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
   callMcpTool,
@@ -561,6 +562,8 @@ function systemPromptText(st: AppState): string {
   // loads one. The scan reads just each file's frontmatter head.
   const skillsBlock = renderSkillIndexBlock(config, process.cwd());
   if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
+  const activeProfile = profileById(config.modelProfileId);
+  if (activeProfile) text = `${text}\n\n${activeProfile.addendum}`;
   return text;
 }
 
@@ -1335,10 +1338,7 @@ async function compactMessages(
   }
 
   if (!summary) {
-    const triggerTokens = Math.max(
-      1,
-      Math.floor((config.maxContext * config.compactTriggerPercent) / 100) - config.contextReserve,
-    );
+    const triggerTokens = Math.max(1, compactionTriggerTokens(config));
     debugCall(config, "compaction", "fallback", { olderMessages: older.length });
     return { messages: dropOldestMessages(messages, triggerTokens), summary: "" };
   }
@@ -1360,7 +1360,8 @@ async function compactMessages(
 
 function compactionTriggerTokens(cfg: Config): number {
   const percentTokens = Math.floor((cfg.maxContext * cfg.compactTriggerPercent) / 100);
-  return Math.max(1, Math.min(percentTokens, cfg.maxContext - cfg.contextReserve));
+  const budget = cfg.compactTriggerTokens > 0 ? cfg.compactTriggerTokens : percentTokens;
+  return Math.max(1, Math.min(budget, cfg.maxContext - cfg.contextReserve));
 }
 
 async function compactNow(): Promise<void> {
@@ -2216,6 +2217,11 @@ function startModelDetection(force = false): Promise<string | null> {
     if (name === current) return name;
     debugCall(config, "api", "model_adopted", { from: current, to: name });
     config.model = name;
+    const adoptedProfile = profileForModel(name);
+    if (applyProfile(config, adoptedProfile)) {
+      applySystemPrompt(state, true);
+      if (adoptedProfile) info(`Model profile "${adoptedProfile.id}" applied for the adopted model.`);
+    }
     saveConfig(config);
     const field = state.menu?.groups
       .flatMap((g) => g.fields)
@@ -4873,6 +4879,7 @@ function handleSlash(line: string): void {
           "  /config            open the config menu (same as ESC)",
           "  /reload            reload config and settings from disk/environment",
           "  /model [name]      show the model, or set it; no arg also asks the provider which model it serves and adopts it",
+          "  /profile [name]    list model profiles, or apply one by id ('none' clears)",
           "  /models            list the models the provider exposes",
           "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
           "  /url <url>         set the provider base URL",
@@ -4983,10 +4990,35 @@ function handleSlash(line: string): void {
         });
       } else {
         config.model = rest;
+        const profile = profileForModel(rest);
+        if (applyProfile(config, profile)) {
+          applySystemPrompt(state, true);
+          info(profile ? `Model profile "${profile.id}" applied.` : "Model profile cleared (no profile matches this model).");
+        }
         saveConfig(config);
         info(`Model set to ${config.model}`);
       }
       return;
+
+    case "profile": {
+      if (!rest) {
+        for (const line of listProfiles(config.modelProfileId)) info(line);
+        const guess = profileForModel(config.model);
+        info(`Active: ${config.modelProfileId || "none"}; current model matches ${guess ? `profile "${guess.id}"` : "no profile"}.`);
+        return;
+      }
+      const next = rest.toLowerCase() === "none" ? null : profileById(rest);
+      if (rest.toLowerCase() !== "none" && !next) {
+        info(`No profile "${rest}". /profile lists the names.`);
+        return;
+      }
+      if (applyProfile(config, next)) {
+        saveConfig(config);
+        applySystemPrompt(state, true);
+        info(next ? `Model profile "${next.id}" applied: its knobs and prompt guidance are active.` : "Model profile cleared (knob values stay as they are).");
+      }
+      return;
+    }
 
     case "models": {
       info("Asking the provider for its model list...");
@@ -6475,6 +6507,12 @@ async function gateServedModel(st: AppState): Promise<boolean> {
   debugCall(config, "api", "model_mismatch", { served: name, configured: current });
   if (await askConfirmation(st, `Provider now serves "${name}" but cucode requests "${current}" - continue`, { enterYes: true })) {
     st.modelPause = null;
+    const gateProfile = profileForModel(name);
+    if (applyProfile(config, gateProfile)) {
+      saveConfig(config);
+      applySystemPrompt(st, true);
+      info(gateProfile ? `Model profile "${gateProfile.id}" matches the served engine; its knobs and guidance are active.` : "No model profile matches the served engine.");
+    }
     info(`Continuing on the served engine "${name}"; /model adopts the id into config.`);
     return true;
   }
