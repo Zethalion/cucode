@@ -234,6 +234,8 @@ const SLASH_COMMANDS = [
 interface ConfirmState {
   prompt: string;
   resolve: (approved: boolean) => void;
+  /** Bare Enter counts as approval (n/Y prompts); default is y/N. */
+  enterYes?: boolean;
 }
 
 // Session auto-naming state (TitleState, from session.ts): "default" = still
@@ -292,6 +294,12 @@ interface AppState {
   session: SessionMeta;
   menu: MenuState | null;
   confirm: ConfirmState | null;
+  /**
+   * Set to the served model id after the user declined the "served model
+   * changed" gate at a turn start. Queued prompts stay held until a real
+   * prompt acknowledges (or resolves) the swap.
+   */
+  modelPause: string | null;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
   /** Expanded image preview shown over the chat; any click or Esc closes it. */
@@ -451,6 +459,7 @@ function createState(name?: string): AppState {
     session: createSession(name),
     menu: null,
     confirm: null,
+    modelPause: null,
     filePopup: null,
     suggestions: null,
     imagePopup: null,
@@ -1638,8 +1647,8 @@ function transcriptForScreen(
     : suggestionPopupHeight(state.suggestions, c, r);
   const inputBox = state.confirm
     ? renderInputBox(
-        `? ${state.confirm.prompt} [y/N] `,
-        `? ${state.confirm.prompt} [y/N] `.length,
+        `? ${state.confirm.prompt} ${state.confirm.enterYes ? "[n/Y]" : "[y/N]"} `,
+        `? ${state.confirm.prompt} ${state.confirm.enterYes ? "[n/Y]" : "[y/N]"} `.length,
         c,
         r,
         "",
@@ -4358,9 +4367,17 @@ function handleKey(key: Key): void {
       }
     }
 
-    if (key.kind === "enter" || key.kind === "esc") {
+    if (key.kind === "esc") {
       state.confirm = null;
       pending.resolve(false);
+      drawNow();
+      return;
+    }
+
+    if (key.kind === "enter") {
+      // Enter is yes on prompts that asked for it (n/Y), no on the rest.
+      state.confirm = null;
+      pending.resolve(pending.enterYes === true);
       drawNow();
       return;
     }
@@ -6333,6 +6350,9 @@ function killShellJob(id: number): void {
 
 function processQueue(st: AppState = state): void {
   if (st.queue.length === 0) return;
+  // A declined served-model gate holds the queue: queued prompts wait
+  // until the user acknowledges the engine change with a live prompt.
+  if (st.modelPause !== null) return;
   const next = st.queue.shift()!;
   st.scrollOffset = 0;
   logAction("queue_processed", {
@@ -6403,22 +6423,72 @@ function protectedShellTargets(cfg: Config, command: string): ProtectedTargets {
   return targets;
 }
 
-function askConfirmation(st: AppState, prompt: string): Promise<boolean> {
+function askConfirmation(
+  st: AppState,
+  prompt: string,
+  opts?: { enterYes?: boolean },
+): Promise<boolean> {
   return new Promise((resolve) => {
-    st.confirm = { prompt: stripControls(prompt), resolve };
+    st.confirm = {
+      prompt: stripControls(prompt),
+      resolve,
+      ...(opts?.enterYes ? { enterYes: true } : {}),
+    };
     drawNow();
   });
+}
+
+/**
+ * Ask which model the provider actually serves and, when it disagrees with
+ * the configured id, block the turn on that fact. A local engine behind the
+ * same URL can be swapped between turns (a strata/llama-server restart
+ * lands a different GGUF on the same port) and the request log keeps
+ * naming the old model, which is how the second tetris attempt ran a whole
+ * hour of work through an invisible engine. The prompt is n/Y: bare Enter
+ * or y continues on the new engine, n/Esc pauses the tab and its queue
+ * until the user sends the next prompt. A provider that lists no models
+ * (remote APIs) keeps the previous silent behavior.
+ */
+async function gateServedModel(st: AppState): Promise<boolean> {
+  const probedUrl = config.providerUrl;
+  let name: string | null = null;
+  try {
+    name = await detectProviderModel(probedUrl);
+  } catch {
+    name = null;
+  }
+  if (config.providerUrl !== probedUrl) return true;
+  if (!name) {
+    st.modelPause = null;
+    return true;
+  }
+  const current = config.model.trim();
+  if (!current || current === DEFAULT_MODEL) {
+    // A fresh install adopts whatever is served, as before.
+    await startModelDetection();
+    return true;
+  }
+  if (name === current) {
+    st.modelPause = null;
+    return true;
+  }
+  debugCall(config, "api", "model_mismatch", { served: name, configured: current });
+  if (await askConfirmation(st, `Provider now serves "${name}" but cucode requests "${current}" - continue`, { enterYes: true })) {
+    st.modelPause = null;
+    info(`Continuing on the served engine "${name}"; /model adopts the id into config.`);
+    return true;
+  }
+  st.modelPause = name;
+  info(`Paused: served model is "${name}". Run /model to adopt it (or restart the engine), then send a prompt to resume.`);
+  return false;
 }
 
 async function runTurn(st: AppState = state): Promise<void> {
   if (st.streaming) return;
 
-  // A local engine behind the provider URL can be swapped between turns (a
-  // strata/llama-server restart lands a different GGUF on the same port).
-  // The configured id was adopted once and never re-checked, so the swap is
-  // invisible and requests keep naming a model the server no longer runs.
-  // Fire-and-forget: warns on mismatch, never delays the turn.
-  void startModelDetection();
+  // Served-model gate: continue or pause (n/Y) before spending a turn on
+  // an engine that is not the one this session was configured against.
+  if (!(await gateServedModel(st))) return;
 
   // Per-turn shadows: entries, transcript bumps, notes, and the append-only
   // step log all target THIS tab, even after the user switches away.
