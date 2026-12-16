@@ -46,6 +46,25 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     addendum:
       'Model profile "ds4-1214": this local DeepSeek V4.1 Flash engine streams at roughly 11 tokens/s, reasons verbosely on every turn, and its tool-call grammar degrades beyond ~50k prompt tokens. Work inside that: (1) prefer ONE tool call per turn over parallel calls; (2) build large files through successive small edit_file appends (~100 lines each) instead of one huge write_file response; (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
   },
+  {
+    id: "qwen38-next",
+    label: "Qwen3.8 Flash Next, local strata engine (IQ3_S abliterated, 524k window)",
+    patterns: ["qwen3.8-flash-next"],
+    set: {
+      // Measured over 336 served responses: reasoning is usually 2-11k chars
+      // but legitimately reaches 24-55k on big turns; the old 24,000 cap
+      // aborted 13 streams at exactly ~24,000 and the repetition sentinel
+      // never fired on its own. Keep the sentinel, drop the length cap.
+      maxReasoningChars: 0,
+      // Measured: tool-call grammar and ~55 tok/s hold steady from 50k past
+      // 500k prompt tokens (zero dead-end turns above 150k). The inherited
+      // 48k trigger shredded ten times more memory than this engine needs;
+      // compact near the ceiling of the 524k window it actually serves.
+      compactTriggerTokens: 400_000,
+    },
+    addendum:
+      'Model profile "qwen38-next": this local Qwen3.8 Flash Next engine streams at roughly 55 tokens/s and keeps both tool-call grammar and speed intact up to ~400k prompt tokens (measured: zero malformed turns above 150k context). Work to those strengths: (1) batch independent tool calls in one turn - parallel calls are field-proven here; (2) a single write_file up to ~15k characters is safe; use edit_file for targeted follow-ups; (3) no one-call-per-turn discipline is needed - finish stages with momentum; (4) context stays usable until it nears ~400k prompt tokens: there, close the current stage cleanly and state progress in a few lines.',
+  },
 ];
 
 export function profileForModel(

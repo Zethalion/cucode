@@ -13,7 +13,8 @@ const GSQ = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
 test("the ds4-1214 profile matches both 1214 engine families", () => {
   expect(profileForModel(MAYA)?.id).toBe("ds4-1214");
   expect(profileForModel(GSQ)?.id).toBe("ds4-1214");
-  expect(profileForModel("qwen3.8-flash-next-iq3_s-abliterated-524k")).toBeNull();
+  expect(profileForModel("qwen3.8-flash-next-iq3_s-abliterated-524k")?.id).toBe("qwen38-next")
+;
   expect(profileForModel("")).toBeNull();
 });
 
@@ -35,6 +36,18 @@ test("a later profile change owns its values; clearing keeps them", () => {
   expect(config.modelProfileId).toBe("");
   expect(config.compactTriggerTokens).toBe(48_000);
   expect(applyProfile(config, null)).toBe(false);
+});
+
+test("the qwen38-next profile matches the served Qwen id and sets a wide trigger", () => {
+  const p = profileForModel("qwen3.8-flash-next-iq3_s-abliterated-524k");
+  expect(p?.id).toBe("qwen38-next");
+  const config = baseConfig();
+  expect(applyProfile(config, p)).toBe(true);
+  expect(config.maxReasoningChars).toBe(0);
+  expect(config.compactTriggerTokens).toBe(400_000);
+  // Maya's tight trigger must return when the engine switches back.
+  expect(applyProfile(config, profileForModel(MAYA))).toBe(true);
+  expect(config.compactTriggerTokens).toBe(48_000);
 });
 
 test("profileById resolves by id and tolerates 'none'", () => {
