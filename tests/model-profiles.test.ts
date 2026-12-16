@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { loadConfig } from "../src/config";
+import { loadConfig, type Config } from "../src/config";
 import { applyProfile, listProfiles, profileById, profileForModel } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
+
+/** Deterministic pre-profile baseline: ~/.cucode/config.json may be live-tuned. */
+function baseConfig(): Config {
+  return { ...loadConfig(), modelProfileId: "", compactTriggerTokens: 0, maxReasoningChars: 24_000 };
+}
 const GSQ = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
 
 test("the ds4-1214 profile matches both 1214 engine families", () => {
@@ -13,7 +18,7 @@ test("the ds4-1214 profile matches both 1214 engine families", () => {
 });
 
 test("apply writes evidence-backed knobs and stamps the id", () => {
-  const config = loadConfig();
+  const config = baseConfig();
   expect(config.compactTriggerTokens).toBe(0);
   expect(applyProfile(config, profileForModel(MAYA))).toBe(true);
   expect(config.modelProfileId).toBe("ds4-1214");
@@ -24,12 +29,12 @@ test("apply writes evidence-backed knobs and stamps the id", () => {
 });
 
 test("a later profile change owns its values; clearing keeps them", () => {
-  const config = loadConfig();
+  const config = baseConfig();
   applyProfile(config, profileForModel(MAYA));
   expect(applyProfile(config, null)).toBe(true);
   expect(config.modelProfileId).toBe("");
   expect(config.compactTriggerTokens).toBe(48_000);
-  expect(loadConfig().compactTriggerTokens).toBe(0);
+  expect(applyProfile(config, null)).toBe(false);
 });
 
 test("profileById resolves by id and tolerates 'none'", () => {
