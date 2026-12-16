@@ -88,6 +88,7 @@ export type MenuFieldKey =
   | "memoryMaxChars"
   | "debugEnabled"
   | "debugChannels"
+  | "debugChannelState"
   | "ambiguousWide"
   | "diffMode"
   | "mcpState"

@@ -2411,6 +2411,19 @@ function skillMenuFields(): MenuField[] {
   return fields;
 }
 
+/** What each debug channel captures; drives the per-channel toggle rows. */
+const DEBUG_CHANNEL_HINTS: Record<DebugChannel, string> = {
+  api: "Provider protocol: every request and response with token usage, model mismatch and adopt events, argument sanitizing.",
+  stream: "Stream health: time to first content, reasoning and tool-call tokens, repetition and thinking-cap watchdog trips, auto-retries.",
+  tool: "Tool traffic: every tool call with its arguments, result sizes, cancellations.",
+  compaction: "Context compaction: trigger points, summary request and result, skips, fallbacks, manual compact runs.",
+  queue: "Message queue: prompts queued mid-turn, their injection into context, drops and recovery.",
+  turn: "Turn lifecycle: turn starts, aborts, errors, partial answers kept or discarded after an interrupt.",
+  config: "Config changes: settings written to disk, including debug toggles and model-profile applications.",
+  memory: "Memory subsystem: remember and recall tool calls, edits to stored records.",
+  session: "Session lifecycle: auto-titling and session-level notices.",
+};
+
 function openMenu(): void {
   if (updateCheck.status === "failed") startUpdateCheck();
   state.menu = {
@@ -2615,12 +2628,13 @@ function openMenu(): void {
             cycle: ["on", "off"],
             hint: "on: append protocol events to ~/.cucode/debug.log for troubleshooting provider, stream and tool behavior.",
           },
-          {
-            key: "debugChannels",
-            label: "Debug chans",
-            value: config.debugChannels.join(", "),
-            hint: "Which event classes reach the log, comma-separated: api, stream, tool, compaction, queue, turn, session.",
-          },
+          ...DEBUG_CHANNELS.map((channel): MenuField => ({
+            key: "debugChannelState",
+            label: channel,
+            value: config.debugChannels.includes(channel) ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: `${DEBUG_CHANNEL_HINTS[channel]} Space or a click toggles; events land in the log only while the debug log above is on.`,
+          })),
         ],
       },
       {
@@ -3360,25 +3374,20 @@ function saveMenu(): void {
     return;
   }
   const debugValue = get("debugEnabled").trim().toLowerCase();
-  const debugChannels = [
-    ...new Set(
-      get("debugChannels")
-        .split(",")
-        .map((channel) => channel.trim())
-        .filter(Boolean),
-    ),
-  ];
-  const unknownChannels = debugChannels.filter(
-    (channel) => !DEBUG_CHANNELS.includes(channel as DebugChannel),
-  );
+  const debugChannels: DebugChannel[] = [];
+  for (const field of allFields) {
+    if (field.key !== "debugChannelState") continue;
+    const value = field.value.trim().toLowerCase();
+    if (value !== "on" && value !== "off") {
+      menu.notice = `Debug channel "${field.label}" must be on or off.`;
+      drawNow();
+      return;
+    }
+    if (value === "on") debugChannels.push(field.label as DebugChannel);
+  }
 
   if (debugValue !== "on" && debugValue !== "off") {
     menu.notice = "Debug log must be 'on' or 'off'.";
-    drawNow();
-    return;
-  }
-  if (unknownChannels.length) {
-    menu.notice = `Unknown debug channel(s): ${unknownChannels.join(", ")}.`;
     drawNow();
     return;
   }
