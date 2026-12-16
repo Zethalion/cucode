@@ -79,6 +79,14 @@ export interface StreamResult {
    * verbatim repetition loop, or thinking ran past `maxReasoningChars`.
    */
   loopAborted?: "repetition" | "reasoning_cap";
+  /**
+   * Set when the user interrupted the stream (Esc) after generation had
+   * started. The partial content, reasoning and any fully generated tool
+   * calls are kept: on slow local engines an interrupted reply is many
+   * minutes of work, and the marker lets the NEXT turn continue instead of
+   * starting over blind.
+   */
+  abortedByUser?: boolean;
   /** 1-based provider-request attempt; 2 means the watchdog retried once. */
   attempt?: number;
 }
@@ -615,13 +623,23 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         }
         if (buffer.trim() && !state.watchdog) consumeLine(buffer);
       } catch (error) {
-        // The watchdog aborts the reader on purpose; a user interrupt (no
-        // watchdog set) must still propagate as an AbortError.
-        if (!state.watchdog) throw error;
+        // The watchdog aborts the reader on purpose. A user interrupt with
+        // nothing streamed yet must still propagate as an AbortError, but
+        // once content, reasoning or tool-call arguments exist, fall
+        // through: finalizeStream returns the partial and the caller keeps
+        // it (abortedByUser) instead of discarding minutes of generation.
+        if (!state.watchdog) {
+          const aborted =
+            signal?.aborted === true || (error instanceof Error && error.name === "AbortError");
+          const hasPartial =
+            state.rawContent.length > 0 || state.rawReasoning.length > 0 || state.toolCalls.size > 0;
+          if (!aborted || !hasPartial) throw error;
+        }
       }
 
       const result = finalizeStream(state, config);
       result.attempt = attempt;
+      if (!state.watchdog && signal?.aborted) result.abortedByUser = true;
       if (state.watchdog) result.loopAborted = state.watchdog;
 
       if (result.loopAborted && attempt === 1) {

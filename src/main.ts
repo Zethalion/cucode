@@ -6507,13 +6507,17 @@ async function gateServedModel(st: AppState): Promise<boolean> {
   debugCall(config, "api", "model_mismatch", { served: name, configured: current });
   if (await askConfirmation(st, `Provider now serves "${name}" but cucode requests "${current}" - continue`, { enterYes: true })) {
     st.modelPause = null;
+    // Continuing IS the decision: adopt the served id as the saved default so
+    // the mismatch question does not return on every subsequent prompt.
+    debugCall(config, "api", "model_adopted", { from: current, to: name, source: "gate" });
+    config.model = name;
     const gateProfile = profileForModel(name);
     if (applyProfile(config, gateProfile)) {
       saveConfig(config);
       applySystemPrompt(st, true);
       info(gateProfile ? `Model profile "${gateProfile.id}" matches the served engine; its knobs and guidance are active.` : "No model profile matches the served engine.");
     }
-    info(`Continuing on the served engine "${name}"; /model adopts the id into config.`);
+    info(`Served engine "${name}" adopted and saved as the default model.`);
     return true;
   }
   st.modelPause = name;
@@ -6729,11 +6733,28 @@ async function runTurn(st: AppState = state): Promise<void> {
         : result.content;
 
       if (result.content || result.toolCalls.length || (config.reasoningInContext && result.reasoning)) {
+        const abortedTail = result.abortedByUser
+          ? "\n\n[generation interrupted by user - the text above is partial, and no tool call from this response was executed]"
+          : "";
         st.messages.push({
           role: "assistant",
-          content: assistantContent,
-          tool_calls: result.toolCalls.length ? result.toolCalls : undefined,
+          content: assistantContent + abortedTail,
+          tool_calls: result.abortedByUser ? undefined : result.toolCalls.length ? result.toolCalls : undefined,
         });
+      }
+
+      if (result.abortedByUser) {
+        debugCall(config, "turn", "partial_committed", {
+          outputTokens: st.outputTokens,
+          contentChars: result.content.length,
+          droppedToolCalls: result.toolCalls.length,
+        });
+        info("Interrupted generation kept in the conversation as a partial turn.");
+        if (drainQueueIntoContext(st)) {
+          steps += 1;
+          continue;
+        }
+        break;
       }
 
       if (usageTotal !== undefined) st.tokensUsed = usageTotal;
