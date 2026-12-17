@@ -50,7 +50,7 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
@@ -1372,9 +1372,7 @@ async function compactMessages(
 }
 
 function compactionTriggerTokens(cfg: Config): number {
-  const percentTokens = Math.floor((cfg.maxContext * cfg.compactTriggerPercent) / 100);
-  const budget = cfg.compactTriggerTokens > 0 ? cfg.compactTriggerTokens : percentTokens;
-  return Math.max(1, Math.min(budget, cfg.maxContext - cfg.contextReserve));
+  return compactTriggerTokensFor(cfg);
 }
 
 async function compactNow(): Promise<void> {
@@ -2580,7 +2578,10 @@ function openMenu(): void {
             label: "Compact trigger",
             value: String(config.compactTriggerPercent),
             numeric: { min: 1, max: 100 },
-            hint: "When the conversation passes this percentage of the max context, older turns are summarized away to free space (1-100).",
+            hint:
+              "Floor for when compaction summarizes older turns away. Small windows fire " +
+              "exactly at this percent; large windows ride the log-grace curve toward the " +
+              "real edge and this value only acts as a minimum (1-100).",
           },
           {
             key: "compactKeepTokens",
@@ -5363,7 +5364,8 @@ function handleSlash(line: string): void {
       if (!sub || sub === "show") {
         info(
           [
-            `compaction trigger:  ${config.compactTriggerPercent}%`,
+            `compaction trigger:  ${config.compactTriggerPercent}% + log grace ` +
+              `(fires at ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens)`,
             `keep tokens:        ${config.compactKeepTokens}`,
             `summary box:        ${config.compactShowSummary ? "on" : "off"}`,
             `instructions:      ${config.compactInstructions}`,
@@ -5967,7 +5969,7 @@ function handleSlash(line: string): void {
           `context reserve:     ${config.contextReserve}`,
           `max tool chars:      ${config.maxToolOutputChars}`,
           `provider retries:    ${config.maxRetries}`,
-          `compact trigger:     ${config.compactTriggerPercent}%`,
+          `compact trigger:     ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens`,
           `compact keep:        ${config.compactKeepTokens} tokens`,
           `compact instructions: ${config.compactInstructions}`,
           `reasoning context:   ${config.reasoningInContext ? "include" : "exclude"}`,
@@ -6026,7 +6028,7 @@ function handleSlash(line: string): void {
           `reserve: ${config.contextReserve}`,
           `tool chars: ${config.maxToolOutputChars}`,
           `retries: ${config.maxRetries}`,
-          `compact trigger: ${config.compactTriggerPercent}%`,
+          `compact trigger: ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens`,
           `compact keep: ${config.compactKeepTokens}`,
           `workspace: ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
           `memory: ${config.memoryEnabled ? "on" : "off"} (${countMemories()} entries, ${config.memoryMaxChars} chars)`,

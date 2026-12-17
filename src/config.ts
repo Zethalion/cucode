@@ -72,11 +72,12 @@ export interface Config {
   reasoningContextChars: number;
   compactTriggerPercent: number;
   /**
-   * Absolute compaction budget in tokens. When > 0 it replaces the
-   * percent-of-maxContext trigger (still clamped under maxContext minus the
-   * reserve). Quantized engines degrade at an absolute context size, not at a
-   * fraction of whatever window the server happens to load, so model profiles
-   * pin the measured wall with an absolute number.
+   * Strict compaction pin in tokens: when > 0 it IS the trigger (clamped
+   * under maxContext minus the reserve), bypassing the grace curve below
+   * entirely. Quantized engines degrade at an absolute context size, not
+   * at a fraction of whatever window the server happens to load, so model
+   * profiles pin the measured wall with an absolute number. The default is
+   * 0: let the percent + logarithmic grace curve decide.
    */
   compactTriggerTokens: number;
   /** Id of the active model profile ("" = none); see src/modelProfiles.ts. */
@@ -238,6 +239,51 @@ function envLimit(name: string, fallback: number): number {
   if (value.trim().toLowerCase() === "unlimited") return 0;
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+/** Scale constant (tokens) of the logarithmic compaction grace curve. */
+export const COMPACT_GRACE_SCALE = 2048;
+
+/**
+ * Headroom to leave under the context window before forced compaction.
+ * For small windows the grace is simply the full (100 - trigger)% of the
+ * window, so the plain percent rule holds exactly there. As windows grow
+ * the grace saturates along a log2 curve instead of scaling linearly: a
+ * 512k window reserves only ~16k, compaction fires at ~97% of the true
+ * window. The bigger the real context, the closer to the real edge the
+ * forced compaction comes.
+ */
+export function compactionGraceTokens(maxContext: number, gracePercent: number): number {
+  const w = Math.max(1, Math.floor(maxContext));
+  const cap = (Math.max(0, Math.min(99, gracePercent)) / 100) * w;
+  const log = COMPACT_GRACE_SCALE * Math.log2(1 + w / COMPACT_GRACE_SCALE);
+  return Math.min(cap, log);
+}
+
+/**
+ * Effective auto-compaction trigger in tokens. An explicit pin
+ * (compactTriggerTokens > 0, e.g. from a model profile) wins outright.
+ * Otherwise the trigger is the later of the percent floor and
+ * "window minus the logarithmic grace": on small windows the two meet at
+ * the configured percent; on large windows grace saturates logarithmically
+ * and the trigger climbs toward the edge. Always clamped to leave at least
+ * contextReserve tokens.
+ */
+export function compactTriggerTokensFor(cfg: {
+  maxContext: number;
+  compactTriggerPercent: number;
+  compactTriggerTokens: number;
+  contextReserve: number;
+}): number {
+  const w = Math.max(1, Math.floor(cfg.maxContext));
+  const reserve = Math.max(1, Math.floor(cfg.contextReserve));
+  if (cfg.compactTriggerTokens > 0) {
+    return Math.max(1, Math.min(Math.floor(cfg.compactTriggerTokens), w - reserve));
+  }
+  const percent = Math.max(1, Math.min(100, Math.floor(cfg.compactTriggerPercent)));
+  const floor = Math.floor((w * percent) / 100);
+  const curved = Math.floor(w - compactionGraceTokens(w, 100 - percent));
+  return Math.max(1, Math.min(Math.max(floor, curved), w - reserve));
 }
 
 export function loadConfig(): Config {
