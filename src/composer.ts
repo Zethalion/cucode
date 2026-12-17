@@ -1,3 +1,4 @@
+import { state } from "./sessions";
 import { copyToClipboard, selection } from "./input";
 // (phase 7) moved to input.ts:
 // The composer: keys and mouse over the input box and the system-prompt
@@ -10,7 +11,7 @@ import { Key } from "./keys";
 import { applyPromptEditor, editorLines, editorOffsetAt, promptSelection } from "./menu";
 import { cols, drawInputOnly, drawNow, rows, setStatusNote } from "./render";
 import { promptEditorLayout } from "./ui";
-import { info, state } from "./main";
+import { info } from "./main";
 
 
 export function handlePromptKey(key: Key): void {

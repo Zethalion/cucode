@@ -3,6 +3,7 @@
 // Carved from main.ts in the main-split refactor, verbatim; setFileIndex
 // is the single seam for the two config-invalidation writes left in main.ts.
 
+import { createState, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, tabIsEmpty } from "./sessions";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import { redactSecrets } from "./redact";
@@ -11,7 +12,7 @@ import { SessionRecord, findSessions, readAllSessions, readSessionEntries, seedS
 import { stripControls } from "./text";
 import { SuggestionItem } from "./ui";
 import { UndoTarget, undoHistory } from "./undo";
-import { config, createState, entryClockStamp, formatSessionTime, info, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, start, state, submit, tabIsEmpty } from "./main";
+import { config, entryClockStamp, info, start, submit } from "./main";
 
 
 export let fileIndex: string[] | null = null;

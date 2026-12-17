@@ -4,6 +4,7 @@
 // the three setters are the seams for writes whose owners stay in main.ts
 // (the tab strip clears selections; the scroll offset stays main-side).
 
+import { activeTab, closeTab, logAction, setTabScroll, startNewSession, state, switchTab, tabScroll, tabs } from "./sessions";
 import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
@@ -12,7 +13,7 @@ import { bumpMenuField, closeMemoryManager, cycleMenuField, openMemoryManager, o
 import { acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, extractSelectedText } from "./ui";
-import { activeTab, closeTab, config, info, logAction, setTabScroll, start, startNewSession, state, switchTab, tabScroll, tabs } from "./main";
+import { config, info, start } from "./main";
 
 
 // In-app text selection: LMB or RMB press arms a drag; dragging highlights the

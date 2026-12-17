@@ -5,8 +5,9 @@
 // verbatim from main.ts; the three arm/clear seams are the only logic
 // that differs (state writes across module edges go through these calls).
 
+import { state, tabs } from "./sessions";
 import type { AppState } from "./main";
-import { config, info, startModelDetection, state, tabs } from "./main";
+import { config, info, startModelDetection } from "./main";
 import { drawNow, requestRender } from "./render";
 import { appVersion, fetchLatestRelease, isNewer } from "./about";
 import { estimateContextTokens, type ProviderTimings } from "./api";

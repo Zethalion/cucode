@@ -1,0 +1,551 @@
+// Session and tab-strip hub: the live tabs/state/activeTab/tabScroll
+// bindings (only this module rebinds them), tab lifecycle, session
+// save/restore/titling, layout persistence and the shared logging seam.
+// Carved from main.ts in phase 10 of the main-split refactor, verbatim;
+// cursorBlinkOn deliberately stays in main (its writers live there).
+
+import { estimateContextTokens, streamChat } from "./api";
+import { config } from "./config";
+import { actionCall, debugCall } from "./debug";
+import { setPendingClick, setSelection } from "./input";
+import { MemoryRow, getMemory, listMemories, renderMemoryBlock, setMemorySource } from "./memory";
+import { profileById } from "./modelProfiles";
+import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
+import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readAllSessions, readTabLayout, saveSession, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
+import { renderSkillIndexBlock } from "./skills";
+import { stripControls } from "./text";
+import { killShellJob, shellJobs } from "./turn";
+import { TabInfo, shellJobLabel, tabWindow } from "./ui";
+import type { AppState } from "./main";
+import { info, start } from "./main";
+
+
+export let nextTabUid = 1;
+
+/** A fresh conversation state; each browser-style tab owns exactly one. */
+export function createState(name?: string): AppState {
+  const st: AppState = {
+    uid: nextTabUid++,
+    entries: [],
+    messages: [{ role: "system", content: config.systemPrompt }],
+    tokensUsed: 0,
+    speed: null,
+    speedLive: null,
+    speedSession: null,
+    genTokensTotal: 0,
+    inferMsTotal: 0,
+    speedCommitted: false,
+    speedFromEngine: false,
+    prefillSpeed: null,
+    stepIndex: 0,
+    requestStartAt: null,
+    streaming: false,
+    scrollOffset: 0,
+    overwrite: false,
+    queue: [],
+    input: "",
+    cursor: 0,
+    history: [],
+    historyIndex: 0,
+    slashCycle: null,
+    session: createSession(name),
+    menu: null,
+    confirm: null,
+    modelPause: null,
+    filePopup: null,
+    suggestions: null,
+    imagePopup: null,
+    sessionPopup: null,
+    undoPopup: null,
+    abort: null,
+    firstTokenAt: null,
+    outputTokens: 0,
+    promptTokens: 0,
+    memoryPopup: null,
+    promptEdit: null,
+    entriesRev: 0,
+    pagedBase: 0,
+    compacting: false,
+    escPending: false,
+    pendingShell: [],
+    jobView: null,
+    evictFloor: 0,
+    titleState: name?.trim() ? "manual" : "default",
+    titlePending: false,
+    titleAtExchanges: 0,
+    memoryBlockIds: null,
+    sessionMemoryIds: [],
+  };
+  st.tokensUsed = estimateContextTokens(st.messages);
+  return st;
+}
+
+// Open tabs: each holds a full AppState. `state` always points at the active
+// one; async turn code captures its own tab (`st`) so background tabs keep
+// receiving their streams after a switch.
+export const tabs: AppState[] = [createState()];
+export let activeTab = 0;
+// First visible tab when the header strip overflows the terminal width;
+// the ◀/▶ arrows move it. Pure view state, shared by all tabs.
+export let tabScroll = 0;
+// Seam for input.ts: the header wheel lives over there, the scroll offset
+// belongs to the tab strip here.
+export function setTabScroll(next: number): void { tabScroll = next; }
+export let state: AppState = tabs[activeTab];
+
+setMemorySource(state.session.name);
+applySystemPrompt();
+// Session auto-naming state lives on each tab (AppState.titleState): "default"
+// = still the generated timestamp name, "heuristic" = titled from the first
+// prompt (a model call may refine it), "model" = titled by the model,
+// "manual" = user renamed it (auto stops).
+
+// Memory tools are an internal mechanism: their calls/results stay in the message
+// history the model sees, but are never rendered in the user-facing transcript.
+export const MEMORY_TOOLS = new Set(["remember", "recall"]);
+
+// Call-argument blobs longer than this render as a collapsed box (matching the
+// tool-result boxes' FILE_BOX_MAX_LINES preview budget) instead of flooding the
+// transcript with e.g. a 200-line write_file content argument.
+export const CALL_BOX_LINE_LIMIT = 8;
+
+export function logAction(event: string, data?: unknown): void {
+  actionCall(event, data);
+  appendSessionLog(state.session.id, event, data);
+}
+
+/**
+ * The system prompt: the config prompt plus the cross-session memory block.
+ * Once a session is running this text is FROZEN (see applySystemPrompt): it
+ * is the head of the provider's prompt prefix, and any byte change to it
+ * invalidates the whole KV cache, forcing a full re-prefill. The block is
+ * therefore rendered at session start and re-rendered only when a
+ * compaction rewrites the conversation anyway (or an explicit user command
+ * like /system, /reload or a config save asks for it).
+ *
+ * The block is a session-start snapshot: the first render arms the tab with
+ * the ids present in the store, and every later re-render draws only from
+ * those ids. Memories created while the tab lives never enter the block —
+ * they land at the end of the chat instead (memorySavedThisSession).
+ */
+export function systemPromptText(st: AppState): string {
+  let text = config.systemPrompt;
+  if (config.memoryEnabled) {
+    if (!st.memoryBlockIds) st.memoryBlockIds = listMemories().map((row) => row.id);
+    const armed = new Set(st.memoryBlockIds);
+    const block = renderMemoryBlock(config.memoryMaxChars, listMemories().filter((row) => armed.has(row.id)));
+    if (block) text = `${text}\n\n${block}`;
+  }
+  // Skills ride as a compact name+description index only (three sections:
+  // available, dormant, disabled); bodies stay on disk until the skill tool
+  // loads one. The scan reads just each file's frontmatter head.
+  const skillsBlock = renderSkillIndexBlock(config, process.cwd());
+  if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
+  const activeProfile = profileById(config.modelProfileId);
+  if (activeProfile) text = `${text}\n\n${activeProfile.addendum}`;
+  return text;
+}
+
+/** One-line chat notice for a memory saved during the session. */
+export function memoryChatNote(row: MemoryRow): string {
+  return `[memory #${row.id} saved this session: ${row.content.replace(/\s+/g, " ").trim()}]`;
+}
+
+/**
+ * A memory was created while this tab lives: record it so the frozen prompt
+ * block never absorbs it, and (for paths the model has not already seen,
+ * like /memory add) land a notice at the end of the chat. The remember tool
+ * result already sits in the transcript, so it only needs the record.
+ */
+export function memorySavedThisSession(st: AppState, row: MemoryRow, announce = true): void {
+  if (!st.sessionMemoryIds.includes(row.id)) st.sessionMemoryIds.push(row.id);
+  if (!announce) return;
+  const text = memoryChatNote(row);
+  addEntry({ kind: "tool", text }, st);
+  st.messages.push({ role: "user", content: text });
+}
+
+/**
+ * Rewrite a tab's system message — but only while it is safe for the
+ * provider's prefix cache. Once the conversation has any user turn, the
+ * system message is frozen unless the caller passes `force` (explicit user
+ * actions and compaction rebuilds, where a re-prefill happens anyway).
+ */
+export function applySystemPrompt(st: AppState = state, force = false): void {
+  if (!force && st.messages.some((message) => message.role === "user")) return;
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.tokensUsed = estimateContextTokens(st.messages);
+}
+
+/** Re-arm the memory injection after a compaction (manual or automatic). */
+export function memoryReinjectAfterCompact(st: AppState): void {
+  // The conversation was just rewritten, so the prefix cache is gone
+  // regardless: rebuild the system message with the current store. The
+  // block stays the session-start snapshot (memoryBlockIds); memories the
+  // tab created since then are re-landed at the end of the compacted
+  // conversation, where the summary rewrite would otherwise have eaten
+  // them.
+  applySystemPrompt(st, true);
+  const notes = st.sessionMemoryIds
+    .map((id) => getMemory(id))
+    .filter((row): row is MemoryRow => row !== null)
+    .map(memoryChatNote);
+  if (!notes.length) return;
+  const text = notes.join("\n");
+  addEntry({ kind: "tool", text }, st);
+  st.messages.push({ role: "user", content: text });
+}
+
+/**
+ * When compactShowSummary is on, show the generated summary in the chat as
+ * a collapsible box (the model always receives it either way). Empty on
+ * skipped or fallback compactions, so nothing is shown then.
+ */
+export function showCompactionSummary(st: AppState, summary: string): void {
+  if (!summary || !config.compactShowSummary) return;
+  addEntry(
+    {
+      kind: "info",
+      text: summary,
+      fileRead: true,
+      toolName: "compaction",
+      collapsed: true,
+    },
+    st,
+  );
+}
+
+/** Shared tail for every memory mutation: refresh the prompt, log it, tell the user. */
+export function memoryChanged(summary: string, detail?: unknown): void {
+  applySystemPrompt();
+  saveCurrentSession();
+  logAction("memory_change", { change: summary, detail });
+  debugCall(config, "memory", "change", { change: summary, detail });
+}
+
+export function saveCurrentSession(st: AppState = state): void {
+  const updatedAt = new Date().toISOString();
+  const record: SessionRecord = {
+    id: st.session.id,
+    name: st.session.name,
+    createdAt: st.session.createdAt,
+    updatedAt,
+    model: config.model,
+    providerUrl: config.providerUrl,
+    tokensUsed: st.tokensUsed,
+    genTokensTotal: st.genTokensTotal,
+    inferMsTotal: st.inferMsTotal,
+    messages: st.messages,
+    entries: st.entries,
+    pagedBase: st.pagedBase,
+    history: st.history,
+    queue: st.queue,
+    titleState: st.titleState,
+    suggestions: st.suggestions,
+  };
+
+  st.session.updatedAt = updatedAt;
+  saveSession(record);
+}
+
+export function restoreSession(record: SessionRecord, st: AppState = state): void {
+  st.session = {
+    id: record.id,
+    name: stripControls(record.name),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+  // The persisted state keeps auto-titling alive across resumes: a session
+  // the model titled keeps tracking the conversation. Legacy records predate
+  // the field: a still-unnamed session that already has conversation is
+  // upgraded to "heuristic" so the titler names it from its recent exchanges
+  // (previously such sessions stayed timestamp-named forever, because the
+  // prompt-cut title only ever fired on a session's very first prompt).
+  st.titleState =
+    record.titleState ?? (isDefaultSessionName(record.name) ? "default" : "manual");
+  if (st.titleState === "default" && record.messages.some((m) => m.role === "user")) {
+    st.titleState = "heuristic";
+  }
+
+  st.messages = record.messages.length
+    ? record.messages
+    : [{ role: "system", content: config.systemPrompt }];
+  // The saved system message is a snapshot; memory may have moved on since it was written.
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  if (st === state) setMemorySource(record.name);
+  st.entries = record.entries;
+  st.pagedBase = record.pagedBase ?? 0;
+  if (st.pagedBase === 0 && record.entries.length) {
+    // Pre-windowing session: the record holds the full history, so seed the
+    // append-only log from it; eviction can then page everything back.
+    seedSessionEntries(record.id, record.entries);
+  }
+  bumpTranscript(st);
+  st.history = record.history;
+  st.queue = record.queue;
+  st.tokensUsed = record.tokensUsed || estimateContextTokens(st.messages);
+  st.speed = null;
+  st.speedLive = null;
+  st.prefillSpeed = null;
+  // The session's throughput statistic survives a resume: the totals are
+  // persisted with the record, so the status bar keeps showing the average
+  // over everything this session has generated.
+  st.genTokensTotal = record.genTokensTotal ?? 0;
+  st.inferMsTotal = record.inferMsTotal ?? 0;
+  st.speedCommitted = false;
+  st.speedFromEngine = false;
+  st.speedSession =
+    st.inferMsTotal > 0 ? st.genTokensTotal / (st.inferMsTotal / 1000) : null;
+  st.streaming = false;
+  st.scrollOffset = 0;
+  st.historyIndex = st.history.length;
+  st.filePopup = null;
+  st.sessionPopup = null;
+  st.undoPopup = null;
+  // The next-steps box survives a resume when it was still open at close:
+  // the record carries it verbatim (null means the user dismissed it, so
+  // nothing reappears). This also clears a popup left from the tab's
+  // previous session on an in-place /resume.
+  st.suggestions = record.suggestions ?? null;
+  st.confirm = null;
+  st.abort = null;
+  st.compacting = false;
+  // An unnamed session with history: name it now, from its last exchanges.
+  if (st.titleState === "heuristic") refineSessionTitle(st);
+}
+
+/**
+ * After the first exchange of an auto-named session, ask the model for a
+ * short title in the background. The heuristic name (cut from the first
+ * prompt) is already in place, so a failure here is silent — and a manual
+ * rename or session switch while the call is in flight wins.
+ */
+export function refineSessionTitle(st: AppState = state): void {
+  // Auto-titling keeps running while the session is unnamed by the user: the
+  // title is regenerated from the most recent exchanges at every turn end,
+  // so the tab tracks what the session is about right now. /session name
+  // (manual) stops it for good.
+  if (st.titleState === "manual" || st.titleState === "default") return;
+  if (st.titlePending) return;
+  const exchanges = st.messages.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0);
+  if (exchanges === 0 || exchanges === st.titleAtExchanges) return;
+  st.titlePending = true;
+
+  const sessionId = st.session.id;
+  const expectedName = st.session.name;
+  const excerpt = titleExcerpt(st.messages, 20);
+  void (async () => {
+    try {
+      const result = await streamChat({
+        config,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You title coding-agent sessions. Reply with ONLY a short title: " +
+              "2-6 words, lowercase, no quotes, no trailing punctuation.",
+          },
+          {
+            role: "user",
+            content:
+              `Recent conversation (oldest first, newest last):\n${excerpt}`,
+          },
+        ],
+        tools: [],
+      });
+      const raw = stripControls(result.content || result.reasoning || "").trim();
+      const title = raw
+        .split(/\r?\n/)[0]
+        .replace(/^["'`\s]+|["'`\s.]+$/g, "")
+        .slice(0, 60)
+        .trim();
+      if (!title) return;
+      // A session switch or a manual /session name while we were asking wins.
+      if (st.session.id !== sessionId || st.session.name !== expectedName) return;
+      st.session.name = title;
+      st.titleState = "model";
+      st.titleAtExchanges = exchanges;
+      if (st === state) setMemorySource(title);
+      saveCurrentSession(st);
+      logAction("session_autotitle", { source: "model", title });
+      debugCall(config, "session", "autotitle", { source: "model", title });
+      drawNow();
+    } catch {
+      // Keep the previous title; the next turn-end retries.
+    } finally {
+      st.titlePending = false;
+    }
+  })();
+}
+
+/**
+ * Tab management. `state` is always the active tab's AppState; switching
+ * swaps the reference so every existing code path keeps working unchanged.
+ * Async turn code captures its own `st` and is unaffected by switches.
+ */
+export function tabIsEmpty(st: AppState): boolean {
+  return (
+    st.entries.length === 0 &&
+    st.messages.length <= 1 &&
+    !st.streaming &&
+    !st.compacting &&
+    st.queue.length === 0 &&
+    st.pendingShell.length === 0
+  );
+}
+
+/** Short header-tab label for a session: its title, or "new" before naming. */
+export function sessionTabLabel(st: AppState): string {
+  return isDefaultSessionName(st.session.name) ? "new" : st.session.name;
+}
+
+/** The header strip: every open session tab, then the shell subtasks. */
+export function headerTabs(): TabInfo[] {
+  // Count running background jobs per owning tab so the session tab itself
+  // advertises them (spinner + ·$N): open that tab to monitor the work.
+  // A finished job no longer counts here; its subtask tab lingers only if the
+  // user opened it, otherwise it retires when the result is delivered.
+  const jobCounts = new Map<AppState, number>();
+  for (const { job, owner } of shellJobs.values()) {
+    if (job.done) continue;
+    jobCounts.set(owner, (jobCounts.get(owner) ?? 0) + 1);
+  }
+  const list: TabInfo[] = tabs.map((t, i) => ({
+    kind: "session" as const,
+    label: sessionTabLabel(t),
+    index: i,
+    // A session showing one of its shell panes is not itself the active tab:
+    // the subtask tab carries the highlight instead.
+    active: i === activeTab && t.jobView === null,
+    streaming: t.streaming || t.compacting,
+    waiting: !!t.confirm,
+    jobs: jobCounts.get(t) ?? 0,
+  }));
+  for (const { job, owner } of shellJobs.values()) {
+    const ownerIndex = tabs.indexOf(owner);
+    if (ownerIndex < 0) continue;
+    list.push({
+      kind: "shell" as const,
+      // The task, not the boilerplate: the agent wraps every command in
+      // `cd <dir> && ...`, which would label all these tabs "cd /c/...".
+      label: shellJobLabel(job.command),
+      jobId: job.id,
+      owner: ownerIndex,
+      // The subtask tab lights up while its owning session is showing that
+      // job's output pane.
+      active: ownerIndex === activeTab && owner.jobView === job.id,
+      // Spinner while the process runs; a finished one sits still until the
+      // user closes its tab.
+      streaming: !job.done,
+    });
+  }
+  return list;
+}
+
+export function activateTab(i: number): void {
+  activeTab = Math.min(i, tabs.length - 1);
+  state = tabs[activeTab];
+  // Landing on a session tab means the conversation, not a shell pane.
+  state.jobView = null;
+  // Keep the active tab inside the (possibly scrolled) header window.
+  const win = tabWindow(headerTabs(), cols(), tabScroll);
+  if (activeTab < win.first || activeTab > win.last) tabScroll = activeTab;
+  setSelection(null);
+  setPendingClick(null);
+  setMemorySource(state.session.name);
+  applySystemPrompt();
+}
+
+/** Save the current tab and switch to an existing one. */
+export function switchTab(i: number): void {
+  if (i < 0 || i >= tabs.length || i === activeTab) return;
+  saveCurrentSession();
+  activateTab(i);
+  saveTabLayout();
+  drawNow();
+}
+
+/** Push a fresh AppState as a new tab and make it active. */
+export function openTab(st: AppState): void {
+  saveCurrentSession();
+  tabs.push(st);
+  activateTab(tabs.length - 1);
+  saveTabLayout();
+}
+
+/** Close tab i: save it, abort any in-flight turn, kill its shell jobs. */
+export function closeTab(i: number): void {
+  if (i < 0 || i >= tabs.length) return;
+  const st = tabs[i];
+  for (const [id, entry] of shellJobs) if (entry.owner === st) killShellJob(id);
+  st.abort?.abort();
+  saveCurrentSession(st);
+  tabs.splice(i, 1);
+  if (tabs.length === 0) tabs.push(createState());
+  activateTab(Math.min(i, activeTab));
+  saveTabLayout();
+  drawNow();
+}
+
+/** `/new`: a fresh session in a NEW tab; the other tabs stay open. */
+export function startNewSession(name?: string): void {
+  const st = createState(name);
+  st.messages = [{ role: "system", content: systemPromptText(st) }];
+  st.tokensUsed = estimateContextTokens(st.messages);
+  clearSessionEntries(st.session.id);
+  openTab(st);
+  saveCurrentSession(st);
+  logAction("session_start", { id: st.session.id, name: st.session.name });
+  info(`New session ${st.session.name} (${st.session.id}) in a new tab.`);
+  drawNow();
+}
+
+/**
+ * Snapshot this folder's open tabs so the next cucode started in the same
+ * directory rebuilds the same strip. Untouched empty tabs are skipped: they
+ * carry nothing worth restoring, and saving the always-present fresh tab
+ * would resurrect a pointless empty session on every launch.
+ */
+export function saveTabLayout(): void {
+  const ids: string[] = [];
+  let active = 0;
+  for (let i = 0; i < tabs.length; i += 1) {
+    if (tabIsEmpty(tabs[i])) continue;
+    if (i === activeTab) active = ids.length;
+    ids.push(tabs[i].session.id);
+  }
+  writeTabLayout(process.cwd(), ids, active);
+}
+
+/**
+ * Rebuild this folder's tab strip from the saved layout at startup. Sessions
+ * deleted since are skipped; when nothing survives, the fresh single tab
+ * stays. An explicit --resume overrides the restore (see start()).
+ */
+export function restoreTabLayout(): void {
+  const layout = readTabLayout(process.cwd());
+  if (!layout || layout.tabs.length === 0) return;
+  const byId = new Map(readAllSessions().map((record) => [record.id, record]));
+  let opened = 0;
+  for (const id of layout.tabs) {
+    const record = byId.get(id);
+    if (!record) continue;
+    if (opened === 0) {
+      // The startup tab already exists: fill it instead of opening a twin.
+      restoreSession(record, tabs[0]);
+    } else {
+      const st = createState();
+      restoreSession(record, st);
+      tabs.push(st);
+    }
+    opened += 1;
+  }
+  if (opened === 0) return;
+  tabScroll = 0;
+  activateTab(Math.min(Math.max(0, layout.active), opened - 1));
+}
+
+/** Format a session timestamp for the picker rows ("2026-12-13 23:57"). */
+export function formatSessionTime(iso: string): string {
+  return iso.length >= 16 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso || "unknown";
+}
