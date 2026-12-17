@@ -42,14 +42,17 @@ typing and streaming cheap.
 
 ## Speaker clocks
 
-Conversation entries carry a wall-clock stamp: the speaker line shows the
-local `hh:mm:ss` right of the padded 8-cell name column, between the name
-and the `›` marker:
+Conversation entries carry a wall-clock stamp, laid out as two fixed
+columns: the **channel** on the left - speaker name on the first row, its
+local `hh:mm:ss` directly below on the next - and the **chat** on the
+right, which flows on unchanged beside the clock row:
 
 ```text
-user    14:03:05 › fix the renderer
-cucode  14:03:12 › done: patched src/ui.ts
-tool    14:03:12 › edited 12 lines
+user     › fix the renderer
+14:03:05
+cucode   › done: patched src/ui.ts
+14:03:12  the reply keeps streaming in its own column;
+          the content column never shifts.
 ```
 
 - The clock marks when the block started; a streaming reply keeps the stamp

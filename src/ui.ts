@@ -20,8 +20,9 @@ export interface Entry {
   kind: EntryKind;
   /**
    * Wall-clock stamp in epoch milliseconds, set at creation. The session
-   * log persists the full date; the transcript renders only hh:mm:ss next
-   * to the speaker label. Entries predating stamps stay plain.
+   * log persists the full date; the transcript renders only hh:mm:ss, in
+   * the channel column on the row below the speaker name. Entries
+   * predating stamps stay plain.
    */
   t?: number;
   text: string;
@@ -315,15 +316,6 @@ export function speakerLabel(name: string): string {
   return `${cell} › `;
 }
 
-/**
- * Splice a wall clock into a finished speaker label, right of the padded
- * name column and left of the '›' marker: 'user     › ' becomes
- * 'user    14:03:05 › '. Continuation lines already re-indent to
- * label.length, so the whole block shifts as one clean column.
- */
-export function speakerLabelWithClock(label: string, clock: string): string {
-  return `${label.slice(0, SPEAKER_WIDTH)}${clock} › `;
-}
 
 const ENTRY_LABEL: Record<EntryKind, string> = {
   user: speakerLabel("user"),
@@ -1128,20 +1120,33 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
 
   const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   if (!cleaned.trim()) return [];
-  let label = entryLabel(entry.kind, config);
-  const clock = entryClock(entry);
-  if (clock && CLOCKED_KINDS.has(entry.kind)) label = speakerLabelWithClock(label, clock);
+  const label = entryLabel(entry.kind, config);
+  const clock = CLOCKED_KINDS.has(entry.kind) ? entryClock(entry) : "";
   const color = ENTRY_COLOR[entry.kind] ?? "";
   const contentWidth = Math.max(8, width - label.length);
   const styledLines = renderMarkdown(cleaned, color, contentWidth);
 
+  // Two fixed columns: the channel on the left (name + marker row, then
+  // its clock on the row below) and the chat on the right, which flows
+  // through the clock row untouched - the content column never shifts.
+  const gap = label.slice(SPEAKER_WIDTH); // the ' › ' marker zone
+  const clockRow = clock + " ".repeat(gap.length);
   const lines: string[] = [];
   for (const styled of styledLines) {
     const wrapped = wrapText(styled, contentWidth);
     for (const line of wrapped) {
-      const prefix = lines.length === 0 ? label : " ".repeat(label.length);
+      const prefix =
+        lines.length === 0
+          ? label
+          : clock && lines.length === 1
+            ? clockRow
+            : " ".repeat(label.length);
       lines.push(`${color}${prefix}${line}${RESET}`);
     }
+  }
+  if (clock && lines.length === 1) {
+    // Clock-only row: no content to align, so no trailing padding.
+    lines.push(`${color}${clock}`);
   }
   return lines;
 }
