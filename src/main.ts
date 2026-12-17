@@ -50,7 +50,7 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configFileProblem, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
@@ -817,6 +817,18 @@ export function start(): void {
 
   // `cucode web`: same config, same sessions, same palette, over HTTP. 
   // Opens the system browser straight at the app unless --no-open says otherwise.
+  // Config gate: a config.json that will not parse stops everything here
+  // and stops meaningfully: plain stderr stays readable in scrollback,
+  // no terminal setup has run yet, and nothing has touched the provider
+  // (the model-detection request that usually opens a connection lives
+  // further down). --help above keeps working: diagnostics out of a
+  // broken install must not need a working config file.
+  const configProblem = configFileProblem();
+  if (configProblem && !hasHelpFlag() && !hasVersionFlag()) {
+    process.stderr.write(configProblem.report + "\n");
+    process.exit(1);
+  }
+
   if (process.argv[2] === "web") {
     const args = process.argv.slice(3);
     const portArg = args.find((a) => /^[0-9]+$/.test(a));
@@ -831,6 +843,10 @@ export function start(): void {
     setTimeout(() => process.exit(0), 150);
     return;
   }
+
+  // By here the config file is known loadable: the check above covers the
+  // web and TUI entries, and only --help/--version skip it - diagnostics
+  // out of a broken install must not need a working config.
 
   // Announce ourselves to other instances: the shell approval gate protects
   // every registered PID, so a kill in one window cannot down another window's

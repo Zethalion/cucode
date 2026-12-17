@@ -419,8 +419,11 @@ export function loadConfig(): Config {
           }
         }
       }
-    } catch (error) {
-      console.error(`cucode: could not read ${CONFIG_FILE}: ${(error as Error).message}`);
+    } catch {
+      // Deliberately quiet: the startup gate (configFileProblem below)
+      // refuses to run on a broken file, so reaching this catch means a
+      // mid-session reload raced a half-written save. Keep the defaults;
+      // the reporter above owns the user-facing words.
     }
   }
 
@@ -538,6 +541,198 @@ export function saveConfig(config: Config): void {
   writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + "\n", { encoding: "utf8" });
 }
 
+
+// ---------------------------------------------------------------------------
+// Startup config-file gate: cucode refuses to run until config.json parses.
+// The report is built for a human at a terminal: the exact file, the exact
+// line when the cause is one of the classics (comments, single or curly
+// quotes, trailing commas, an unclosed string), and a way out that cannot
+// lose data. All of it runs before any connection, terminal setup, or LLM.
+// ---------------------------------------------------------------------------
+
+interface JsonHint {
+  line: number;
+  hint: string;
+}
+
+/**
+ * Best-effort look at WHY a text failed to parse as JSON: scans the raw
+ * text for the mistakes people actually make by hand in config files.
+ * The engine itself reports no position on this runtime, so this scan is
+ * what turns "JSON Parse error" into "around line 7: ...".
+ */
+export function diagnoseJsonText(text: string): JsonHint[] {
+  const hints: JsonHint[] = [];
+  if (text.charCodeAt(0) === 0xfeff) {
+    hints.push({
+      line: 1,
+      hint: "the file starts with an invisible byte-order mark - save it as plain UTF-8",
+    });
+  }
+  let line = 1;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "\n") {
+      // A raw line break cannot sit inside a JSON string: whatever opened
+      // the quote forgot to close it.
+      if (inString) {
+        hints.push({ line, hint: 'a text string starting on this line is never closed (missing a trailing ")' });
+        inString = false;
+      }
+      line += 1;
+      continue;
+    }
+    if (inString) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      hints.push({ line, hint: "comments are not allowed in JSON" });
+      const eol = text.indexOf("\n", i);
+      if (eol < 0) break;
+      i = eol - 1; // the loop will count the newline
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      hints.push({ line, hint: "comments are not allowed in JSON" });
+      let j = i + 2;
+      while (j < text.length && !(text[j] === "*" && text[j + 1] === "/")) {
+        if (text[j] === "\n") line += 1;
+        j += 1;
+      }
+      i = j + 1;
+      continue;
+    }
+    if (ch === "'") {
+      hints.push({ line, hint: 'strings and keys must use double quotes (") - a single quote starts here' });
+      const eol = text.indexOf("\n", i);
+      const closing = text.indexOf("'", i + 1);
+      if (closing > 0 && (eol < 0 || closing < eol)) i = closing;
+      continue;
+    }
+    if ("\u201c\u201d\u2018\u2019".includes(ch)) {
+      hints.push({ line, hint: 'a curly quote from a text editor sits here - JSON needs the straight (") kind' });
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j += 1;
+      if (text[j] === "}" || text[j] === "]") {
+        hints.push({ line, hint: `trailing comma: remove the , just before the ${text[j]}` });
+      }
+    }
+  }
+  if (inString) {
+    hints.push({
+      line,
+      hint: 'a text string remains unclosed at the end of the file (missing a trailing ")',
+    });
+  }
+  return hints;
+}
+
+/**
+ * Why is this text not a usable config file? Returns zero or more problem
+ * descriptions (already human wording, no path - the caller adds context);
+ * [] when the text would load. Pure: no filesystem, no network.
+ */
+export function validateConfigText(text: string): string[] {
+  if (!text.trim()) return ["the file is empty - it holds nothing to load"];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    const engine = String((error as Error).message || error).replace(
+      /^JSON Parse error:\s*/i,
+      "the parser stopped at: ",
+    );
+    const seen = new Set<string>();
+    const bullets: string[] = [];
+    for (const h of diagnoseJsonText(text)) {
+      const key = h.line + "|" + h.hint;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      bullets.push(`around line ${h.line}: ${h.hint}`);
+      if (bullets.length >= 5) break;
+    }
+    if (!bullets.length) return [engine];
+    return [`the text is not valid JSON - ${engine}`, ...bullets];
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return [
+      'the file is valid JSON, but a config file must be a single object - it should start with "{" and end with "}"',
+    ];
+  }
+  return [];
+}
+
+export interface ConfigFileProblem {
+  /** One-line cause, fit for the chat line (no path, no newlines). */
+  headline: string;
+  /** Full plain-text report, already joined with newlines, no trailing one. */
+  report: string;
+}
+
+/**
+ * The startup check itself: read CONFIG_FILE and describe every problem in
+ * user words. null when there is nothing to complain about, including when
+ * the file does not exist at all (a first run just uses the defaults).
+ */
+export function configFileProblem(): ConfigFileProblem | null {
+  if (!existsSync(CONFIG_FILE)) return null;
+  let text: string;
+  try {
+    text = readFileSync(CONFIG_FILE, "utf8");
+  } catch (error) {
+    const cause = String((error as Error).message || error);
+    return {
+      headline: `the file exists but cannot be read: ${cause}`,
+      report: [
+        "cucode stopped at startup: its config file exists but cannot be read.",
+        "",
+        `  file:    ${CONFIG_FILE}`,
+        `  problem: ${cause}`,
+        "",
+        "  how to fix:",
+        "    1. check the file is a normal file you can open (permissions,",
+        "       not a folder, not locked by another program).",
+        `    2. if it is damaged beyond repair, rename it to ${"\u0060"}config.json.bak${"\u0060"} or delete`,
+        "       it - cucode starts with defaults and recreates it on save.",
+        "",
+        "nothing was started and nothing else was changed.",
+      ].join("\n"),
+    };
+  }
+  const problems = validateConfigText(text);
+  if (!problems.length) return null;
+  return {
+    headline: problems[0],
+    report: [
+      "cucode stopped at startup: its config file cannot be understood.",
+      "",
+      `  file:    ${CONFIG_FILE}`,
+      "  problem:",
+      ...problems.map((p) => `    - ${p}`),
+      "",
+      "  how to fix:",
+      "    1. open the file in a plain text editor and repair the line above.",
+      '       JSON wants double quotes on every key and value, no comments,',
+      "       and no comma after the last entry.",
+      "    2. not sure what changed? rename the file (e.g. to config.json.bak)",
+      "       or delete it - cucode then starts from its defaults. your saved",
+      "       sessions, memory, and history live in other files and stay put.",
+      "",
+      "nothing was started and nothing else was changed - fix or remove the",
+      "file, then run cucode again.",
+    ].join("\n"),
+  };
+}
 
 // The live app config, owned here: ESM import bindings are read-only
 // outside their module, so every swap goes through setConfig and every
