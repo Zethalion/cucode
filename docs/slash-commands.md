@@ -69,6 +69,9 @@ See [MCP tool servers](mcp.md).
 /compact           compact the conversation now
 /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>|summary on|off]
                    show or set compaction settings directly
+/undo [n]          roll the conversation back n prompt turns (default 1): the
+                   transcript and model context rewind past that prompt, and the
+                   prompt itself lands in the input box ready to edit and resend
 ```
 
 ## Memory

@@ -101,6 +101,7 @@ import {
   type SessionMeta,
   type SessionRecord,
 } from "./session";
+import { undoHistory } from "./undo";
 import {
   ACTION_LOG_FILE,
   DEBUG_CHANNELS,
@@ -201,6 +202,7 @@ const SLASH_COMMANDS = [
   "quit",
   "exit",
   "clear",
+  "undo",
   "config",
   "reload",
   "menu",
@@ -4931,6 +4933,7 @@ function handleSlash(line: string): void {
           "  /compact           compact the conversation now",
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
+          "  /undo [n]        roll back n prompt turns (default 1) and put the prompt back in the box",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
           "  /sessions           list saved sessions",
           "  /resume [id|name|last]  resume a session in a tab; no arg opens a picker, or launch: cucode --resume [id] / -r",
@@ -4988,6 +4991,58 @@ function handleSlash(line: string): void {
       });
       info("Conversation cleared.");
       return;
+
+    case "undo": {
+      // Roll the conversation back n prompt turns (default 1): transcript and
+      // wire history rewind, the prompt lands back in the input box ready to
+      // edit and resend, and the .entries log is trimmed to match so
+      // scrollback cannot resurrect undone turns.
+      if (state.compacting) {
+        info("Cannot undo mid-compaction; wait for it to finish.");
+        return;
+      }
+      if (state.streaming) {
+        info("Cannot undo while the model is answering; press Esc first.");
+        return;
+      }
+      const wanted = rest.trim() === "" ? 1 : parsePositiveInt(rest.trim()) ?? 0;
+      if (wanted < 1) {
+        info("Usage: /undo [n], n a positive integer (default 1).");
+        return;
+      }
+      const history = undoHistory(state.entries, state.messages);
+      if (history.length === 0) {
+        info("Nothing to undo: this conversation has no prompt turns.");
+        return;
+      }
+      if (wanted > history.length) {
+        info(`Cannot undo ${wanted} turns: this conversation has ${history.length}.`);
+        return;
+      }
+      const target = history[history.length - wanted];
+      const dropped = state.entries.length - target.entryIndex;
+      state.entries = state.entries.slice(0, target.entryIndex);
+      state.messages = state.messages.slice(0, target.messageIndex);
+      seedSessionEntries(
+        state.session.id,
+        readSessionEntries(state.session.id).slice(0, -dropped),
+      );
+      // pagedBase is untouched: the log and the window lost the same tail.
+      state.suggestions = null;
+      state.input = target.prompt;
+      state.cursor = target.prompt.length;
+      state.tokensUsed = estimateContextTokens(state.messages);
+      bumpTranscript();
+      saveCurrentSession();
+      logAction("undo", {
+        turns: wanted,
+        prompt: redactSecrets(target.prompt, config),
+      });
+      info(
+        `Undid ${wanted} turn${wanted === 1 ? "" : "s"}; prompt restored to the input box.`,
+      );
+      return;
+    }
 
     case "config":
     case "menu":
