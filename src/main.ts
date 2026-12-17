@@ -69,6 +69,8 @@ import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import {
   estimateContextTokens,
   estimateTokens,
+  fitMessagesToWindow,
+  parseContextOverflow,
   sanitizeWireToolCalls,
   streamChat,
   type ChatMessage,
@@ -101,6 +103,7 @@ import {
   type SessionMeta,
   type SessionRecord,
 } from "./session";
+import { startWebServer } from "./web";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -260,6 +263,14 @@ interface AppState {
   entries: Entry[];
   messages: ChatMessage[];
   tokensUsed: number;
+  /**
+   * The exact prompt-token count the provider last reported, together with
+   * the message count of the request it measured. The character estimate
+   * under-counts dense code and ignores tool schemas and chat-template
+   * overhead, so the compaction gate trusts the engine's number and only
+   * estimates what was appended after it. Cleared whenever history shrinks.
+   */
+  enginePrompt?: { tokens: number; messages: number };
   speed: number | null;
   /** Recent-window throughput from the speed worker (live mode display). */
   speedLive: number | null;
@@ -1382,6 +1393,21 @@ function compactionTriggerTokens(cfg: Config): number {
   return compactTriggerTokensFor(cfg);
 }
 
+/**
+ * The context size the compaction gate is checked against. The character
+ * estimate alone systematically under-counts (dense code, tool schemas,
+ * template markers): a session can sit "under trigger" on the estimate and
+ * still be refused by the provider with context_length_exceeded. Once the
+ * provider has reported the exact prompt size, trust it and add only the
+ * estimate of the messages appended since that measurement.
+ */
+function contextTokensGuard(st: AppState): number {
+  const est = estimateContextTokens(st.messages);
+  const seen = st.enginePrompt;
+  if (!seen || st.messages.length < seen.messages) return est;
+  return Math.max(est, seen.tokens + estimateContextTokens(st.messages.slice(seen.messages)));
+}
+
 async function compactNow(): Promise<void> {
   const st = state;
   if (st.compacting) {
@@ -1402,6 +1428,7 @@ async function compactNow(): Promise<void> {
   try {
     const compacted = await compactMessages(st.messages, config);
     st.messages = compacted.messages;
+    st.enginePrompt = undefined;
     memoryReinjectAfterCompact(st);
     showCompactionSummary(st, compacted.summary);
     st.tokensUsed = estimateContextTokens(st.messages);
@@ -6849,10 +6876,11 @@ async function runTurn(st: AppState = state): Promise<void> {
     // calling tools, the context guardrails bite, or the user interrupts.
     while (config.maxSteps <= 0 || steps < config.maxSteps) {
       const triggerTokens = compactionTriggerTokens(config);
-      if (estimateContextTokens(st.messages) > triggerTokens) {
-        const before = estimateContextTokens(st.messages);
+      if (contextTokensGuard(st) > triggerTokens) {
+        const before = contextTokensGuard(st);
         const compacted = await compactMessages(st.messages, config);
         st.messages = compacted.messages;
+        st.enginePrompt = undefined;
         memoryReinjectAfterCompact(st);
         st.tokensUsed = estimateContextTokens(st.messages);
         logAction("compact_triggered", {
@@ -6897,6 +6925,11 @@ async function runTurn(st: AppState = state): Promise<void> {
       // freezing until the turn's usage report lands.
       st.promptTokens = estimateContextTokens(st.messages);
       st.tokensUsed = st.promptTokens;
+      // Ground truth for the token math: the size of this exact request, so
+      // the provider's reported prompt_tokens can be attributed to it and
+      // the next step's guard starts from a measured number, not an estimate.
+      const requestMessageCount = st.messages.length;
+      const requestEstimate = st.promptTokens;
       // Speed is measured per provider request (that is what the engine's
       // own numbers cover too): new step, new clock and token counter. The
       // session totals accumulate separately, in foldRequestSpeed.
@@ -6906,7 +6939,13 @@ async function runTurn(st: AppState = state): Promise<void> {
       st.speedCommitted = false;
       st.speedFromEngine = false;
       st.requestStartAt = performance.now();
-      const result = await streamChat({
+      // A context-overflow rejection is recoverable: the provider says by how
+      // much the request missed the window, so drop the oldest whole turns,
+      // recalibrate, and re-issue the request instead of killing the turn.
+      let result: Awaited<ReturnType<typeof streamChat>>;
+      for (let fit = 0; ; fit += 1) {
+      try {
+      result = await streamChat({
         config,
         messages: st.messages,
         tools: allToolDefinitions(),
@@ -6945,6 +6984,23 @@ async function runTurn(st: AppState = state): Promise<void> {
           requestRender();
         },
       });
+      break;
+      } catch (error) {
+        const overflow = parseContextOverflow((error as Error).message);
+        if (!overflow || fit >= 2 || controller.signal.aborted) throw error;
+        st.messages = fitMessagesToWindow(st.messages, overflow, requestEstimate, config.maxContext);
+        st.enginePrompt = undefined;
+        st.tokensUsed = estimateContextTokens(st.messages);
+        debugCall(config, "compaction", "overflow_fit", {
+          attempt: fit + 1,
+          cap: overflow.cap,
+          prompt: overflow.prompt,
+          messagesAfter: st.messages.length,
+          tokensAfter: st.tokensUsed,
+        });
+        info("Context overflow: dropped the oldest turns to fit the provider window; retrying the request.");
+      }
+      }
 
       debugCall(config, "api", "response", {
         contentLength: result.content.length,
@@ -7028,6 +7084,15 @@ async function runTurn(st: AppState = state): Promise<void> {
 
       if (usageTotal !== undefined) st.tokensUsed = usageTotal;
       else st.tokensUsed = estimateContextTokens(st.messages);
+
+      // Attribute the exact reported prompt size to the request that produced
+      // it, so the next steps' compaction gate measures from ground truth
+      // instead of the character estimate.
+      const reportedPrompt = result.usage?.prompt_tokens;
+      st.enginePrompt =
+        reportedPrompt !== undefined && reportedPrompt > 0
+          ? { tokens: reportedPrompt, messages: requestMessageCount }
+          : undefined;
 
       // Prefer the engine's own measurements over our estimates: llama.cpp
       // reports exact prefill/decode speeds in the final chunk's timings.
@@ -7434,7 +7499,7 @@ function startupPositionalPrompt(): string | null {
   return parts.length ? parts.join(" ") : null;
 }
 
-const KNOWN_FLAGS = ["--resume", "-r", "--help", "-h", "--version", "-v"];
+const KNOWN_FLAGS = ["--resume", "-r", "--help", "-h", "--version", "-v", "--no-open"];
 
 const USAGE = [
   "cucode - terminal coding agent (Bun + native TypeScript)",
@@ -7445,6 +7510,7 @@ const USAGE = [
   "  -r, --resume [id|name|last]  resume a saved session (no id: pick one from a list)",
   "  -h, --help                   show this help and exit",
   "  -v, --version                print the version and exit",
+  "  web [port] [--no-open]       serve the browser UI (default port 13370, opens a browser)",
   "",
   "A bare prompt seeds the input box at launch; press Enter to send it.",
   "",
@@ -7505,6 +7571,17 @@ function start(): void {
     return;
   }
 
+  // `cucode web`: same config, same sessions, same palette, over HTTP. 
+  // Opens the system browser straight at the app unless --no-open says otherwise.
+  if (process.argv[2] === "web") {
+    const args = process.argv.slice(3);
+    const portArg = args.find((a) => /^[0-9]+$/.test(a));
+    startWebServer({
+      port: portArg ? Number(portArg) : undefined,
+      open: !args.includes("--no-open"),
+    });
+    return;
+  }
   if (hasVersionFlag()) {
     process.stdout.write(`cucode ${appVersion()}\n`);
     setTimeout(() => process.exit(0), 150);

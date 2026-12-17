@@ -257,6 +257,57 @@ export function estimateContextTokens(messages: ChatMessage[]): number {
   return total;
 }
 
+/**
+ * Recognize a provider context-window rejection (HTTP 400
+ * "maximum context length is N tokens; prompt (M tokens) leaves no room
+ * to answer"; llama.cpp-style engines report this and never truncate) and
+ * extract the numbers it carries. `cap`/`prompt` are 0 when the provider
+ * omits a number; null means the message is not a context overflow.
+ */
+export function parseContextOverflow(
+  message: string,
+): { cap: number; prompt: number } | null {
+  if (!/context_length_exceeded|maximum context length/i.test(message)) return null;
+  const cap = /maximum context length is (\d+)/i.exec(message)?.[1];
+  const prompt = /prompt \((\d+)/i.exec(message)?.[1];
+  return { cap: cap ? Number(cap) : 0, prompt: prompt ? Number(prompt) : 0 };
+}
+
+/**
+ * Drop whole turns (oldest first, keeping the leading system prompt) until
+ * the request fits the window an overflow rejection describes. The
+ * provider's own numbers calibrate the character estimate when both sides
+ * are known (dense code and chat-template overhead make it under-count);
+ * otherwise a 1.35 safety factor stands in. Turns break at user-message
+ * boundaries so assistant tool_calls never get orphaned from their tool
+ * results.
+ */
+export function fitMessagesToWindow(
+  messages: ChatMessage[],
+  overflow: { cap: number; prompt: number },
+  requestEstimate: number,
+  windowFallback: number,
+): ChatMessage[] {
+  const cap = overflow.cap > 0 ? overflow.cap : windowFallback;
+  const ratio =
+    overflow.prompt > 0 && requestEstimate > 0
+      ? Math.max(1, overflow.prompt / requestEstimate)
+      : 1.35;
+  const budget = Math.max(1, Math.floor((cap - Math.min(4096, Math.floor(cap * 0.05))) / ratio));
+
+  const head = messages[0]?.role === "system" ? 1 : 0;
+  let total = estimateContextTokens(messages);
+  let start = head;
+  while (total > budget && start < messages.length) {
+    let next = start + 1;
+    while (next < messages.length && messages[next].role !== "user") next += 1;
+    if (next >= messages.length) break;
+    total -= estimateContextTokens(messages.slice(start, next));
+    start = next;
+  }
+  return [...messages.slice(0, head), ...messages.slice(start)];
+}
+
 interface StreamOptions {
   config: Config;
   messages: ChatMessage[];
