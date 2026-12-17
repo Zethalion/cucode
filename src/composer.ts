@@ -1,3 +1,5 @@
+import { copyToClipboard, selection } from "./input";
+// (phase 7) moved to input.ts:
 // The composer: keys and mouse over the input box and the system-prompt
 // editor (selection model, word motion, slash completion, history recall).
 // Carved from main.ts in the main-split refactor, verbatim; nothing here
@@ -8,7 +10,7 @@ import { Key } from "./keys";
 import { applyPromptEditor, editorLines, editorOffsetAt, promptSelection } from "./menu";
 import { cols, drawInputOnly, drawNow, rows, setStatusNote } from "./render";
 import { promptEditorLayout } from "./ui";
-import { copyToClipboard, info, selection, state } from "./main";
+import { info, state } from "./main";
 
 
 export function handlePromptKey(key: Key): void {

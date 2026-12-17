@@ -1,3 +1,5 @@
+import { selection } from "./input";
+// (phase 7) moved to input.ts:
 // The ESC config menu: editable field tables (agents, MCP servers, skills,
 // debug channels), the memory manager overlay, the system-prompt editor
 // helpers, and the keystroke routing for all three. Carved from main.ts in
@@ -18,7 +20,7 @@ import { startContextDetection, startUpdateCheck, updateCheck, updateText } from
 import { setAmbiguousWide } from "./text";
 import { TOOL_DEFINITIONS } from "./tools";
 import { MemoryManagerState, MenuField, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
-import { applyMouseCapture, applySystemPrompt, config, info, memorySavedThisSession, quit, recoverQueuedMessage, selection, start, state, tabs } from "./main";
+import { applyMouseCapture, applySystemPrompt, config, info, memorySavedThisSession, quit, recoverQueuedMessage, start, state, tabs } from "./main";
 
 
 // Live connections to external MCP tool servers, keyed by config name.
