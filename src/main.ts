@@ -51,6 +51,8 @@ import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
 import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { config, setConfig } from "./config";
+export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
@@ -347,10 +349,8 @@ export interface AppState {
   sessionMemoryIds: number[];
 }
 
-export let config: Config = loadConfig();
 // Seam for moved-out code: reassignment of main's live config binding goes
 // through this setter (ESM imports are read-only across modules).
-export function setConfig(next: Config): void { config = next; }
 
 // Live two-way config sync: cucode web (or a hand edit) writing the same
 // file is adopted here within two seconds, no restart. Comparing serialized
@@ -365,7 +365,7 @@ function applyExternalConfigReload(): void {
   }
   const fresh = loadConfig();
   if (JSON.stringify(fresh) === JSON.stringify(config)) return;
-  config = fresh;
+  setConfig(fresh);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
   for (const tab of tabs) {

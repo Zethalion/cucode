@@ -537,3 +537,9 @@ export function saveConfig(config: Config): void {
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + "\n", { encoding: "utf8" });
 }
+
+
+// The live app config, owned here: ESM import bindings are read-only
+// outside their module, so every swap goes through setConfig and every
+export let config: Config = loadConfig();
+export function setConfig(next: Config): void { config = next; }
