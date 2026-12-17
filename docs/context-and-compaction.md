@@ -38,11 +38,20 @@ in the context sent back to the provider.
 
 ## Automatic compaction
 
-When the conversation reaches the trigger percentage of `maxContext` (minus
-`contextReserve`), cucode summarizes the older turns and keeps the most recent
-`compactKeepTokens` tokens. The summary is added as a system message so the model
-keeps the current direction, decisions, file paths, commands, and important
-facts.
+Automatic compaction fires once the estimated context passes the **trigger**.
+With the shipped defaults the trigger is the later of `compactTriggerPercent`%
+(80) of `maxContext` and “the window minus a logarithmic grace”. That grace
+is capped at the percent's remainder, so small windows fire at exactly the
+configured percent; on large windows it saturates along
+`2048 · log2(1 + maxContext/2048)` and compaction rides close to the real edge:
+~84% at 64k, ~90% at 128k, ~97% at 512k. Lowering the percent can fire earlier
+(it stays a floor); the trigger is always clamped to leave `contextReserve`
+tokens for the reply. An absolute `compactTriggerTokens` pin (> 0 — e.g. a
+model profile pinning a measured quantization wall) replaces the curve
+entirely. When the fire point is passed, cucode summarizes the older turns
+and keeps the most recent `compactKeepTokens` tokens. The summary is added
+as a system message so the model keeps the current direction, decisions,
+file paths, commands, and important facts.
 
 With `compactShowSummary` on (the default), the generated summary is also shown
 in the chat as a collapsible **compaction** box (cyan edge bar) — click it to

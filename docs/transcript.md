@@ -40,6 +40,28 @@ wrap state can leak from one row into the next.
 Only rows whose content actually changed are rewritten, which is what keeps
 typing and streaming cheap.
 
+## Speaker clocks
+
+Conversation entries carry a wall-clock stamp: the speaker line shows the
+local `hh:mm:ss` right of the padded 8-cell name column, between the name
+and the `›` marker:
+
+```text
+user    14:03:05 › fix the renderer
+cucode  14:03:12 › done: patched src/ui.ts
+tool    14:03:12 › edited 12 lines
+```
+
+- The clock marks when the block started; a streaming reply keeps the stamp
+  it was created with.
+- File-read and tool boxes have no speaker line; they wear the clock in the
+  box header instead (`read_file · 14:03:09 · 3 lines`).
+- `info` notes and `error` lines stay bare.
+- The full date-time (epoch milliseconds) persists in the session snapshot
+  and the per-session `.entries` log; only the screen truncates to
+  `hh:mm:ss` in the machine's local zone.
+- Entries saved before stamps existed resume without a clock.
+
 ## Message queue
 
 While a reply is streaming, pressing `Enter` queues the prompt instead of sending

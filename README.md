@@ -125,7 +125,7 @@ transcript, and `Ctrl-C` interrupts or quits.
 | Feature | Chapter |
 | ------- | ------- |
 | Multi-line input, editing, history, Tab completion | [Keys and input](docs/keys-and-input.md) |
-| Transcript scrolling, right-edge scrollbar, message queue, Markdown rendering | [Transcript and scrolling](docs/transcript.md) |
+| Transcript scrolling, right-edge scrollbar, speaker clocks, input-box scroll track, message queue, Markdown rendering | [Transcript and scrolling](docs/transcript.md) |
 | Every `/` command | [Slash commands](docs/slash-commands.md) |
 | Save, list, and resume conversations | [Sessions](docs/sessions.md) |
 | Facts that survive between sessions (sqlite + generated `MEMORY.md`) | [Cross-session memory](docs/memory.md) |

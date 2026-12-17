@@ -54,7 +54,12 @@ bright white foreground. Long prompts wrap across the box, newlines are
 preserved, and the cursor remains visible. Editing supports `←` / `→`,
 `Ctrl-←` / `Ctrl-→`, Backspace to delete left of the cursor, and Delete to
 delete right of it. The box grows upward from the bottom of the screen and shows
-up to five content rows; older rows scroll inside the box while you type.
+up to ten content rows (or `rows - 5` on short terminals); older rows
+scroll inside the box while you type. When the prompt overflows the box,
+its right edge becomes a one-cell scroll track (thumb █, track │,
+mirroring the transcript bar): the text re-wraps one column narrower so
+nothing hides under the bar, and the thumb shows where in the prompt the
+visible slice sits.
 
 Screen updates are incremental — only rows whose content changed are rewritten —
 which keeps typing and streaming flicker-free. See

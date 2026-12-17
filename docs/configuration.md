@@ -125,7 +125,8 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `contextReserve` | 2,048 |
 | `maxToolOutputChars` | 6,000 |
 | `maxRetries` | 2 |
-| `compactTriggerPercent` | 80 |
+| `compactTriggerPercent` | 80 (floor; see [compaction trigger](context-and-compaction.md)) |
+| `compactTriggerTokens` | 0 (> 0 pins an absolute token wall) |
 | `compactKeepTokens` | 8,192 |
 | `compactShowSummary` | true |
 | `debugEnabled` | false |
@@ -161,6 +162,7 @@ CUCODE_CONTEXT_RESERVE
 CUCODE_MAX_TOOL_OUTPUT_CHARS
 CUCODE_MAX_RETRIES
 CUCODE_COMPACT_TRIGGER_PERCENT
+CUCODE_COMPACT_TRIGGER_TOKENS
 CUCODE_COMPACT_KEEP_TOKENS
 CUCODE_COMPACT_INSTRUCTIONS
 CUCODE_DEBUG
