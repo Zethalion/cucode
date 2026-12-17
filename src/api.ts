@@ -515,9 +515,10 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     }
   }
 
+  const leaked = foldLeakedThinking(parsedContent.text, parsedReasoning.text);
   const result: StreamResult = {
-    content: parsedContent.text,
-    reasoning: parsedReasoning.text,
+    content: leaked.content,
+    reasoning: leaked.reasoning,
     toolCalls: sanitized.toolCalls,
     usage: payload?.usage,
     timings: normalizeTimings(payload?.timings),
@@ -536,6 +537,70 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     }
   }
   return result;
+}
+
+/**
+ * Some local templates (measured: Qwen3.8 Flash Next) leak a second thinking
+ * pass into the visible channel: out-loud prose, then a line reading
+ * [reasoning], then monologue, often ending on a raw stop token instead of an
+ * answer. The monologue is genuine thinking, so it is re-routed, not deleted:
+ * content keeps only what was said out loud, every folded block joins the
+ * reasoning channel closed by an explicit [/reasoning] marker, and when the
+ * block swallows the rest of the turn the result is a clean think entry with
+ * no out-loud answer at all.
+ */
+export function foldLeakedThinking(
+  content: string,
+  reasoning: string,
+): { content: string; reasoning: string } {
+  const LF = String.fromCharCode(10);
+  const marker = (line: string): string => line.trim().toLowerCase();
+  const isOpen = (line: string): boolean => {
+    const t = marker(line);
+    return t === "[reasoning]" || t === "<s>";
+  };
+  const isClose = (line: string): boolean => {
+    const t = marker(line);
+    return t === "[/reasoning]" || t === "</s>";
+  };
+  const said: string[] = [];
+  const blocks: string[] = [];
+  let thinking: string[] | null = null;
+  let leaked = false;
+  for (const line of content.split(LF)) {
+    if (thinking !== null) {
+      if (isClose(line)) {
+        blocks.push(thinking.join(LF) + LF + "[/reasoning]");
+        thinking = null;
+      } else {
+        thinking.push(line);
+      }
+      continue;
+    }
+    if (isOpen(line)) {
+      leaked = true;
+      thinking = [];
+      continue;
+    }
+    // A stray end or stop token with no opener is never out-loud prose.
+    if (isClose(line)) {
+      leaked = true;
+      continue;
+    }
+    said.push(line);
+  }
+  if (thinking !== null) {
+    leaked = true;
+    blocks.push(thinking.join(LF) + LF + "[/reasoning]");
+  }
+  if (!leaked) return { content, reasoning };
+  const kept = said.join(LF).trim();
+  if (blocks.length === 0) return { content: kept, reasoning };
+  const gap = LF + LF;
+  const folded = reasoning
+    ? reasoning.trimEnd() + gap + blocks.join(gap)
+    : blocks.join(gap);
+  return { content: kept, reasoning: folded.trim() };
 }
 
 /** Nudge appended to the context when a generation guard trips. */
@@ -621,9 +686,16 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags);
   logSanitize(config, merged.length - combined.length, sanitized.tags);
 
+  const leaked = foldLeakedThinking(parsedContent.text, reasoningResult.text);
+  if (leaked.reasoning !== reasoningResult.text) {
+    debugCall(config, "stream", "fold_leaked_thinking", {
+      foldedChars: parsedContent.text.length - leaked.content.length,
+    });
+  }
+
   return {
-    content: parsedContent.text,
-    reasoning: reasoningResult.text,
+    content: leaked.content,
+    reasoning: leaked.reasoning,
     toolCalls: sanitized.toolCalls,
     usage: state.usage,
     timings: state.timings,
