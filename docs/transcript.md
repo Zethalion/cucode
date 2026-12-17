@@ -92,7 +92,7 @@ The last terminal row always shows:
 The speed readout is a button: clicking it flips between **avg** (the session
 statistic: every token the session generated over the total time the model
 spent generating) and **live** (throughput over the last 2 seconds, so bursts
-and stalls show at once). Samples before 250 ms of generation are ignored —
+and stalls show at once). Samples before 250 ms of generation are ignored,
 dividing a handful of tokens by a few dozen milliseconds used to paint a huge
 optimistic spike at stream start. When the request ends, the number is
 calibrated with the provider's real counts: usage `completion_tokens` and, on
@@ -113,15 +113,15 @@ Both readouts are live while a turn streams: `tok/s` is computed off-thread
 from token samples (about ten updates a second, `—` until the first tokens
 arrive), and `ctx` grows with the generated answer on top of the request
 size, snapping to the provider's exact usage figure when the turn ends.
-Generated **tool-call text counts too** — native `tool_calls` deltas and the
-DSML drafts the stream filter hides from the transcript — so the readouts keep
+Generated **tool-call text counts too**, native `tool_calls` deltas and the
+DSML drafts the stream filter hides from the transcript, so the readouts keep
 moving through a tool round instead of sitting frozen while the model drafts
 its arguments.
 
 While a turn is streaming, compaction is running, or background shell jobs are
 still going, the mode slot shows an animated yellow braille spinner
 (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, one frame per 120 ms) with `streaming`, `working`, or a
-`· <n> bg` job count — so activity is visible even when the transcript is
+`· <n> bg` job count, so activity is visible even when the transcript is
 quiet. A slow redraw tick only runs while something is actually busy.
 
 When applicable, it also appends:
@@ -132,8 +132,8 @@ When applicable, it also appends:
 
 Short one-line notices (attach confirmations, copies, renames) trail this
 readout in yellow; a notice too long for the row takes the whole row until it
-expires. Anything the row cannot show whole — multi-line command output like
-`/help` or `/status`, or a line wider than the terminal — is written to the
+expires. Anything the row cannot show whole, multi-line command output like
+`/help` or `/status`, or a line wider than the terminal, is written to the
 chat transcript instead, where it can actually be read and stays in history.
 Turn results worth keeping (compaction outcomes, session titles) go to the
 transcript as `info` entries too.
@@ -173,7 +173,7 @@ plain text. File-read boxes and `@` attachments stay plain.
 up to 8 file lines. Click the box with the **left mouse button** to expand it;
 click again to collapse it. The collapsed footer shows how many lines are hidden.
 
-Text tool boxes (read/write/edit/shell output) are drawn as a dark blue band —
+Text tool boxes (read/write/edit/shell output) are drawn as a dark blue band,
 header, content and hint lines all sit on the background, no lined border.
 The band's left edge carries a colored half-block accent bar showing the task
 family: **green** for reads (`read_file`, `list_dir`, `glob`, `grep`), **red**
@@ -186,7 +186,7 @@ graphics would fight the background.
 `write_file` overwrites and `edit_file` replacements are file edits, so their
 result boxes also carry a **line diff** of what changed: unchanged context
 lines (dim), removals (red `- `) and additions (green `+ `), with long
-unchanged runs collapsed to a `…` marker. New files have no diff — the box
+unchanged runs collapsed to a `…` marker. New files have no diff, the box
 already shows the whole content.
 
 How the diff is drawn follows **Diff layout** in the config menu
@@ -205,5 +205,5 @@ a line is drawn, not when the edit happens.
 
 Reasoning streamed by the model is shown in its own transcript entry while it
 arrives. `/think hide` hides those entries; `/reasoning` controls whether
-reasoning is sent back to the provider — see
+reasoning is sent back to the provider, see
 [Context and compaction](context-and-compaction.md).

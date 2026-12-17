@@ -10,28 +10,28 @@ same height for every submenu, so switching tabs never makes it jump; a
 fixed hint strip above the bottom border explains the selected option in up
 to four lines (a validation error temporarily replaces the hint, in red).
 
-Boolean and choice settings are **clickable switches** — a `●`/`○` pill shows
+Boolean and choice settings are **clickable switches**, a `●`/`○` pill shows
 the current state, and `Space` or a click on the row flips it (the change is
 kept on `Enter`, like every other edit). The remaining fields are edited as
 text. Submenus and their fields:
 
 - **Connection**: Provider URL, API key (optional), Model
 - **Context**: Max context, System prompt (Space or a click opens a full
-  edit window with the whole text pre-selected for copy/paste — see
+  edit window with the whole text pre-selected for copy/paste, see
   below), Reasoning in context (`include` / `exclude`),
   Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
   Diff layout (`merged` / `side-by-side`), Mouse capture (`on` / `off`)
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
-  Compact instructions, Show summary (`on` / `off` — puts the generated
+  Compact instructions, Show summary (`on` / `off`, puts the generated
   recap in the chat as a collapsible box after every compaction)
 - **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget),
-  Records (`manage…` opens the memory manager popup — see docs/memory.md)
+  Records (`manage…` opens the memory manager popup, see docs/memory.md)
 - **Skills**: Skills index (`on` / `off`), the two scan folders (read-only),
   and one row per installed skill cycling `enabled` / `dormant` / `disabled`
   (see docs/skills.md)
 - **MCP**: one switch row per configured MCP tool server (Space toggles
   enabled/disabled; the hint shows transport, endpoint, live connection
-  status and tool count). Add or remove connections with `/mcp` — see
+  status and tool count). Add or remove connections with `/mcp`, see
   [MCP tool servers](mcp.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
@@ -42,8 +42,8 @@ text. Submenus and their fields:
   all), typing a digit sets a limit again; `/maxsteps unlimited` and
   `/maxtoolcalls unlimited` do the same from the command line.
 
-**Max context is detected from the provider.** At startup — and again
-whenever the provider URL changes (`/url` or a saved menu edit) — cucode
+**Max context is detected from the provider.** At startup, and again
+whenever the provider URL changes (`/url` or a saved menu edit), cucode
 asks the server for the context window its model was actually loaded
 with: local llama.cpp-style servers answer on `GET /props` (`n_ctx`,
 `total_n_ctx`, …) or `GET /slots`. When an answer arrives it replaces
@@ -53,7 +53,7 @@ without `/props`, offline) leave the configured value untouched, and
 `/maxctx <n>` still sets it by hand until the next probe.
 
 **The model name is detected too.** The same startup/URL-change probe also
-asks the provider which model it actually serves — `GET /v1/models` first
+asks the provider which model it actually serves, `GET /v1/models` first
 (its ids are exactly what the chat endpoint accepts), then llama.cpp's
 `/props` (`model_alias`, `model_path`). When an answer arrives and the
 configured model is still the built-in default (or empty), the default is
@@ -79,7 +79,7 @@ into `config.json`.
 The last submenu, **About**, is read-only (no selection marker, typing does
 nothing): it shows the package version, the git commit the source was
 launched from, the project page (https://github.com/Zethalion/cucode), and
-the release check — cucode asks GitHub for the latest release once at
+the release check, cucode asks GitHub for the latest release once at
 startup and reports `up to date`, `NEW <tag>` when a newer release exists,
 `no releases published yet` when the project has none, or `check failed`
 when the request itself fails. A failed check is retried next time the menu

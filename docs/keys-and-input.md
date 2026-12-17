@@ -41,7 +41,7 @@
   block; typing shifts the text right.
 - **Overwrite**: typing replaces the character under the cursor. The block
   is drawn by cucode itself as a full-size dithered checkerboard (`▒`) over
-  that character, blinking on a 500 ms cadence — the real terminal cursor
+  that character, blinking on a 500 ms cadence, the real terminal cursor
   hides while the input box has focus and returns (as the white block)
   whenever a popup or menu takes it.
 
@@ -61,7 +61,7 @@ mirroring the transcript bar): the text re-wraps one column narrower so
 nothing hides under the bar, and the thumb shows where in the prompt the
 visible slice sits.
 
-Screen updates are incremental — only rows whose content changed are rewritten —
+Screen updates are incremental, only rows whose content changed are rewritten,
 which keeps typing and streaming flicker-free. See
 [Transcript and scrolling](transcript.md) for the row writer details.
 
@@ -85,7 +85,7 @@ to interrupt") and a second consecutive `ESC` aborts the reply; any other key
 cancels the armed state. **An open window outranks the interrupt**: while the
 config menu, the memory manager, the shell/resume picker, the `@` popup, the
 next-steps popup or a shell output pane is up, `ESC` closes (or steps out of)
-the innermost layer instead of counting toward the stop — even mid-generation,
+the innermost layer instead of counting toward the stop, even mid-generation,
 when inference keeps running behind the overlay. Only with focus back on the
 conversation does the next `ESC` arm the interrupt. During manual compaction
 `ESC` does nothing but report the state. When idle, a single `ESC` opens the

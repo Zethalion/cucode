@@ -6,8 +6,8 @@ injected into the system prompt of every session.
 ## Where it lives
 
 ```text
-~/.cucode/memory.db     sqlite database — the source of truth
-~/.cucode/MEMORY.md     generated snapshot — rewritten on every change, do not hand-edit
+~/.cucode/memory.db     sqlite database, the source of truth
+~/.cucode/MEMORY.md     generated snapshot, rewritten on every change, do not hand-edit
 ```
 
 The database is the source of truth because memory is written from many sessions
@@ -37,18 +37,18 @@ An unknown kind or empty content is rejected rather than silently stored.
 
 The memory block rides in the system prompt and then goes still:
 
-- **Fresh session start** — a new (or resumed, or `/clear`ed) session begins
+- **Fresh session start**, a new (or resumed, or `/clear`ed) session begins
   with the block rendered from the current store, so the agent starts
   informed.
-- **Frozen for the rest of the session** — the system message is the head of
+- **Frozen for the rest of the session**, the system message is the head of
   the provider's prompt prefix; rewriting it mid-session invalidates the
   whole KV cache and forces a full re-prefill. So nothing touches it while
   the session runs: memory edits (manager, `/memory add/del`, the
   `remember` tool) land in the store immediately but reach the prompt only
   at the next rebuild.
-- **Re-rendered after compaction** — a compaction rewrites the conversation
+- **Re-rendered after compaction**, a compaction rewrites the conversation
   anyway, so the block is rebuilt from the current store there and stays.
-- **Explicit commands** — `/system`, `/reload`, `/memory on|off|limit` and a
+- **Explicit commands**, `/system`, `/reload`, `/memory on|off|limit` and a
   config-menu save rebuild the prompt on purpose (you asked for it, the
   cache rebuild is the price).
 
@@ -81,14 +81,14 @@ Quoted arguments keep their spaces: `--title="My title"` stores `My title`.
 
 ## The memory manager
 
-`/memory manage` — or the config menu's **Memory → Records** row (Space or a
-click on `manage…`) — opens a popup window over the chat for browsing and
+`/memory manage`, or the config menu's **Memory → Records** row (Space or a
+click on `manage…`), opens a popup window over the chat for browsing and
 editing the store without leaving the TUI:
 
 - **List**: every record, pinned first then newest, with kind, title and a
   one-line preview. `↑`/`↓` or the wheel move, `Enter` or a second click on
   the selected row opens it.
-- **View**: the full record — content, kind, tags, source, pin state, and
+- **View**: the full record, content, kind, tags, source, pin state, and
   its change history. `Esc` returns to the list.
 - **Edit / new**: a small form (kind, title, content, tags, pin). `Tab`
   moves between fields, `←`/`→` cycles the kind, `p` toggles pin, `Enter`
@@ -106,8 +106,8 @@ config menu if you came from there.
 
 The model gets the same store through two tools:
 
-- `remember` — save a fact, preference, or decision that should outlive the session
-- `recall` — search older entries
+- `remember`, save a fact, preference, or decision that should outlive the session
+- `recall`, search older entries
 
 Both read and write the same database as `/memory`. See
 [Tools and files](tools-and-files.md).

@@ -6,10 +6,10 @@ automatically, named `mcp_<server>_<tool>`. Two transports are supported.
 
 ## Transports
 
-- **stdio** — cucode spawns the server as a subprocess and speaks
+- **stdio**, cucode spawns the server as a subprocess and speaks
   newline-delimited JSON-RPC over its stdin/stdout. The command runs with
   the same workspace as the file tools.
-- **http(s)** — the streamable HTTP transport: every JSON-RPC message is
+- **http(s)**, the streamable HTTP transport: every JSON-RPC message is
   POSTed to the endpoint, which answers with a JSON body or an SSE stream;
   a `Mcp-Session-Id` handed out by `initialize` is echoed back on later
   requests. Extra request headers (auth tokens) live in `config.json`
@@ -53,7 +53,7 @@ round-trips between the file, the menu and the commands.
 - At startup every **enabled** server connects in the background: the
   handshake (`initialize` → `tools/list`) never blocks the UI, and the
   tools appear in the model's list the moment the connection lands. A
-  failure shows as `failed` with the error in `/mcp` and the menu hint —
+  failure shows as `failed` with the error in `/mcp` and the menu hint,
   `/mcp reconnect <name>` retries.
 - `/tools` lists built-ins and MCP tools alike.
 - A tool call to an `mcp_...` name routes over that server's transport;
@@ -69,7 +69,7 @@ round-trips between the file, the menu and the commands.
   `server+tool` names match.
 - A stdio server is an arbitrary program: adding one is like adding a
   shell alias, it runs with your user's rights. It is spawned directly
-  (no shell in between), so on Windows name the real executable —
+  (no shell in between), so on Windows name the real executable,
   `npx.cmd`, not `npx`.
 - The handshake speaks protocol revision `2025-03-26`; servers answer with
   their own supported version.

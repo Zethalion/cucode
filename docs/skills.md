@@ -2,7 +2,7 @@
 
 Skills are reusable instruction packs that live on disk as Markdown files.
 A session **never reads a skill body at startup**: the system prompt carries
-only a compact index — each skill's name and one-line description — and the
+only a compact index, each skill's name and one-line description, and the
 model pulls the full body on demand with the `skill` tool when a task
 clearly matches.
 
@@ -35,7 +35,7 @@ Always embed the logo top-right, use 11pt body text, ...
 
 Without frontmatter the name comes from the folder/file and the description
 from the first prose line of the body. Everything below the frontmatter is
-the body — instructions the model follows after loading the skill.
+the body, instructions the model follows after loading the skill.
 
 ## The three indexes
 
@@ -57,9 +57,9 @@ the system message anyway).
 
 The `ESC` config menu has a **Skills** submenu:
 
-- **Skills index** (`on` / `off`) — master switch for the injection; off
+- **Skills index** (`on` / `off`), master switch for the injection; off
   also makes the `skill` tool refuse to load anything.
-- **Skills home / Skills ws** — read-only rows showing the two scan folders.
+- **Skills home / Skills ws**, read-only rows showing the two scan folders.
 - One row per discovered skill, labelled with its name: `Space` or a click
   cycles `enabled → dormant → disabled`; `Enter` saves. The hint strip
   shows the skill's description and what each state means. Rows are rebuilt
@@ -81,4 +81,4 @@ follows the instructions.
 ## Environment override
 
 `CUCODE_SKILLS=off` disables the index (and tool loads) regardless of the
-saved config — see [Configuration](configuration.md).
+saved config, see [Configuration](configuration.md).

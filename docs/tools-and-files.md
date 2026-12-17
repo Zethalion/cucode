@@ -21,7 +21,7 @@
 Tool calls run in the current workspace. The harness sends tool results back as
 `tool` messages and loops until the model returns a normal answer. Output is
 capped by `maxToolOutputChars`, and the turn stops on repeated identical calls or
-too many steps/tool calls — see [Guardrails](configuration.md#guardrails).
+too many steps/tool calls, see [Guardrails](configuration.md#guardrails).
 
 Paths outside the workspace are rejected unless `/outside allow` is set. The
 memory tools are the exception: they address the sqlite store in `~/.cucode`, not
@@ -95,7 +95,7 @@ Pin one with `CUCODE_IMAGE_PROTOCOL=kitty|sixel|blocks`.
 | `ESC` / click | close the popup |
 
 Zoom works by cropping the **source** to 1/zoom around the view center and
-re-decoding that crop at the same display size (up to 32×) — each cell now
+re-decoding that crop at the same display size (up to 32×), each cell now
 shows fewer source pixels, which is what reveals detail. Even so, a terminal
 shows only a few thousand pixels, so recognition of real photos usually
 still wants the `o` escape hatch into the system viewer.

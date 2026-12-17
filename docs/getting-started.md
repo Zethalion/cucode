@@ -12,7 +12,7 @@ chat API and gives the model three practical abilities:
 
 ## Requirements
 
-- **Bun** — install it from <https://bun.com/docs/installation> (cucode is
+- **Bun**, install it from <https://bun.com/docs/installation> (cucode is
   developed and tested on Bun `1.4.4`):
 
   ```bash
@@ -58,7 +58,7 @@ resolves `bun` from `PATH`, falling back to `%USERPROFILE%\.bun\bin\bun.exe`.
 | Max context | 262,144 tokens |
 
 Change them with `/model`, `/url`, `/key`, `/shell`, `/maxctx`, the `ESC` config
-menu, or environment variables — see [Configuration](configuration.md).
+menu, or environment variables, see [Configuration](configuration.md).
 
 ## The API endpoint
 
