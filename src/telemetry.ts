@@ -6,7 +6,8 @@
 // that differs (state writes across module edges go through these calls).
 
 import type { AppState } from "./main";
-import { config, drawNow, info, requestRender, startModelDetection, state, tabs } from "./main";
+import { config, info, startModelDetection, state, tabs } from "./main";
+import { drawNow, requestRender } from "./render";
 import { appVersion, fetchLatestRelease, isNewer } from "./about";
 import { estimateContextTokens, type ProviderTimings } from "./api";
 import { saveConfig } from "./config";
