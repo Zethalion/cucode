@@ -105,6 +105,7 @@ import {
 } from "./session";
 import { startWebServer } from "./web";
 import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
+import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
 import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpAll, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startContextDetection, startSpeedWorker, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
@@ -366,7 +367,7 @@ function applyExternalConfigReload(): void {
     tab.tokensUsed = estimateContextTokens(tab.messages);
     saveCurrentSession(tab);
   }
-  fileIndex = null;
+  setFileIndex(null);
   logAction("config_reload", { configFile: CONFIG_FILE, source: "disk-watch" });
   info("Config changed on disk (cucode web edit?): reloaded live, all tabs included.");
   requestRender();
@@ -417,7 +418,7 @@ let rmbAnchor: { x: number; y: number } | null = null;
 let nextTabUid = 1;
 
 /** A fresh conversation state; each browser-style tab owns exactly one. */
-function createState(name?: string): AppState {
+export function createState(name?: string): AppState {
   const st: AppState = {
     uid: nextTabUid++,
     entries: [],
@@ -500,9 +501,6 @@ applySystemPrompt();
 // = still the generated timestamp name, "heuristic" = titled from the first
 // prompt (a model call may refine it), "model" = titled by the model,
 // "manual" = user renamed it (auto stops).
-let fileIndex: string[] | null = null;
-
-const FILE_POPUP_LIMIT = 10;
 
 // Memory tools are an internal mechanism: their calls/results stay in the message
 // history the model sees, but are never rendered in the user-facing transcript.
@@ -513,7 +511,7 @@ const MEMORY_TOOLS = new Set(["remember", "recall"]);
 // transcript with e.g. a 200-line write_file content argument.
 const CALL_BOX_LINE_LIMIT = 8;
 
-function logAction(event: string, data?: unknown): void {
+export function logAction(event: string, data?: unknown): void {
   actionCall(event, data);
   appendSessionLog(state.session.id, event, data);
 }
@@ -627,7 +625,7 @@ function memoryChanged(summary: string, detail?: unknown): void {
   debugCall(config, "memory", "change", { change: summary, detail });
 }
 
-function saveCurrentSession(st: AppState = state): void {
+export function saveCurrentSession(st: AppState = state): void {
   const updatedAt = new Date().toISOString();
   const record: SessionRecord = {
     id: st.session.id,
@@ -652,7 +650,7 @@ function saveCurrentSession(st: AppState = state): void {
   saveSession(record);
 }
 
-function restoreSession(record: SessionRecord, st: AppState = state): void {
+export function restoreSession(record: SessionRecord, st: AppState = state): void {
   st.session = {
     id: record.id,
     name: stripControls(record.name),
@@ -787,7 +785,7 @@ function refineSessionTitle(st: AppState = state): void {
  * swaps the reference so every existing code path keeps working unchanged.
  * Async turn code captures its own `st` and is unaffected by switches.
  */
-function tabIsEmpty(st: AppState): boolean {
+export function tabIsEmpty(st: AppState): boolean {
   return (
     st.entries.length === 0 &&
     st.messages.length <= 1 &&
@@ -870,7 +868,7 @@ function switchTab(i: number): void {
 }
 
 /** Push a fresh AppState as a new tab and make it active. */
-function openTab(st: AppState): void {
+export function openTab(st: AppState): void {
   saveCurrentSession();
   tabs.push(st);
   activateTab(tabs.length - 1);
@@ -910,7 +908,7 @@ function startNewSession(name?: string): void {
  * carry nothing worth restoring, and saving the always-present fresh tab
  * would resurrect a pointless empty session on every launch.
  */
-function saveTabLayout(): void {
+export function saveTabLayout(): void {
   const ids: string[] = [];
   let active = 0;
   for (let i = 0; i < tabs.length; i += 1) {
@@ -950,293 +948,10 @@ function restoreTabLayout(): void {
 }
 
 /** Format a session timestamp for the picker rows ("2026-12-13 23:57"). */
-function formatSessionTime(iso: string): string {
+export function formatSessionTime(iso: string): string {
   return iso.length >= 16 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso || "unknown";
 }
 
-/** How many sessions the resume picker lists (newest first). */
-const SESSION_PICKER_LIMIT = 20;
-
-/** Open the centered resume-session picker over the chat. */
-function openSessionPopup(sessions: SessionRecord[]): void {
-  state.sessionPopup = {
-    index: 0,
-    items: sessions.slice(0, SESSION_PICKER_LIMIT).map((session) => ({
-      id: session.id,
-      name: stripControls(session.name),
-      updated: formatSessionTime(session.updatedAt),
-      model: session.model,
-      // The stored system message is not a conversation turn.
-      messages: Math.max(0, session.messages.length - 1),
-      current: session.id === state.session.id,
-    })),
-  };
-  drawNow();
-}
-
-function closeSessionPopup(): void {
-  state.sessionPopup = null;
-  drawNow();
-}
-
-function moveSessionPopup(step: number): void {
-  const popup = state.sessionPopup;
-  if (!popup || popup.items.length === 0) return;
-  const n = popup.items.length;
-  popup.index = (popup.index + step + n) % n;
-  drawNow();
-}
-
-/** Resume the highlighted picker row; re-reads the record from disk. */
-function acceptSessionPopup(): void {
-  const popup = state.sessionPopup;
-  if (!popup || popup.items.length === 0) {
-    closeSessionPopup();
-    return;
-  }
-  const item = popup.items[Math.min(popup.index, popup.items.length - 1)];
-  state.sessionPopup = null;
-  const record = readAllSessions().find((session) => session.id === item.id);
-  if (!record) {
-    info(`Session ${item.id} is no longer on disk.`);
-    return;
-  }
-  applyResumedSession(record);
-}
-
-function applyResumedSession(chosen: SessionRecord): void {
-  if (tabIsEmpty(state)) {
-    // An empty tab resumes in place; the tab was opened for this session.
-    restoreSession(chosen);
-    saveCurrentSession();
-    saveTabLayout();
-  } else {
-    // The active tab already holds a conversation: resume in a new tab.
-    const st = createState();
-    restoreSession(chosen, st);
-    openTab(st);
-    saveCurrentSession(st);
-  }
-  logAction("session_resume", { id: chosen.id, name: chosen.name });
-  info(`Resumed session ${chosen.name} (${chosen.id}).`);
-  drawNow();
-}
-
-function resumeSession(arg: string): void {
-  const sessions = readAllSessions();
-  if (sessions.length === 0) {
-    info("No saved sessions found.");
-    return;
-  }
-
-  // A bare /resume (or bare --resume) opens the picker instead of silently
-  // resuming the globally newest snapshot: the sessions dir is shared across
-  // projects and smoke tests, so "latest" is often a mock test session.
-  if (!arg) {
-    openSessionPopup(sessions);
-    return;
-  }
-
-  let chosen: SessionRecord | undefined;
-
-  if (arg.toLowerCase() === "last") {
-    chosen = sessions[0];
-  } else {
-    const matches = findSessions(arg, sessions);
-    if (matches.length === 0) {
-      info(`No session matching "${arg}". Use /sessions.`);
-      return;
-    }
-    if (matches.length > 1) {
-      // Ambiguous: let the user pick from the matches instead of guessing.
-      openSessionPopup(matches);
-      return;
-    }
-    chosen = matches[0];
-  }
-
-  if (!chosen) {
-    info("No session selected.");
-    return;
-  }
-
-  applyResumedSession(chosen);
-}
-
-function ensureFileIndex(): string[] {
-  if (fileIndex === null) {
-    fileIndex = collectWorkspaceFiles(process.cwd());
-  }
-  return fileIndex;
-}
-
-/**
- * Find the `@` token immediately before the cursor. The query is the text
- * after `@` up to the cursor, so editing or deleting changes the match list.
- */
-function fileQueryAtCursor(): { start: number; query: string } | null {
-  let start = -1;
-
-  for (let i = state.cursor - 1; i >= 0; i -= 1) {
-    if (state.input[i] === "@" && (i === 0 || /\s/.test(state.input[i - 1]))) {
-      start = i;
-      break;
-    }
-  }
-
-  if (start < 0) return null;
-  return { start, query: state.input.slice(start + 1, state.cursor) };
-}
-
-function refreshFilePopup(openIfNew = false): void {
-  const location = fileQueryAtCursor();
-
-  if (!location) {
-    state.filePopup = null;
-    return;
-  }
-
-  if (!state.filePopup && !openIfNew) return;
-
-  const matches = matchWorkspaceFiles(
-    location.query,
-    ensureFileIndex(),
-    FILE_POPUP_LIMIT,
-  );
-
-  if (state.filePopup) {
-    state.filePopup.start = location.start;
-    state.filePopup.query = location.query;
-    state.filePopup.matches = matches;
-    state.filePopup.index =
-      matches.length === 0 ? 0 : Math.min(state.filePopup.index, matches.length - 1);
-  } else {
-    state.filePopup = {
-      start: location.start,
-      query: location.query,
-      matches,
-      index: 0,
-    };
-  }
-}
-
-function moveFilePopup(direction: -1 | 1): void {
-  const popup = state.filePopup;
-  if (!popup || popup.matches.length === 0) return;
-
-  popup.index = (popup.index + direction + popup.matches.length) % popup.matches.length;
-  drawNow();
-}
-
-function acceptFilePopup(submitAfter = false): void {
-  const popup = state.filePopup;
-  if (!popup) return;
-
-  if (popup.matches.length === 0) {
-    state.filePopup = null;
-    if (submitAfter) {
-      submit();
-    } else {
-      info("No matching file selected.");
-    }
-    return;
-  }
-
-  const selected = popup.matches[popup.index] ?? popup.matches[0];
-  logAction("file_selected", { path: selected, query: popup.query });
-  const inserted = selected.includes(" ") ? `"${selected}"` : selected;
-  const prefix = state.input.slice(0, popup.start + 1);
-  const suffix = state.input.slice(state.cursor);
-
-  state.input = prefix + inserted + suffix;
-  state.cursor = prefix.length + inserted.length;
-  state.filePopup = null;
-
-  if (submitAfter) {
-    submit();
-  } else {
-    drawInputOnly();
-  }
-}
-
-/**
- * Extract the numbered direction choices from an assistant reply so they can be
- * offered as a clickable popup above the input box. The system prompt asks the
- * model for at most 4 suggestions, so we cap the list at 4 and ignore replies
- * with fewer than 2 items (a lone numbered line is prose, not a menu). The
- * matched lines are also removed from `stripped` so the transcript shows the
- * prose only — the choices live in the popup, not twice on screen.
- */
-function parseSuggestions(text: string): { items: SuggestionItem[]; stripped: string } {
-  const items: SuggestionItem[] = [];
-  const kept: string[] = [];
-  for (const line of text.split("\n")) {
-    const match = /^\s*(\d{1})[.)]\s+(\S.*)$/.exec(line);
-    if (match && items.length < 4) {
-      const label = match[2].replace(/\*\*/g, "").trim();
-      if (label) {
-        items.push(splitSuggestion(label));
-        continue;
-      }
-    }
-    // An indented follow-up line belongs to the last choice: fold it into
-    // that choice's explanation instead of leaving it in the prose.
-    if (items.length && /^\s{2,}\S/.test(line)) {
-      const last = items[items.length - 1];
-      const extra = line.trim().replace(/^[-*]\s+/, "");
-      last.detail = last.detail ? `${last.detail} ${extra}` : extra;
-      continue;
-    }
-    kept.push(line);
-  }
-  if (items.length < 2) return { items: [], stripped: text };
-  return { items, stripped: kept.join("\n").trim() };
-}
-
-/**
- * Split a choice line into title and explanation. Models write choices as
- * "Title — because…" or "Title: because…"; without a separator the whole
- * line is the title and the popup shows no subline.
- */
-function splitSuggestion(label: string): SuggestionItem {
-  const match = /^(.{2,60}?)\s*(?:[—–]{1,2}|-{1,2}|:)\s+(.+)$/.exec(label);
-  if (match?.[2]) return { title: match[1].trim(), detail: match[2].trim() };
-  return { title: label, detail: "" };
-}
-
-function acceptSuggestion(index: number): void {
-  const popup = state.suggestions;
-  if (!popup) return;
-  const selected = popup.items[index] ?? popup.items[popup.index];
-  if (!selected) return;
-  const prompt = selected.detail
-    ? `${selected.title} — ${selected.detail}`
-    : selected.title;
-  logAction("suggestion_accepted", { index, text: redactSecrets(prompt, config) });
-  state.suggestions = null;
-  state.input = prompt;
-  state.cursor = prompt.length;
-  submit();
-}
-
-function formatConversationForSummary(messages: ChatMessage[]): string {
-  return messages
-    .map((message) => {
-      if (message.role === "assistant") {
-        const calls = message.tool_calls
-          ? message.tool_calls
-              .map((call) => `${call.function.name}(${call.function.arguments})`)
-              .join(", ")
-          : "";
-        return `assistant: ${message.content}${calls ? `\n  tool calls: ${calls}` : ""}`;
-      }
-      if (message.role === "tool") {
-        return `tool ${message.name ?? ""}: ${message.content}`;
-      }
-      return `${message.role}: ${message.content}`;
-    })
-    .join("\n\n");
-}
 
 function selectKeepStart(messages: ChatMessage[], keepTokens: number): number {
   if (messages.length <= 1) return 1;
@@ -2844,7 +2559,7 @@ export function handleKey(key: Key): void {
   // Left/right/up/down/ctrl-left/ctrl-right are handled above.
 }
 
-function submit(): void {
+export function submit(): void {
   const line = state.input;
   state.slashCycle = null; // the submitted line leaves the input: end the cycle
   if (!line.trim()) {
@@ -2922,113 +2637,10 @@ function parsePositiveInt(value: string): number | null {
 }
 
 /** Clock for picker rows: turns that predate stamps show a blank column. */
-function entryClockStamp(entry: Entry | undefined): string {
+export function entryClockStamp(entry: Entry | undefined): string {
   return entry && typeof entry.t === "number" ? new Date(entry.t).toTimeString().slice(0, 8) : "";
 }
 
-/** Cut the live conversation back to an undo target and refill the box. */
-function performUndo(target: UndoTarget, turns: number): void {
-  const dropped = state.entries.length - target.entryIndex;
-  state.entries = state.entries.slice(0, target.entryIndex);
-  state.messages = state.messages.slice(0, target.messageIndex);
-  seedSessionEntries(
-    state.session.id,
-    readSessionEntries(state.session.id).slice(0, -dropped),
-  );
-  state.suggestions = null;
-  state.input = target.prompt;
-  state.cursor = target.prompt.length;
-  state.tokensUsed = estimateContextTokens(state.messages);
-  bumpTranscript();
-  saveCurrentSession();
-  logAction("undo", { turns, prompt: redactSecrets(target.prompt, config) });
-  info(
-    `Undid ${turns} turn${turns === 1 ? "" : "s"}; prompt restored to the input box.`,
-  );
-}
-
-/** Open the big history picker behind a bare /undo; newest turn chosen. */
-function openUndoPopup(): void {
-  const turns = undoHistory(state.entries, state.messages);
-  if (turns.length === 0) {
-    info("Nothing to undo: this conversation has no prompt turns.");
-    return;
-  }
-  state.undoPopup = {
-    index: turns.length - 1,
-    items: turns.map((turn, i) => ({
-      turn: i + 1,
-      time: entryClockStamp(state.entries[turn.entryIndex]),
-      preview: turn.prompt.replace(/s+/g, " ").trim(),
-    })),
-  };
-  drawNow();
-}
-
-function closeUndoPopup(): void {
-  state.undoPopup = null;
-  drawNow();
-}
-
-function moveUndoPopup(step: number): void {
-  const popup = state.undoPopup;
-  if (!popup || popup.items.length === 0) return;
-  const n = popup.items.length;
-  popup.index = (popup.index + step + n) % n;
-  drawNow();
-}
-
-/** The history entry under the highlighted picker row. */
-function pickedUndoTarget(): UndoTarget | null {
-  const popup = state.undoPopup;
-  if (!popup || popup.items.length === 0) return null;
-  const turns = undoHistory(state.entries, state.messages);
-  return turns[Math.min(popup.index, turns.length - 1)] ?? null;
-}
-
-/** Enter on a row: rewind THIS chat to that point and refill the box. */
-function acceptUndoPopup(): void {
-  const popup = state.undoPopup;
-  const turns = undoHistory(state.entries, state.messages);
-  const index = popup ? Math.min(popup.index, turns.length - 1) : -1;
-  state.undoPopup = null;
-  const target = turns[index];
-  if (target) performUndo(target, turns.length - index);
-  drawNow();
-}
-
-/**
- * f on a row: branch instead of rewinding. A fresh session tab gets the
- * conversation up to the cut (nothing before the point is rewritten, so the
- * provider prefix cache carries over), with the picked prompt in its input
- * box; the original chat continues untouched in its own tab.
- */
-function forkUndoPopup(): void {
-  const picked = pickedUndoTarget();
-  state.undoPopup = null;
-  if (!picked) {
-    drawNow();
-    return;
-  }
-  const fork = createState(`${stripControls(state.session.name)} (fork)`);
-  fork.entries = state.entries.slice(0, picked.entryIndex);
-  fork.messages = state.messages.slice(0, picked.messageIndex);
-  seedSessionEntries(fork.session.id, fork.entries);
-  fork.tokensUsed = estimateContextTokens(fork.messages);
-  fork.input = picked.prompt;
-  fork.cursor = picked.prompt.length;
-  fork.history = [...state.history];
-  fork.historyIndex = fork.history.length;
-  openTab(fork);
-  saveCurrentSession(fork);
-  saveTabLayout();
-  logAction("session_fork", {
-    id: fork.session.id,
-    from: state.session.id,
-    prompt: redactSecrets(picked.prompt, config),
-  });
-  info("Forked the conversation at the picked turn; the original stays intact.");
-}
 
 function parseNonNegativeInt(value: string): number | null {
   const n = Number(value);
@@ -3184,7 +2796,7 @@ function handleSlash(line: string): void {
       state.filePopup = null;
       state.confirm = null;
       if (!state.streaming) state.speed = null;
-      fileIndex = null;
+      setFileIndex(null);
       saveCurrentSession();
       logAction("config_reload", { configFile: CONFIG_FILE, source: "reload-command" });
       info("Reloaded config and settings from disk/environment. Session kept alive.");
