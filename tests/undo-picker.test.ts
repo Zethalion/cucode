@@ -32,7 +32,7 @@ describe("renderUndoPopup", () => {
     const popup: UndoPopupState = { index: 0, items: items(1, false) };
     const { lines } = renderUndoPopup(popup, 40, 12);
     expect(
-      lines.map(strip).some((l) => /#  1s+prompt number 1/.test(l)),
+      lines.map(strip).some((l) => /#  1\s+prompt number 1/.test(l)),
     ).toBe(true);
   });
   test("long histories window around the selection and gain a bar", () => {
