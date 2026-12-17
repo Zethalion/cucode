@@ -572,10 +572,25 @@ export function formatToolCall(name: string, redactedArgs: string): string {
   return `${name}(${parts.join(", ")})`;
 }
 
+/** A rectangle a selection may not leave: the floating stats window. */
+export interface SelectionBox {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
 /** Drag-selection rectangle in 1-based screen coordinates. */
 export interface ScreenSelection {
   anchor: { x: number; y: number };
   head: { x: number; y: number };
+  /**
+   * When set, the selection is imprisoned in this rectangle: both
+   * endpoints are clamped into it before anything reads them, so the
+   * highlight and the copied text of a window-internal drag stop at
+   * the window edges no matter how far the mouse strays.
+   */
+  box?: SelectionBox;
 }
 
 interface SelSpan {
@@ -583,10 +598,24 @@ interface SelSpan {
   bottom: number;
   topStart: number;
   bottomEnd: number;
+  box?: SelectionBox;
 }
 
 function normalizeSelection(sel: ScreenSelection, width: number): SelSpan {
   let { anchor, head } = sel;
+  const box = sel.box;
+  if (box) {
+    const clamp = (v: number, lo: number, hi: number): number =>
+      Math.min(hi, Math.max(lo, v));
+    anchor = {
+      x: clamp(anchor.x, box.left, box.right),
+      y: clamp(anchor.y, box.top, box.bottom),
+    };
+    head = {
+      x: clamp(head.x, box.left, box.right),
+      y: clamp(head.y, box.top, box.bottom),
+    };
+  }
   if (anchor.y > head.y || (anchor.y === head.y && anchor.x > head.x)) {
     [anchor, head] = [head, anchor];
   }
@@ -595,6 +624,7 @@ function normalizeSelection(sel: ScreenSelection, width: number): SelSpan {
     bottom: head.y,
     topStart: Math.max(1, anchor.x),
     bottomEnd: Math.min(width, head.x),
+    box,
   };
 }
 
@@ -605,6 +635,15 @@ function rowSpan(
   width: number,
 ): [number, number] | null {
   if (row < span.top || row > span.bottom) return null;
+  if (span.box) {
+    // Window-internal drag: every row spans the window instead of the
+    // screen, the first and last additionally trimmed to the dragged
+    // endpoints (already clamped into the box).
+    if (span.top === span.bottom) return [span.topStart, span.bottomEnd];
+    if (row === span.top) return [span.topStart, span.box.right];
+    if (row === span.bottom) return [span.box.left, span.bottomEnd];
+    return [span.box.left, span.box.right];
+  }
   if (span.top === span.bottom) return [span.topStart, span.bottomEnd];
   if (row === span.top) return [span.topStart, width];
   if (row === span.bottom) return [1, span.bottomEnd];
@@ -1563,21 +1602,32 @@ function statsBoxCells(
 }
 
 /**
- * Paint pre-styled cells over one row display-column span: base text
- * under the span is skipped, base SGR inside it is suppressed, and the
- * style active before the span resumes afterwards - the rectangle floats
- * over the chat, and the chat flows on past its right edge.
+ * Paint pre-styled cells over one row display-column span: the prefix is
+ * kept, base text under the span is skipped (its SGR held and re-emitted
+ * at the exit so the tail keeps its own style), and the chat flows back
+ * past the panel's right edge. A base row shorter than the panel is
+ * blank-padded up to the panel column first, so the cells always sit
+ * exactly inside their hit region.
  */
 function paintRange(base: string, start: number, width: number, cells: string): string {
   const end = start + width - 1;
   let out = "";
   let col = 0;
   let painted = false;
+  let held = ""; // base styles seen under the panel, resumed after it
   const inside = (): boolean => col + 1 >= start && col + 1 <= end;
   for (const part of base.split(new RegExp("(" + SGR_TOKEN.source + ")"))) {
     if (!part) continue;
     if (SGR_TOKEN.test(part)) {
-      if (!inside()) out += part;
+      if (painted && col + 1 > end) {
+        out += held;
+        held = "";
+        out += part;
+      } else if (painted) {
+        held += part; // under the panel: stash, restore at the exit
+      } else {
+        out += part; // before the panel: normal base styling
+      }
       continue;
     }
     for (const cluster of graphemeClusters(part)) {
@@ -1586,10 +1636,16 @@ function paintRange(base: string, start: number, width: number, cells: string): 
         painted = true;
       }
       if (!painted) out += cluster.text;
+      else if (col + 1 > end) {
+        out += held;
+        held = "";
+        out += cluster.text;
+      }
       col += clusterWidth(cluster.text);
     }
   }
-  if (!painted) out += cells; // base row shorter than the box
+  // Shorter than the panel: blank-pad to the column, then draw the cells.
+  if (!painted) out += " ".repeat(Math.max(0, start - 1 - col)) + cells;
   return out;
 }
 

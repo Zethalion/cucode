@@ -12,7 +12,7 @@ import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, cycleMenuField, openMemoryManager, openMenu, openPromptEditor, runMemoryAction } from "./menu";
 import { acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
-import { ScreenSelection, extractSelectedText } from "./ui";
+import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
 import { config, info, start } from "./main";
 
 
@@ -28,6 +28,38 @@ export let selectionDragged = false;
 export let pendingClick: { x: number; y: number } | null = null;
 /** Right-button drag start point; the selection only forms once a drag moves. */
 export let rmbAnchor: { x: number; y: number } | null = null;
+// The window rectangle owning an in-progress right-drag (the left
+// button keeps its box on the selection object itself).
+let statsBoxSel: SelectionBox | null = null;
+
+/**
+ * The floating stats window as a SelectionBox (union of its hit rows),
+ * or null when no window is up. Selections born inside the window
+ * receive this box and can never leave it.
+ */
+function statsWindowBox(): SelectionBox | null {
+  if (!state.statsPopup) return null;
+  let box: SelectionBox | null = null;
+  for (const region of clickRegions) {
+    if (!region.statsBox || region.xStart === undefined || region.xEnd === undefined) {
+      continue;
+    }
+    box = box
+      ? {
+          top: Math.min(box.top, region.start),
+          bottom: Math.max(box.bottom, region.end),
+          left: Math.min(box.left, region.xStart),
+          right: Math.max(box.right, region.xEnd),
+        }
+      : {
+          top: region.start,
+          bottom: region.end,
+          left: region.xStart,
+          right: region.xEnd,
+        };
+  }
+  return box;
+}
 // Which tok/s figure the status bar shows: the session average (every token
 // generated over the total generation time) or the recent-window live speed.
 // Clicking the tok/s segment flips it.
@@ -60,7 +92,11 @@ export function handleMouse(key: {
       selectionDragged = true;
       drawNow();
     } else if (selecting && key.button === 2 && rmbAnchor) {
-      selection = { anchor: rmbAnchor, head: { x: key.x, y: key.y } };
+      selection = {
+        anchor: rmbAnchor,
+        head: { x: key.x, y: key.y },
+        box: statsBoxSel ?? undefined,
+      };
       selectionDragged = true;
       drawNow();
     }
@@ -86,6 +122,7 @@ export function handleMouse(key: {
         // click, and the right button is what copies.
       } else {
         rmbAnchor = null;
+        statsBoxSel = null;
         if (selection) copySelection();
       }
       drawNow();
@@ -297,6 +334,15 @@ export function handleMouse(key: {
   // Right press arms a right-drag selection; a plain right click (release
   // without motion) re-copies the standing selection.
   if (key.button === 2) {
+    const win = statsWindowBox();
+    statsBoxSel =
+      win !== null &&
+      key.y >= win.top &&
+      key.y <= win.bottom &&
+      key.x >= win.left &&
+      key.x <= win.right
+        ? win
+        : null;
     selecting = true;
     selectionDragged = false;
     rmbAnchor = { x: key.x, y: key.y };
@@ -329,7 +375,18 @@ export function handleMouse(key: {
 
   selecting = true;
   selectionDragged = false;
-  selection = { anchor: { x: key.x, y: key.y }, head: { x: key.x, y: key.y } };
+  const win = statsWindowBox();
+  const insideWindow =
+    win !== null &&
+    key.y >= win.top &&
+    key.y <= win.bottom &&
+    key.x >= win.left &&
+    key.x <= win.right;
+  selection = {
+    anchor: { x: key.x, y: key.y },
+    head: { x: key.x, y: key.y },
+    box: insideWindow ? win : undefined,
+  };
   pendingClick = { x: key.x, y: key.y };
 }
 

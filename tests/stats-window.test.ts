@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
 import { buildStatsRows } from "../src/stats";
-import { renderScreen } from "../src/ui";
+import { renderScreen, applySelection, extractSelectedText } from "../src/ui";
 
 const config = loadConfig();
 
@@ -113,5 +113,125 @@ describe("session stats window", () => {
     expect(rowsOf(screen.clickRegions, "statsBox").length).toBe(0);
     expect(screen.lines.map(strip).join("\n")).toContain("hello there");
     expect(strip(screen.lines.map((l) => l).join("\n"))).not.toContain("session stats");
+  });
+});
+
+// A selection born inside the floating window never leaves it: both the
+// copied text and the highlight stay inside the rectangle, no matter how
+// far the drag strays. The box travels on the selection object (input.ts
+// attaches it on press); clamp + span math live in ui.ts normalize-
+// Selection/rowSpan, which applySelection and extractSelectedText share.
+describe("selection confinement to the stats window", () => {
+  const windowBox = (regions: any[]) => {
+    const rows = rowsOf(regions, "statsBox");
+    return {
+      top: rows[0].start,
+      bottom: rows[rows.length - 1].end,
+      left: rows[0].xStart as number,
+      right: rows[0].xEnd as number,
+    };
+  };
+  const open = () => renderScreen(baseState({ statsRows }));
+
+  test("copying an inside-to-inside drag yields window text only", () => {
+    const screen = open();
+    const box = windowBox(screen.clickRegions);
+    const copied = extractSelectedText(
+      screen.lines,
+      { anchor: { x: box.left, y: box.top }, head: { x: box.right, y: box.bottom }, box },
+      140,
+    );
+    const lines = copied.split("\n");
+    expect(lines.length).toBe(box.bottom - box.top + 1); // one per window row
+    expect(lines.length).toBeGreaterThan(10); // real content, not nothing
+    expect(copied).toContain("session stats");
+    expect(copied).toContain("requests:");
+    expect(copied).toContain("cache avg");
+    expect(copied).toContain("esc or click outside");
+    expect(copied).not.toContain("hello there"); // chat beside the window
+    expect(copied).not.toContain("ctx 4,242"); // status below the window
+  });
+
+  test("each copied line is at most one window-row wide", () => {
+    const screen = open();
+    const box = windowBox(screen.clickRegions);
+    const copied = extractSelectedText(
+      screen.lines,
+      { anchor: { x: box.left + 2, y: box.top }, head: { x: box.right, y: box.bottom }, box },
+      140,
+    );
+    for (const line of copied.split("\n")) {
+      expect(line.length).toBeLessThanOrEqual(box.right - box.left + 1);
+    }
+  });
+
+  test("endpoints dragged far outside snap back to the window", () => {
+    const screen = open();
+    const box = windowBox(screen.clickRegions);
+    const copied = extractSelectedText(
+      screen.lines,
+      { anchor: { x: box.left, y: box.top }, head: { x: 140, y: 999 }, box },
+      140,
+    );
+    const lines = copied.split("\n");
+    expect(lines.length).toBe(box.bottom - box.top + 1);
+    expect(copied).not.toContain("ctx 4,242");
+    expect(copied).not.toContain("cucode o one"); // header above the window
+    expect(copied).toContain("session stats");
+  });
+
+  test("the highlight paints exactly the window rows", () => {
+    const screen = open();
+    const box = windowBox(screen.clickRegions);
+    const sel = {
+      anchor: { x: box.left + 2, y: box.top },
+      head: { x: 140, y: 999 },
+      box,
+    };
+    const marked = applySelection(screen.lines, sel, 140);
+    for (let row = 1; row <= marked.length; row += 1) {
+      const inWindow = row >= box.top && row <= box.bottom;
+      if (inWindow) {
+        expect(marked[row - 1]).toContain("\u001b[7m");
+      } else {
+        // untouched rows stay byte-identical to the unselected screen
+        expect(marked[row - 1]).toBe(screen.lines[row - 1]);
+      }
+    }
+  });
+
+  test("the mouse never crosses the window edge, even with reverse drags", () => {
+    const screen = open();
+    const box = windowBox(screen.clickRegions);
+    const marked = applySelection(
+      screen.lines,
+      { anchor: { x: 140, y: 999 }, head: { x: 1, y: 1 }, box },
+      140,
+    );
+    for (let row = 1; row <= marked.length; row += 1) {
+      const inWindow = row >= box.top && row <= box.bottom;
+      if (inWindow) {
+        expect(marked[row - 1]).toContain("\u001b[7m");
+      } else {
+        // byte-identical outside (the header chip uses inverse natively,
+        // so string probes would false-positive; compare against the base)
+        expect(marked[row - 1]).toBe(screen.lines[row - 1]);
+      }
+    }
+  });
+
+  test("boxless selections keep the old full-screen semantics", () => {
+    const screen = open();
+    const box = windowBox(screen.clickRegions);
+    const copied = extractSelectedText(
+      screen.lines,
+      { anchor: { x: 1, y: 1 }, head: { x: 140, y: screen.lines.length } },
+      140,
+    );
+    // Unconfined: first row starts at the anchor column, later rows span
+    // the whole screen, and text outside the window rides along.
+    expect(copied).toContain("ctx 4,242");
+    expect(copied).toContain("hello there");
+    expect(box.bottom).toBeGreaterThan(2);
   });
 });
