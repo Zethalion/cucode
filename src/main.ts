@@ -1419,6 +1419,13 @@ let rawMode = false;
 // Held stdin tail when a bracketed paste (ESC[200~ ... ESC[201~) straddles
 // chunk boundaries; re-fed with the next chunk before decoding.
 let pasteFrag = "";
+// Held trailing CR. A CRLF Enter can split across stdin chunks; decoding
+// the CR eagerly submits, and the late LF then inserts a stray newline -
+// Enter flickering between submit and newline, keyed by read timing. The CR
+// waits 25ms for its LF; a lone CR (plain Enter) decodes right after, a
+// delay on the submitting keypress only.
+let crFrag = "";
+let crFragTimer: ReturnType<typeof setTimeout> | null = null;
 let useAltScreen = Boolean((process.stdout as any).isTTY);
 let cleaned = false;
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -7076,6 +7083,14 @@ function attachInput(): void {
         return;
       }
 
+      if (crFrag) {
+        text = crFrag + text;
+        crFrag = "";
+        if (crFragTimer) {
+          clearTimeout(crFragTimer);
+          crFragTimer = null;
+        }
+      }
       // Bracketed paste: a paste can straddle stdin chunk boundaries, so an
       // unterminated ESC[200~ tail is held and re-fed with the next chunk.
       if (pasteFrag) {
@@ -7086,6 +7101,17 @@ function attachInput(): void {
       if (pStart !== -1 && text.indexOf("\x1b[201~", pStart) === -1) {
         pasteFrag = text.slice(pStart);
         text = text.slice(0, pStart);
+      }
+
+      if (text.endsWith("\r")) {
+        crFrag = "\r";
+        text = text.slice(0, -1);
+        crFragTimer = setTimeout(() => {
+          crFragTimer = null;
+          crFrag = "";
+          handleKey({ kind: "enter" });
+        }, 25);
+        crFragTimer.unref?.();
       }
 
       for (const key of decodeKeys(text)) handleKey(key);

@@ -145,8 +145,13 @@ export function decodeKeys(text: string): Key[] {
       continue;
     }
 
+    // A CR,LF pair is one Enter: Windows consoles and PTMs put the line
+    // ending on the wire, and decoding it as shift-enter meant Enter
+    // inserted a newline there and could never submit. With the kitty
+    // protocol answer, Shift+Enter still arrives distinctly as CSI 13;2u;
+    // plain terminals submit on both keys, as the docs promise.
     if (ch === "\r" && text[i + 1] === "\n") {
-      keys.push({ kind: "shift-enter" });
+      keys.push({ kind: "enter" });
       i += 2;
       continue;
     }
@@ -155,6 +160,8 @@ export function decodeKeys(text: string): Key[] {
       i += 1;
       continue;
     }
+    // A lone LF is the newline key proper: Ctrl+J, and Shift+Enter on
+    // terminals (mintty et al.) that report the shifted key as LF.
     if (ch === "\n") {
       keys.push({ kind: "shift-enter" });
       i += 1;

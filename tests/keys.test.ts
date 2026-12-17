@@ -93,3 +93,15 @@ describe("decodeKeys bracketed paste", () => {
     expect(keys.some((k) => k.kind === "paste")).toBe(false);
   });
 });
+
+test("bare control bytes: CR submits, LF is the newline, CRLF is one Enter", () => {
+  expect(decodeKeys("\r")).toEqual([{ kind: "enter" }]);
+  expect(decodeKeys("\n")).toEqual([{ kind: "shift-enter" }]);
+  // Windows consoles deliver Enter as CR,LF: one submit, no stray newline.
+  expect(decodeKeys("\r\n")).toEqual([{ kind: "enter" }]);
+  expect(decodeKeys("a\r\nb")).toEqual([
+    { kind: "char", ch: "a" },
+    { kind: "enter" },
+    { kind: "char", ch: "b" },
+  ]);
+});
