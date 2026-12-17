@@ -8,7 +8,7 @@ const result = await streamChat({
   config,
   messages: [
     { role: "system", content: config.systemPrompt },
-    { role: "user", content: 'Use the list_dir tool on "." and then reply with one short sentence.' },
+    { role: "user", content: 'Use the glob tool with pattern "src/*.ts" and then reply with one short sentence.' },
   ],
   tools: TOOL_DEFINITIONS,
   onContent: (chunk) => process.stdout.write(chunk),

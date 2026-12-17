@@ -25,8 +25,8 @@ console.log(await runTool("glob", JSON.stringify({ pattern: "src/*.ts" }), confi
 console.log("--- grep ---");
 console.log(await runTool("grep", JSON.stringify({ pattern: "export function", path: "src", glob: "*.ts", max_results: 5 }), config, cwd));
 
-console.log("--- list ---");
-console.log(await runTool("list_dir", JSON.stringify({ path: "." }), config, cwd));
+console.log("--- glob ---");
+console.log(await runTool("glob", JSON.stringify({ pattern: "src/config.ts" }), config, cwd));
 
 console.log("--- pwsh ---");
 console.log(await runTool("shell", JSON.stringify({ command: "$PSVersionTable.PSVersion.ToString()", shell: "pwsh" }), config, cwd));

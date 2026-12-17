@@ -176,7 +176,7 @@ click again to collapse it. The collapsed footer shows how many lines are hidden
 Text tool boxes (read/write/edit/shell output) are drawn as a dark blue band,
 header, content and hint lines all sit on the background, no lined border.
 The band's left edge carries a colored half-block accent bar showing the task
-family: **green** for reads (`read_file`, `list_dir`, `glob`, `grep`), **red**
+family: **green** for reads (`read_file`, `glob`, `grep`), **red**
 for writes (`write_file`, `edit_file`) and **yellow** for `shell`. Image boxes
 keep the lined frame, and so does the expanded image preview popup: the
 graphics would fight the background.

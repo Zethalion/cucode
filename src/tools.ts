@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { toolEnabled, type Config, type ShellChoice } from "./config";
 import { startShell, type ShellJob } from "./shell";
@@ -126,19 +126,6 @@ export const TOOL_DEFINITIONS = [
           replace_all: { type: "boolean", description: "Replace every occurrence. Default false." },
         },
         required: ["path", "old_string", "new_string"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "list_dir",
-      description: "List files and folders in a directory.",
-      parameters: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Directory path. Default '.'." },
-        },
       },
     },
   },
@@ -417,21 +404,6 @@ export async function runTool(
 
       const bytes = await Bun.write(abs, updated);
       return `Edited ${abs} (${count} replacement(s), ${formatNumber(bytes)} bytes written)${diffBlock(original, updated)}`;
-    }
-
-    case "list_dir": {
-      const path = String(args.path ?? ".");
-      const abs = resolvePath(cwd, path, config);
-      const entries = readdirSync(abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-      const shown = entries.slice(0, 200).map((entry) => {
-        if (entry.isDirectory()) return `d ${entry.name}/`;
-        const size = statSync(join(abs, entry.name)).size;
-        return `f ${entry.name} (${formatNumber(size)} bytes)`;
-      });
-      return truncate(
-        `path: ${abs}\n${shown.join("\n")}${entries.length > 200 ? `\n… ${entries.length - 200} more entries …` : ""}`,
-        outputLimit,
-      );
     }
 
     case "glob": {

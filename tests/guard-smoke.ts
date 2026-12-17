@@ -17,7 +17,7 @@ const server = Bun.serve({
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     await req.json();
     return sse([
-      'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"index":0,"id":"call_guard","type":"function","function":{"name":"list_dir","arguments":"{\\"path\\":\\".\\"}"}}]}}]}',
+      'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"index":0,"id":"call_guard","type":"function","function":{"name":"glob","arguments":"{\\"pattern\\":\\"src/*.ts\\"}"}}]}}]}',
       "\n",
       'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}}',
       "\n",
@@ -55,6 +55,6 @@ const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 console.log(clean.split("\n").slice(-25).join("\n"));
 console.log("--- checks ---");
 console.log("repeated-call guard:", clean.includes("Stopped after repeated tool call"));
-console.log("tool ran at least twice:", (clean.match(/tool     › list_dir/g) || []).length >= 2);
+console.log("tool ran at least twice:", (clean.match(/tool     › glob/g) || []).length >= 2);
 
 export {};

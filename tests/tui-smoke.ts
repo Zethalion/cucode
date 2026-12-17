@@ -23,9 +23,9 @@ const server = Bun.serve({
 
     if (!hasTool) {
       return sse([
-        'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"index":0,"id":"call_test","type":"function","function":{"name":"list_dir","arguments":""}}]}}]}',
+        'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"index":0,"id":"call_test","type":"function","function":{"name":"glob","arguments":""}}]}}]}',
         "\n",
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"path\\":\\".\\"}"}}]}}]}',
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"pattern\\":\\"src/*.ts\\"}"}}]}}]}',
         "\n",
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":120,"completion_tokens":10,"total_tokens":130}}',
         "\n",
@@ -80,7 +80,7 @@ console.log("--- checks ---");
 console.log("has token speed:", clean.includes("tok/s"));
 console.log("has used ctx:", clean.includes("ctx "));
 console.log("has config menu:", clean.includes("Provider URL"));
-console.log("has tool output:", clean.includes("list_dir"));
+console.log("has tool output:", clean.includes("glob"));
 console.log("has DSML guard message:", clean.includes("DSML tag detected"));
 console.log("raw DSML tag absent:", !clean.includes("<|DSML|>"));
 

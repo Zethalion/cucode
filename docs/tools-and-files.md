@@ -7,13 +7,17 @@
 | `read_file` | Read a text file with numbered lines |
 | `write_file` | Write a full file, creating parent directories |
 | `edit_file` | Replace an exact snippet without rewriting the whole file |
-| `list_dir` | List files and folders |
 | `glob` | Find files matching a glob pattern |
 | `grep` | Search file contents with a regular expression |
 | `shell` | Run a command through Git Bash or pwsh |
 | `remember` | Save a fact, preference, or decision to the cross-session memory store |
 | `recall` | Search the cross-session memory store |
 | `skill` | Load one installed skill's full instructions by exact name |
+
+There is no dedicated directory-listing tool: `glob` covers finding entries (a
+pattern like `src/*`, with `path` to choose the folder), and `shell` with `ls -la`
+or `Get-ChildItem` covers sizes and types. cucode used to ship a `list_dir` tool;
+it duplicated `glob` and was dropped.
 
 `/tools` lists them inside the TUI, each with its current on/off state. Every
 one of them can be switched off from the config menu's **Tools** tab (or for a

@@ -49,8 +49,8 @@ describe("formatToolCall", () => {
   });
 
   test("empty args render as bare name()", () => {
-    expect(formatToolCall("list_dir", "{}")).toBe("list_dir()");
-    expect(formatToolCall("list_dir", "")).toBe("list_dir()");
+    expect(formatToolCall("glob", "{}")).toBe("glob()");
+    expect(formatToolCall("glob", "")).toBe("glob()");
   });
 
   test("nested values fall back to compact JSON", () => {

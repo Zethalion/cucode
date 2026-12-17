@@ -74,7 +74,6 @@ const TOOL_PURPOSES: Record<string, string> = {
   read_file: "Read a text file with numbered lines; an image comes back as a measured summary plus a clickable thumbnail.",
   write_file: "Replace a whole file with new text, creating parent folders as needed.",
   edit_file: "Swap one exact snippet inside a file for another - the surgical edit.",
-  list_dir: "List the files and folders in a directory.",
   glob: "Find files by pattern (e.g. **/*.ts) instead of walking the tree.",
   grep: "Search file contents with a regular expression.",
   shell: "Run a command in Git Bash or pwsh; slow ones move to the background and report back later.",

@@ -21,7 +21,7 @@ text. Submenus and their fields:
   then three read-only rows naming the file that saves now, the global file and
   this folder's own file (and whether it exists)
 - **Tools**: one switch row per built-in tool (`read_file`, `write_file`,
-  `edit_file`, `list_dir`, `glob`, `grep`, `shell`, `remember`, `recall`,
+  `edit_file`, `glob`, `grep`, `shell`, `remember`, `recall`,
   `skill`); `Space` or a click switches a tool off for every tab, see
   [Built-in tool switches](#built-in-tool-switches)
 - **Context**: Max context, System prompt (Space or a click opens a full
@@ -155,7 +155,7 @@ exactly like a broken global file does.
 ## Built-in tool switches
 
 The config menu's **Tools** tab holds one `on`/`off` row per built-in tool:
-`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `shell`,
+`read_file`, `write_file`, `edit_file`, `glob`, `grep`, `shell`,
 `remember`, `recall`, `skill`. Switching one off is enforced in three places, so
 the model simply stops having the tool:
 

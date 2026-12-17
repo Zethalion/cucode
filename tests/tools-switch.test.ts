@@ -74,7 +74,7 @@ describe("a disabled tool refuses execution", () => {
 
   test("an enabled tool still runs", async () => {
     const repo = join(import.meta.dir, "..");
-    const output = await runTool("list_dir", JSON.stringify({ path: "src" }), withTools({}), repo);
-    expect(output).toContain("config.ts");
+    const output = await runTool("glob", JSON.stringify({ pattern: "src/config.ts" }), withTools({}), repo);
+    expect(output).toContain("src/config.ts");
   });
 });

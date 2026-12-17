@@ -749,12 +749,11 @@ const TOOL_BOX_BG = "\x1b[48;5;17m";
 const TOOL_BOX_HEAD = "\x1b[1;97m";
 const TOOL_BOX_HINT = "\x1b[38;5;81m";
 
-// Left-edge accent bar per task family: green for reads (file/list/glob/
-// grep), red for writes (write/edit), yellow for shell. The ▍ half block
+// Left-edge accent bar per task family: green for reads (file/glob/grep),
+// red for writes (write/edit), yellow for shell. The ▍ half block
 // runs down column 0 of every band line, coloring the whole box edge.
 const TOOL_ACCENTS: Record<string, string> = {
   read_file: "\x1b[92m",
-  list_dir: "\x1b[92m",
   glob: "\x1b[92m",
   grep: "\x1b[92m",
   write_file: "\x1b[91m",
