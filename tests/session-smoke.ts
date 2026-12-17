@@ -25,8 +25,17 @@ const server = Bun.serve({
     if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
       lastBody = body;
     }
+  const lastUser = (body.messages ?? [])
+    .filter((m: any) => m.role === "user")
+    .pop();
+  // The first answer ends with numbered choices: they become the
+  // next-steps popup, which the resume below must bring back live.
+  const content =
+    String(lastUser?.content ?? "") === "hello session"
+      ? "session reply\n1. Keep going - inspect the result\n2. Commit - the fix is tested"
+      : "session reply";
     return sse([
-      'data: {"choices":[{"index":0,"delta":{"content":"session reply"}}]}',
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}`,
       "\n",
       'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":5,"total_tokens":55}}',
       "\n",
@@ -105,5 +114,12 @@ console.log("resume message shown:", cleanSecond.includes("Resumed session"));
 console.log("prior user message restored:", userContents.includes("hello session"));
 console.log("follow-up sent:", userContents.includes("follow up"));
 console.log("first session name shown:", cleanFirst.includes("session-test"));
+// The popup was live when the first instance quit; the resumed second
+// instance must paint it again without any new model turn.
+console.log(
+  "suggestion box restored on resume:",
+  cleanSecond.includes("1. Keep going") &&
+    cleanSecond.includes("2. Commit"),
+);
 
 rmSync(profile, { recursive: true, force: true });

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./api";
-import type { Entry } from "./ui";
+import type { Entry, SuggestionItem, SuggestionPopupState } from "./ui";
 
 export type { Entry };
 
@@ -31,6 +31,12 @@ export interface SessionRecord extends SessionMeta {
   queue: string[];
   /** Auto-naming state, persisted so resumed sessions keep titling. */
   titleState?: TitleState;
+  /**
+   * The next-steps popup as it stood when the session was last saved: a box
+   * that was still open at close reappears under the restored last response;
+   * a dismissed one stays dismissed (the saved field is then null).
+   */
+  suggestions?: SuggestionPopupState | null;
 }
 
 const SESSION_DIR = join(homedir(), ".cucode", "sessions");
@@ -201,6 +207,8 @@ export function readAllSessions(): SessionRecord[] {
         pagedBase: typeof parsed.pagedBase === "number" ? parsed.pagedBase : 0,
         history: Array.isArray(parsed.history) ? parsed.history : [],
         queue: Array.isArray(parsed.queue) ? parsed.queue : [],
+        titleState: readTitleState(parsed.titleState),
+        suggestions: readSuggestions(parsed.suggestions),
       });
     } catch {
       // Ignore invalid session files.
@@ -209,6 +217,37 @@ export function readAllSessions(): SessionRecord[] {
 
   sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return sessions;
+}
+
+function readTitleState(raw: unknown): TitleState | undefined {
+  return raw === "default" || raw === "heuristic" || raw === "model" || raw === "manual"
+    ? raw
+    : undefined;
+}
+
+/** Rebuild the popup from disk, dropping anything that is not the shape we wrote. */
+function readSuggestions(raw: unknown): SuggestionPopupState | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== "object") return undefined;
+  const popup = raw as Partial<SuggestionPopupState>;
+  if (!Array.isArray(popup.items)) return undefined;
+  const items = popup.items
+    .filter(
+      (item): item is SuggestionItem =>
+        !!item && typeof item.title === "string" && item.title.trim() !== "",
+    )
+    .slice(0, 4)
+    .map((item) => ({
+      title: item.title.trim(),
+      detail: typeof item.detail === "string" ? item.detail.trim() : "",
+    }));
+  // Fewer than two items never made a live popup, so it is not restored either.
+  if (items.length < 2) return undefined;
+  const index =
+    typeof popup.index === "number" && popup.index >= 0 && popup.index < items.length
+      ? Math.trunc(popup.index)
+      : 0;
+  return { items, index };
 }
 
 export function findSessions(query: string, sessions: SessionRecord[]): SessionRecord[] {

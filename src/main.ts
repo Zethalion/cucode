@@ -669,6 +669,7 @@ function saveCurrentSession(st: AppState = state): void {
     history: st.history,
     queue: st.queue,
     titleState: st.titleState,
+    suggestions: st.suggestions,
   };
 
   st.session.updatedAt = updatedAt;
@@ -728,6 +729,11 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
   st.historyIndex = st.history.length;
   st.filePopup = null;
   st.sessionPopup = null;
+  // The next-steps box survives a resume when it was still open at close:
+  // the record carries it verbatim (null means the user dismissed it, so
+  // nothing reappears). This also clears a popup left from the tab's
+  // previous session on an in-place /resume.
+  st.suggestions = record.suggestions ?? null;
   st.confirm = null;
   st.abort = null;
   st.compacting = false;
