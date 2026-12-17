@@ -50,7 +50,7 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configFileProblem, loadConfig, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
@@ -363,8 +363,8 @@ export interface AppState {
 // file is adopted here within two seconds, no restart. Comparing serialized
 // values makes the watch a no-op for our own saves, so the transcript only
 // mentions reloads that actually changed something.
-let lastConfigStamp = 0;
-function applyExternalConfigReload(): void {
+let configStamps = new Map<string, number>();
+function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   if (state.streaming) {
     // The prompt snapshot mid-turn is what the provider is answering;
     // defer the reload to the watch tick after the turn settles.
@@ -382,21 +382,32 @@ function applyExternalConfigReload(): void {
     saveCurrentSession(tab);
   }
   setFileIndex(null);
-  logAction("config_reload", { configFile: CONFIG_FILE, source: "disk-watch" });
-  info("Config changed on disk (cucode web edit?): reloaded live, all tabs included.");
+  logAction("config_reload", { configFile: changedFile, source: "disk-watch" });
+  info(`Config changed on disk (${changedFile}): reloaded live, all tabs included.`);
   requestRender();
 }
+/**
+ * Watch every settings layer that exists: the global file and, when this
+ * folder carries its own `.cucode/config.json`, that one too (a file created
+ * later still starts being seen, because watchFile keeps polling). Both feed
+ * the same reload: loadConfig re-reads and re-layers everything.
+ */
 function startConfigFileWatch(): void {
-  try {
-    lastConfigStamp = statSync(CONFIG_FILE).mtimeMs;
-  } catch {
-    lastConfigStamp = 0;
+  const files = [CONFIG_FILE, projectConfigFile()];
+  const unique = files.filter((file, index) => files.indexOf(file) === index);
+  configStamps = new Map();
+  for (const file of unique) {
+    try {
+      configStamps.set(file, statSync(file).mtimeMs);
+    } catch {
+      configStamps.set(file, 0);
+    }
+    watchFile(file, { interval: 2000 }, (curr) => {
+      if (curr.mtimeMs === configStamps.get(file)) return;
+      configStamps.set(file, curr.mtimeMs);
+      applyExternalConfigReload(file);
+    });
   }
-  watchFile(CONFIG_FILE, { interval: 2000 }, (curr) => {
-    if (curr.mtimeMs === lastConfigStamp) return;
-    lastConfigStamp = curr.mtimeMs;
-    applyExternalConfigReload();
-  });
 }
 
 // The text-measurement module counts ambiguous-width characters per this

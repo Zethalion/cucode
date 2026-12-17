@@ -13,6 +13,7 @@ import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
 import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readAllSessions, readTabLayout, saveSession, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
+import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
 import { killShellJob, shellJobs } from "./turn";
 import { TabInfo, shellJobLabel, tabWindow } from "./ui";
@@ -143,6 +144,14 @@ export function systemPromptText(st: AppState): string {
   // loads one. The scan reads just each file's frontmatter head.
   const skillsBlock = renderSkillIndexBlock(config, process.cwd());
   if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
+  // A tool the user switched off is simply absent from the request's tool
+  // array, but the base prompt still names tools by name (glob/grep, edit_file,
+  // the memory and skill tools). Say which ones are gone so the model does not
+  // keep planning around a tool it can no longer call.
+  const toolsOff = disabledToolNames(config);
+  if (toolsOff.length) {
+    text = `${text}\n\nSwitched off in settings, unavailable this session: ${toolsOff.join(", ")} — the tool calls do not exist, work without them.`;
+  }
   const activeProfile = profileById(config.modelProfileId);
   if (activeProfile) text = `${text}\n\n${activeProfile.addendum}`;
   return text;

@@ -45,6 +45,38 @@ describe("config menu popup", () => {
     expect(strip(top).trimEnd().length).toBeGreaterThanOrEqual(100);
   });
 
+  test("every submenu tab stays inside the box, however many groups there are", () => {
+    // The real group list, Files and Tools included: 11 names no longer fit the
+    // 100-column box with the comfortable three-cell gap, and the row must
+    // tighten its gaps instead of clipping a name or pushing the right border
+    // past the corners.
+    const names = [
+      "Connection",
+      "Files",
+      "Context",
+      "Compaction",
+      "Memory",
+      "Tools",
+      "Skills",
+      "MCP",
+      "Debug",
+      "Agent",
+      "About",
+    ];
+    const groups = names.map((name) => ({
+      name,
+      fields: [{ key: "model" as const, label: "Model", value: "m" }],
+    }));
+    const screen = renderScreen(menuWith(groups, 5));
+    const text = screen.lines.map(strip);
+    const top = text.find((line) => line.includes("┌"))!.trimEnd();
+    const tabs = text.find(
+      (line) => line.includes("Connection") && line.includes("About"),
+    )!.trimEnd();
+    for (const name of names) expect(tabs).toContain(name);
+    expect(tabs.length).toBe(top.length);
+  });
+
   test("switch fields render as on/off pills", () => {
     const screen = renderScreen(
       menuWith([

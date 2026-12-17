@@ -16,6 +16,14 @@ kept on `Enter`, like every other edit). The remaining fields are edited as
 text. Submenus and their fields:
 
 - **Connection**: Provider URL, API key (optional), Model
+- **Files**: Save location (`global` / `local`, the file your changes are
+  written to, see [Global and project settings](#global-and-project-settings)),
+  then three read-only rows naming the file that saves now, the global file and
+  this folder's own file (and whether it exists)
+- **Tools**: one switch row per built-in tool (`read_file`, `write_file`,
+  `edit_file`, `list_dir`, `glob`, `grep`, `shell`, `remember`, `recall`,
+  `skill`); `Space` or a click switches a tool off for every tab, see
+  [Built-in tool switches](#built-in-tool-switches)
 - **Context**: Max context, System prompt (Space or a click opens a full
   edit window with the whole text pre-selected for copy/paste, see
   below), Reasoning in context (`include` / `exclude`),
@@ -99,7 +107,78 @@ Settings are saved to:
 ```
 
 Every `/` command that changes a setting writes the file immediately. `/reload`
-re-reads it (plus the environment) while keeping the current session alive.
+re-reads it (plus the environment) while keeping the current session alive. A
+hand edit or a `cucode web` save is picked up on its own within two seconds:
+cucode watches the file, re-layers the settings and re-applies them to every tab
+mid-session (no restart, nothing re-read from the provider).
+
+## Global and project settings
+
+There are two settings files, and both are always read:
+
+| Layer | Path | Scope |
+| ----- | ---- | ----- |
+| global | `~/.cucode/config.json` (or `$CUCODE_HOME/.cucode/config.json`) | every folder on this machine |
+| project | `<the folder you started cucode in>/.cucode/config.json` | that folder alone |
+
+The project layer is applied **last**, so it wins for whatever keys it holds and
+is a genuine override: a project file only needs the few settings that folder
+cares about (a pinned model, the tools it does not want), and everything else
+falls through to the global file. Commit `<folder>/.cucode/config.json` to a
+repository and the project ships its own setup to everyone who opens it - the
+file also holds `apiKey`, so a project on a hosted provider usually gitignores
+it instead.
+
+**Save location** in the config menu's **Files** tab (`global` / `local`)
+chooses which of the two files a save writes; it does not change what is read,
+and `/reload`, `/model` and the other commands that save follow the same choice.
+`local` creates the folder's `.cucode/` directory on demand, and the save writes
+a complete, hand-editable file there.
+
+Because the project layer sits on top, a save to the **global** file cannot
+outvote a key the project file already pins. When that happens the save says so:
+
+```text
+Config saved to C:\Users\you\.cucode\config.json
+In this folder the project settings still decide: tool "grep" stays off; the
+save location stays local. Edit D:\work\repo\.cucode\config.json to change that.
+```
+
+The `/status` command prints both paths and which one a save targets, and
+`/tools` lists the built-ins with their on/off state. Deleting the project file
+drops all of that folder's overrides at once (cucode never deletes it for you).
+
+The startup config gate covers both layers: a project file that will not parse
+stops cucode before anything connects, naming that file and the offending line,
+exactly like a broken global file does.
+
+## Built-in tool switches
+
+The config menu's **Tools** tab holds one `on`/`off` row per built-in tool:
+`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `shell`,
+`remember`, `recall`, `skill`. Switching one off is enforced in three places, so
+the model simply stops having the tool:
+
+- it is left out of the `tools` array of every request (terminal and
+  `cucode web` alike), so the model is never offered it;
+- the system prompt gains a line naming what is unavailable this session, since
+  the base prompt otherwise refers to tools by name (`glob`/`grep`, `edit_file`);
+- `runTool` refuses a call that arrives anyway (a hallucinated name, or a turn
+  built before the switch) and answers with a sentence instead of running it, so
+  the round ends cleanly rather than as a crash.
+
+Switches are per-name (`toolStates` in the settings file: `"grep": false`, and
+`"grep": true` to switch a globally disabled tool back on), they apply to every
+tab in the session immediately on save, and they follow the
+[save location](#global-and-project-settings) like every other setting. Tools
+contributed by MCP servers are not on this tab; they have their own enabled
+switch per server on the **MCP** tab.
+
+For a single run without touching a settings file:
+
+```sh
+CUCODE_DISABLE_TOOLS=grep,shell cucode
+```
 
 The tool shell (`bash` / `pwsh`) can also be switched from the status bar:
 click the `bash (git)` / `pwsh` segment to open a small centered picker, choose
@@ -136,6 +215,8 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `ambiguousWide` | false |
 | `diffMode` | `merged` |
 | `mcpServers` | `[]` (see [MCP tool servers](mcp.md)) |
+| `toolStates` | `{}` (every built-in tool on; a name mapped to `false` switches it off, see [Built-in tool switches](#built-in-tool-switches)) |
+| `settingsScope` | `global` (see [Global and project settings](#global-and-project-settings)) |
 
 ## Environment overrides
 
@@ -173,9 +254,17 @@ CUCODE_MEMORY_DIR
 CUCODE_MEMORY_DB
 CUCODE_MEMORY_MD
 CUCODE_SKILLS
+CUCODE_DISABLE_TOOLS
+CUCODE_SETTINGS_SCOPE
 ```
 
 Boolean variables accept `1|true|yes|include|on` and `0|false|no|exclude|off`.
+
+`CUCODE_DISABLE_TOOLS` is a comma-separated list of built-in tool names to
+switch off for this run only, without touching either settings file (see
+[Built-in tool switches](#built-in-tool-switches)). `CUCODE_SETTINGS_SCOPE` is
+`global` or `local` and overrides the save location for this run (see
+[Global and project settings](#global-and-project-settings)).
 
 ## Guardrails
 

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { McpServerConfig } from "./mcp";
 
 export type ShellChoice = "pwsh" | "bash";
@@ -23,6 +23,17 @@ export type DiffMode = "merged" | "side-by-side";
  */
 export const SKILL_STATES = ["enabled", "dormant", "disabled"] as const;
 export type SkillState = (typeof SKILL_STATES)[number];
+
+/**
+ * Which file the settings you change are written to. cucode always reads both
+ * layers - global first, then the project file on top - so the scope only picks
+ * the destination of a save.
+ * - global: ~/.cucode/config.json (or $CUCODE_HOME/.cucode/config.json), the
+ *   setup shared by every workspace on this machine.
+ * - local: <this folder>/.cucode/config.json, so the project carries its own
+ *   setup (a pinned model, tools it does not want) for everyone who opens it.
+ */
+export type ConfigScope = "global" | "local";
 
 export interface Config {
   providerUrl: string;
@@ -137,6 +148,19 @@ export interface Config {
    * Managed from the config menu's Skills tab.
    */
   skillStates: Record<string, SkillState>;
+  /**
+   * Per-tool switches for the built-in tools, keyed by tool name; a missing
+   * entry means "on". A switched-off tool is not listed in the request's tool
+   * array AND refuses execution if the model calls it anyway, so the model
+   * simply stops seeing it. Managed from the config menu's Tools tab.
+   */
+  toolStates: Record<string, boolean>;
+  /**
+   * Where a settings save writes: the global file or this folder's own
+   * `.cucode/config.json`. Both layers are always read (the project file
+   * wins for the keys it holds); this only picks the write target.
+   */
+  settingsScope: ConfigScope;
 }
 
 export const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -167,8 +191,67 @@ const LEGACY_SYSTEM_PROMPT = [
   "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
 ].join(" ");
 
-const CONFIG_DIR = join(process.env.CUCODE_HOME || homedir(), ".cucode");
+export const CONFIG_DIR = join(process.env.CUCODE_HOME || homedir(), ".cucode");
 export const CONFIG_FILE = join(CONFIG_DIR, "config.json");
+
+/** Folder name a workspace uses for its own (project-local) settings file. */
+export const PROJECT_CONFIG_DIRNAME = ".cucode";
+
+/**
+ * The project-local settings file for a folder: `<folder>/.cucode/config.json`.
+ * Read on top of the global file, and the write target when the settings scope
+ * is "local". Commit it to the repository to ship a workspace's setup (model
+ * choice, tool switches) with the project - but note it holds the API key too,
+ * so a project with a hosted provider usually gitignores it.
+ */
+export function projectConfigFile(cwd: string = process.cwd()): string {
+  return join(cwd, PROJECT_CONFIG_DIRNAME, "config.json");
+}
+
+/** The file a settings save writes for the config's current scope. */
+export function settingsFileFor(config: Config, cwd: string = process.cwd()): string {
+  return config.settingsScope === "local" ? projectConfigFile(cwd) : CONFIG_FILE;
+}
+
+/** Whether a built-in tool is available: on unless explicitly switched off. */
+export function toolEnabled(config: Config, name: string): boolean {
+  // Optional chaining on top of the declared type: partial config objects (a
+  // test fixture, a profile preview) simply read as "everything on".
+  return config.toolStates?.[name] !== false;
+}
+
+/**
+ * The switches this folder's own settings file still decides, in words fit for
+ * a notice: keys it pins to a value other than the one in `config`. Saving to
+ * the global file cannot outvote the project layer, so a caller that just saved
+ * globally uses this to say which rows will not appear to stick.
+ */
+export function projectOverrides(config: Config, cwd: string = process.cwd()): string[] {
+  const file = projectConfigFile(cwd);
+  if (file === CONFIG_FILE || !existsSync(file)) return [];
+  let saved: Partial<Config>;
+  try {
+    saved = JSON.parse(readFileSync(file, "utf8")) as Partial<Config>;
+  } catch {
+    return [];
+  }
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return [];
+  const notes: string[] = [];
+  if (saved.toolStates && typeof saved.toolStates === "object" && !Array.isArray(saved.toolStates)) {
+    for (const [name, on] of Object.entries(saved.toolStates as Record<string, unknown>)) {
+      if (typeof on === "boolean" && on !== toolEnabled(config, name)) {
+        notes.push(`tool "${name}" stays ${on ? "on" : "off"}`);
+      }
+    }
+  }
+  if (
+    (saved.settingsScope === "global" || saved.settingsScope === "local") &&
+    saved.settingsScope !== config.settingsScope
+  ) {
+    notes.push(`the save location stays ${saved.settingsScope}`);
+  }
+  return notes;
+}
 
 const DEFAULTS: Config = {
   providerUrl: DEFAULT_URL,
@@ -215,6 +298,8 @@ const DEFAULTS: Config = {
   visionPrompt: "",
   skillsEnabled: true,
   skillStates: {},
+  toolStates: {},
+  settingsScope: "global",
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -286,148 +371,181 @@ export function compactTriggerTokensFor(cfg: {
   return Math.max(1, Math.min(Math.max(floor, curved), w - reserve));
 }
 
-export function loadConfig(): Config {
-  const config: Config = { ...DEFAULTS };
-  // Shallow spread shares the map reference with DEFAULTS: copy it so one
-  // loaded config never mutates the next.
-  config.skillStates = { ...DEFAULTS.skillStates };
+/**
+ * Layer one saved settings file onto `config`: every recognized key it holds
+ * wins over the value already in place, and anything unknown or malformed
+ * keeps the value from the layer below. That is what makes a project-local
+ * file a genuine override: it only needs the keys this workspace cares about.
+ */
+function applyConfigFile(config: Config, file: string): void {
+  if (!existsSync(file)) return;
+  let saved: Partial<Config>;
+  try {
+    saved = JSON.parse(readFileSync(file, "utf8")) as Partial<Config>;
+  } catch {
+    // Deliberately quiet: the startup gate (configFileProblem below) refuses
+    // to run on a broken file, so reaching this catch means a mid-session
+    // reload raced a half-written save. The reporter there owns the
+    // user-facing words.
+    return;
+  }
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
 
-  if (existsSync(CONFIG_FILE)) {
-    try {
-      const saved = JSON.parse(readFileSync(CONFIG_FILE, "utf8")) as Partial<Config>;
-      if (typeof saved.providerUrl === "string" && saved.providerUrl.trim()) config.providerUrl = saved.providerUrl.trim();
-      if (typeof saved.apiKey === "string") config.apiKey = saved.apiKey;
-      if (typeof saved.model === "string" && saved.model.trim()) config.model = saved.model.trim();
-      if (typeof saved.maxContext === "number" && Number.isFinite(saved.maxContext) && saved.maxContext > 0) {
-        config.maxContext = Math.floor(saved.maxContext);
-      }
-      if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
-      if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) {
-        config.systemPrompt = saved.systemPrompt === LEGACY_SYSTEM_PROMPT ? DEFAULT_SYSTEM_PROMPT : saved.systemPrompt;
-      }
-      if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
-      if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
-      if (saved.shellMode === "auto" || saved.shellMode === "confirm") config.shellMode = saved.shellMode;
-      if (typeof saved.allowOutsideWorkspace === "boolean") config.allowOutsideWorkspace = saved.allowOutsideWorkspace;
-      if (typeof saved.maxSteps === "number" && saved.maxSteps >= 0) config.maxSteps = Math.floor(saved.maxSteps);
-      if (typeof saved.maxToolCalls === "number" && saved.maxToolCalls >= 0) config.maxToolCalls = Math.floor(saved.maxToolCalls);
-      if (typeof saved.maxRepeatedCalls === "number" && saved.maxRepeatedCalls > 0) {
-        config.maxRepeatedCalls = Math.floor(saved.maxRepeatedCalls);
-      }
-      if (typeof saved.contextReserve === "number" && saved.contextReserve >= 0) {
-        config.contextReserve = Math.floor(saved.contextReserve);
-      }
-      if (typeof saved.maxToolOutputChars === "number" && saved.maxToolOutputChars > 0) {
-        config.maxToolOutputChars = Math.floor(saved.maxToolOutputChars);
-      }
-      if (typeof saved.temperature === "number" && saved.temperature >= 0 && saved.temperature <= 2) {
-        config.temperature = saved.temperature;
-      }
-      if (typeof saved.topP === "number" && saved.topP >= 0 && saved.topP <= 1) {
-        config.topP = saved.topP;
-      }
-      if (typeof saved.repeatPenalty === "number" && saved.repeatPenalty >= 0 && saved.repeatPenalty <= 2) {
-        config.repeatPenalty = saved.repeatPenalty;
-      }
-      if (typeof saved.maxReasoningChars === "number" && saved.maxReasoningChars >= 0) {
-        config.maxReasoningChars = Math.floor(saved.maxReasoningChars);
-      }
-      if (typeof saved.reasoningContextChars === "number" && saved.reasoningContextChars >= 0) {
-        config.reasoningContextChars = Math.floor(saved.reasoningContextChars);
-      }
-      if (typeof saved.maxRetries === "number" && saved.maxRetries >= 0) {
-        config.maxRetries = Math.floor(saved.maxRetries);
-      }
-      if (
-        typeof saved.compactTriggerPercent === "number" &&
-        saved.compactTriggerPercent > 0 &&
-        saved.compactTriggerPercent <= 100
-      ) {
-        config.compactTriggerPercent = Math.floor(saved.compactTriggerPercent);
-      }
-      if (typeof saved.compactTriggerTokens === "number" && saved.compactTriggerTokens >= 0) {
-        config.compactTriggerTokens = Math.floor(saved.compactTriggerTokens);
-      }
-      if (typeof saved.modelProfileId === "string") config.modelProfileId = saved.modelProfileId.trim();
-      if (typeof saved.compactKeepTokens === "number" && saved.compactKeepTokens > 0) {
-        config.compactKeepTokens = Math.floor(saved.compactKeepTokens);
-      }
-      if (typeof saved.compactInstructions === "string" && saved.compactInstructions.trim()) {
-        config.compactInstructions = saved.compactInstructions;
-      }
-      if (typeof saved.compactShowSummary === "boolean") config.compactShowSummary = saved.compactShowSummary;
-      if (typeof saved.debugEnabled === "boolean") config.debugEnabled = saved.debugEnabled;
-      if (Array.isArray(saved.debugChannels)) {
-        config.debugChannels = saved.debugChannels.filter(
-          (channel): channel is string =>
-            typeof channel === "string" && channel.trim().length > 0,
-        );
-      }
-      if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
-      if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
-      if (saved.diffMode === "merged" || saved.diffMode === "side-by-side") {
-        config.diffMode = saved.diffMode;
-      }
-      if (Array.isArray(saved.mcpServers)) {
-        config.mcpServers = (saved.mcpServers as unknown[])
-          .map((raw) => {
-            if (!raw || typeof raw !== "object") return null;
-            const s = raw as Record<string, unknown>;
-            const name = typeof s.name === "string" ? s.name.trim() : "";
-            if (!name) return null;
-            if (s.transport !== "stdio" && s.transport !== "http") return null;
-            const entry: McpServerConfig = {
-              name,
-              transport: s.transport,
-              enabled: s.enabled !== false,
-            };
-            if (typeof s.command === "string" && s.command.trim()) entry.command = s.command.trim();
-            if (Array.isArray(s.args)) entry.args = s.args.map((a) => String(a));
-            if (typeof s.url === "string" && s.url.trim()) entry.url = s.url.trim();
-            if (s.headers && typeof s.headers === "object" && !Array.isArray(s.headers)) {
-              entry.headers = Object.fromEntries(
-                Object.entries(s.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
-              );
-            }
-            return entry;
-          })
-          .filter((s): s is McpServerConfig => s !== null);
-      }
-      if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
-      if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;
-      if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
-        config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
-      }
-      if (typeof saved.wheelScrollLines === "number" && Number.isFinite(saved.wheelScrollLines)) {
-        config.wheelScrollLines = Math.min(20, Math.max(1, Math.floor(saved.wheelScrollLines)));
-      }
-      if (typeof saved.imageVision === "boolean") config.imageVision = saved.imageVision;
-      if (typeof saved.visionLowRes === "boolean") config.visionLowRes = saved.visionLowRes;
-      if (typeof saved.visionOverviewPx === "number" && Number.isFinite(saved.visionOverviewPx)) {
-        config.visionOverviewPx = Math.min(1536, Math.max(128, Math.floor(saved.visionOverviewPx)));
-      }
-      if (typeof saved.visionPrompt === "string") config.visionPrompt = saved.visionPrompt.trim();
-      if (typeof saved.skillsEnabled === "boolean") config.skillsEnabled = saved.skillsEnabled;
-      if (saved.skillStates && typeof saved.skillStates === "object") {
-        for (const [name, state] of Object.entries(saved.skillStates)) {
-          if (
-            typeof name === "string" &&
-            name.trim() &&
-            (SKILL_STATES as readonly string[]).includes(String(state))
-          ) {
-            config.skillStates[name.trim()] = state as SkillState;
-          }
+  if (typeof saved.providerUrl === "string" && saved.providerUrl.trim()) config.providerUrl = saved.providerUrl.trim();
+  if (typeof saved.apiKey === "string") config.apiKey = saved.apiKey;
+  if (typeof saved.model === "string" && saved.model.trim()) config.model = saved.model.trim();
+  if (typeof saved.maxContext === "number" && Number.isFinite(saved.maxContext) && saved.maxContext > 0) {
+    config.maxContext = Math.floor(saved.maxContext);
+  }
+  if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
+  if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) {
+    config.systemPrompt = saved.systemPrompt === LEGACY_SYSTEM_PROMPT ? DEFAULT_SYSTEM_PROMPT : saved.systemPrompt;
+  }
+  if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
+  if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
+  if (saved.shellMode === "auto" || saved.shellMode === "confirm") config.shellMode = saved.shellMode;
+  if (typeof saved.allowOutsideWorkspace === "boolean") config.allowOutsideWorkspace = saved.allowOutsideWorkspace;
+  if (typeof saved.maxSteps === "number" && saved.maxSteps >= 0) config.maxSteps = Math.floor(saved.maxSteps);
+  if (typeof saved.maxToolCalls === "number" && saved.maxToolCalls >= 0) config.maxToolCalls = Math.floor(saved.maxToolCalls);
+  if (typeof saved.maxRepeatedCalls === "number" && saved.maxRepeatedCalls > 0) {
+    config.maxRepeatedCalls = Math.floor(saved.maxRepeatedCalls);
+  }
+  if (typeof saved.contextReserve === "number" && saved.contextReserve >= 0) {
+    config.contextReserve = Math.floor(saved.contextReserve);
+  }
+  if (typeof saved.maxToolOutputChars === "number" && saved.maxToolOutputChars > 0) {
+    config.maxToolOutputChars = Math.floor(saved.maxToolOutputChars);
+  }
+  if (typeof saved.temperature === "number" && saved.temperature >= 0 && saved.temperature <= 2) {
+    config.temperature = saved.temperature;
+  }
+  if (typeof saved.topP === "number" && saved.topP >= 0 && saved.topP <= 1) {
+    config.topP = saved.topP;
+  }
+  if (typeof saved.repeatPenalty === "number" && saved.repeatPenalty >= 0 && saved.repeatPenalty <= 2) {
+    config.repeatPenalty = saved.repeatPenalty;
+  }
+  if (typeof saved.maxReasoningChars === "number" && saved.maxReasoningChars >= 0) {
+    config.maxReasoningChars = Math.floor(saved.maxReasoningChars);
+  }
+  if (typeof saved.reasoningContextChars === "number" && saved.reasoningContextChars >= 0) {
+    config.reasoningContextChars = Math.floor(saved.reasoningContextChars);
+  }
+  if (typeof saved.maxRetries === "number" && saved.maxRetries >= 0) {
+    config.maxRetries = Math.floor(saved.maxRetries);
+  }
+  if (
+    typeof saved.compactTriggerPercent === "number" &&
+    saved.compactTriggerPercent > 0 &&
+    saved.compactTriggerPercent <= 100
+  ) {
+    config.compactTriggerPercent = Math.floor(saved.compactTriggerPercent);
+  }
+  if (typeof saved.compactTriggerTokens === "number" && saved.compactTriggerTokens >= 0) {
+    config.compactTriggerTokens = Math.floor(saved.compactTriggerTokens);
+  }
+  if (typeof saved.modelProfileId === "string") config.modelProfileId = saved.modelProfileId.trim();
+  if (typeof saved.compactKeepTokens === "number" && saved.compactKeepTokens > 0) {
+    config.compactKeepTokens = Math.floor(saved.compactKeepTokens);
+  }
+  if (typeof saved.compactInstructions === "string" && saved.compactInstructions.trim()) {
+    config.compactInstructions = saved.compactInstructions;
+  }
+  if (typeof saved.compactShowSummary === "boolean") config.compactShowSummary = saved.compactShowSummary;
+  if (typeof saved.debugEnabled === "boolean") config.debugEnabled = saved.debugEnabled;
+  if (Array.isArray(saved.debugChannels)) {
+    config.debugChannels = saved.debugChannels.filter(
+      (channel): channel is string =>
+        typeof channel === "string" && channel.trim().length > 0,
+    );
+  }
+  if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
+  if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
+  if (saved.diffMode === "merged" || saved.diffMode === "side-by-side") {
+    config.diffMode = saved.diffMode;
+  }
+  if (Array.isArray(saved.mcpServers)) {
+    config.mcpServers = (saved.mcpServers as unknown[])
+      .map((raw) => {
+        if (!raw || typeof raw !== "object") return null;
+        const s = raw as Record<string, unknown>;
+        const name = typeof s.name === "string" ? s.name.trim() : "";
+        if (!name) return null;
+        if (s.transport !== "stdio" && s.transport !== "http") return null;
+        const entry: McpServerConfig = {
+          name,
+          transport: s.transport,
+          enabled: s.enabled !== false,
+        };
+        if (typeof s.command === "string" && s.command.trim()) entry.command = s.command.trim();
+        if (Array.isArray(s.args)) entry.args = s.args.map((a) => String(a));
+        if (typeof s.url === "string" && s.url.trim()) entry.url = s.url.trim();
+        if (s.headers && typeof s.headers === "object" && !Array.isArray(s.headers)) {
+          entry.headers = Object.fromEntries(
+            Object.entries(s.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+          );
         }
+        return entry;
+      })
+      .filter((s): s is McpServerConfig => s !== null);
+  }
+  if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
+  if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;
+  if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
+    config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
+  }
+  if (typeof saved.wheelScrollLines === "number" && Number.isFinite(saved.wheelScrollLines)) {
+    config.wheelScrollLines = Math.min(20, Math.max(1, Math.floor(saved.wheelScrollLines)));
+  }
+  if (typeof saved.imageVision === "boolean") config.imageVision = saved.imageVision;
+  if (typeof saved.visionLowRes === "boolean") config.visionLowRes = saved.visionLowRes;
+  if (typeof saved.visionOverviewPx === "number" && Number.isFinite(saved.visionOverviewPx)) {
+    config.visionOverviewPx = Math.min(1536, Math.max(128, Math.floor(saved.visionOverviewPx)));
+  }
+  if (typeof saved.visionPrompt === "string") config.visionPrompt = saved.visionPrompt.trim();
+  if (typeof saved.skillsEnabled === "boolean") config.skillsEnabled = saved.skillsEnabled;
+  if (saved.skillStates && typeof saved.skillStates === "object") {
+    for (const [name, state] of Object.entries(saved.skillStates)) {
+      if (
+        typeof name === "string" &&
+        name.trim() &&
+        (SKILL_STATES as readonly string[]).includes(String(state))
+      ) {
+        config.skillStates[name.trim()] = state as SkillState;
       }
-    } catch {
-      // Deliberately quiet: the startup gate (configFileProblem below)
-      // refuses to run on a broken file, so reaching this catch means a
-      // mid-session reload raced a half-written save. Keep the defaults;
-      // the reporter above owns the user-facing words.
     }
   }
+  // Built-in tool switches and the settings target (config menu -> Tools and
+  // Files tabs). Per name, so a project file can switch a tool either way
+  // without restating the global file's whole list.
+  if (saved.toolStates && typeof saved.toolStates === "object" && !Array.isArray(saved.toolStates)) {
+    for (const [name, on] of Object.entries(saved.toolStates as Record<string, unknown>)) {
+      if (typeof name === "string" && name.trim() && typeof on === "boolean") {
+        config.toolStates[name.trim()] = on;
+      }
+    }
+  }
+  if (saved.settingsScope === "global" || saved.settingsScope === "local") {
+    config.settingsScope = saved.settingsScope;
+  }
+}
 
-  // Environment variables win over the saved file.
+export function loadConfig(cwd: string = process.cwd()): Config {
+  const config: Config = { ...DEFAULTS };
+  // Shallow spread shares the map references with DEFAULTS: copy them so one
+  // loaded config never mutates the next.
+  config.skillStates = { ...DEFAULTS.skillStates };
+  config.toolStates = { ...DEFAULTS.toolStates };
+
+  // Two settings layers. The global file (`~/.cucode/config.json`) carries the
+  // machine-wide setup; this folder's `.cucode/config.json`, when present,
+  // overrides the keys it holds. Which file a save writes is the saved
+  // `settingsScope`, resolved by settingsFileFor.
+  applyConfigFile(config, CONFIG_FILE);
+  const projectFile = projectConfigFile(cwd);
+  if (projectFile !== CONFIG_FILE) applyConfigFile(config, projectFile);
+
+  // Environment variables win over the saved files.
   if (process.env.CUCODE_PROVIDER_URL) config.providerUrl = process.env.CUCODE_PROVIDER_URL;
   if (process.env.CUCODE_API_KEY !== undefined) config.apiKey = process.env.CUCODE_API_KEY;
   if (process.env.CUCODE_MODEL) config.model = process.env.CUCODE_MODEL;
@@ -532,13 +650,27 @@ export function loadConfig(): Config {
   if (process.env.CUCODE_SKILLS !== undefined) {
     config.skillsEnabled = envBool("CUCODE_SKILLS", config.skillsEnabled);
   }
+  // CUCODE_DISABLE_TOOLS="grep,shell" switches built-ins off for one run
+  // without touching either settings file; CUCODE_SETTINGS_SCOPE picks the
+  // write target (global | local).
+  if (process.env.CUCODE_DISABLE_TOOLS) {
+    for (const name of process.env.CUCODE_DISABLE_TOOLS.split(",")) {
+      const tool = name.trim();
+      if (tool) config.toolStates[tool] = false;
+    }
+  }
+  if (process.env.CUCODE_SETTINGS_SCOPE === "global" || process.env.CUCODE_SETTINGS_SCOPE === "local") {
+    config.settingsScope = process.env.CUCODE_SETTINGS_SCOPE;
+  }
 
   return config;
 }
 
-export function saveConfig(config: Config): void {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + "\n", { encoding: "utf8" });
+export function saveConfig(config: Config, cwd: string = process.cwd()): string {
+  const file = settingsFileFor(config, cwd);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { encoding: "utf8" });
+  return file;
 }
 
 
@@ -680,30 +812,30 @@ export interface ConfigFileProblem {
 }
 
 /**
- * The startup check itself: read CONFIG_FILE and describe every problem in
- * user words. null when there is nothing to complain about, including when
- * the file does not exist at all (a first run just uses the defaults).
+ * One settings layer's startup problem: same words for the global file and the
+ * project file, with the layer named so a stopped startup points at the exact
+ * file to open. Null when the file is absent or sound.
  */
-export function configFileProblem(): ConfigFileProblem | null {
-  if (!existsSync(CONFIG_FILE)) return null;
+function configLayerProblem(file: string, layer: string, fallback: string): ConfigFileProblem | null {
+  if (!existsSync(file)) return null;
   let text: string;
   try {
-    text = readFileSync(CONFIG_FILE, "utf8");
+    text = readFileSync(file, "utf8");
   } catch (error) {
     const cause = String((error as Error).message || error);
     return {
-      headline: `the file exists but cannot be read: ${cause}`,
+      headline: `the ${layer} file exists but cannot be read: ${cause}`,
       report: [
-        "cucode stopped at startup: its config file exists but cannot be read.",
+        `cucode stopped at startup: its ${layer} config file exists but cannot be read.`,
         "",
-        `  file:    ${CONFIG_FILE}`,
+        `  file:    ${file}`,
         `  problem: ${cause}`,
         "",
         "  how to fix:",
         "    1. check the file is a normal file you can open (permissions,",
         "       not a folder, not locked by another program).",
         `    2. if it is damaged beyond repair, rename it to ${"\u0060"}config.json.bak${"\u0060"} or delete`,
-        "       it - cucode starts with defaults and recreates it on save.",
+        `       it - cucode ${fallback} and recreates it on save.`,
         "",
         "nothing was started and nothing else was changed.",
       ].join("\n"),
@@ -714,9 +846,9 @@ export function configFileProblem(): ConfigFileProblem | null {
   return {
     headline: problems[0],
     report: [
-      "cucode stopped at startup: its config file cannot be understood.",
+      `cucode stopped at startup: its ${layer} config file cannot be understood.`,
       "",
-      `  file:    ${CONFIG_FILE}`,
+      `  file:    ${file}`,
       "  problem:",
       ...problems.map((p) => `    - ${p}`),
       "",
@@ -725,13 +857,36 @@ export function configFileProblem(): ConfigFileProblem | null {
       '       JSON wants double quotes on every key and value, no comments,',
       "       and no comma after the last entry.",
       "    2. not sure what changed? rename the file (e.g. to config.json.bak)",
-      "       or delete it - cucode then starts from its defaults. your saved",
+      `       or delete it - cucode ${fallback}. your`,
       "       sessions, memory, and history live in other files and stay put.",
       "",
       "nothing was started and nothing else was changed - fix or remove the",
       "file, then run cucode again.",
     ].join("\n"),
   };
+}
+
+/**
+ * The startup check: read both settings layers - the global file, then this
+ * folder's own `.cucode/config.json` - and describe every problem in user
+ * words, first broken file wins. Null when there is nothing to complain about,
+ * including when neither file exists at all (a first run just uses defaults).
+ */
+export function configFileProblem(cwd: string = process.cwd()): ConfigFileProblem | null {
+  const projectFile = projectConfigFile(cwd);
+  const layers: [string, string, string][] = [
+    [CONFIG_FILE, "global", "starts with defaults"],
+  ];
+  // The settings home IS this folder (CUCODE_HOME unset, cwd = home): one
+  // file, one check.
+  if (projectFile !== CONFIG_FILE) {
+    layers.push([projectFile, "project", "falls back to your global settings"]);
+  }
+  for (const [file, layer, fallback] of layers) {
+    const problem = configLayerProblem(file, layer, fallback);
+    if (problem) return problem;
+  }
+  return null;
 }
 
 // The live app config, owned here: ESM import bindings are read-only

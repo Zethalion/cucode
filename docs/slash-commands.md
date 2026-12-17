@@ -95,7 +95,7 @@ See [Cross-session memory](memory.md) for the full subcommand list.
 /actions [show|path|clear]  show, locate, or clear the action log
 /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging
 /status            show current settings
-/tools             list available tools
+/tools             list the built-in tools with their on/off state
 ```
 
 ## Argument rules
@@ -107,5 +107,8 @@ See [Cross-session memory](memory.md) for the full subcommand list.
 - `/compactcfg trigger` must be 1–100.
 - `/key clear` empties the key; `/memory set <id> field=value` accepts only the
   documented fields.
-- Settings that are changed by a command are written to `~/.cucode/config.json`
-  immediately, so they survive a restart.
+- Settings that are changed by a command are written to the settings file at
+  once, so they survive a restart: the machine-wide `~/.cucode/config.json` by
+  default, or this folder's `.cucode/config.json` when the config menu's
+  **Files → Save location** row is set to `local`
+  ([Global and project settings](configuration.md#global-and-project-settings)).

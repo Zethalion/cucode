@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { Config, ShellChoice } from "./config";
+import { toolEnabled, type Config, type ShellChoice } from "./config";
 import { startShell, type ShellJob } from "./shell";
 import { MAX_PARALLEL_TASKS } from "./taskpool";
 
@@ -254,6 +254,35 @@ export const TOOL_DEFINITIONS = [
   },
 ] as const;
 
+/** Every built-in tool name, in registry order. */
+export const BUILTIN_TOOL_NAMES: string[] = TOOL_DEFINITIONS.map((tool) => tool.function.name);
+
+/**
+ * The built-ins to offer the model: everything except the tools switched off in
+ * settings (config menu, Tools tab). MCP servers bring their own enabled flag,
+ * handled where their tools are collected.
+ */
+export function enabledToolDefinitions(config: Config) {
+  return TOOL_DEFINITIONS.filter((tool) => toolEnabled(config, tool.function.name));
+}
+
+/** The built-ins a config switches off, in registry order. */
+export function disabledToolNames(config: Config): string[] {
+  return BUILTIN_TOOL_NAMES.filter((name) => !toolEnabled(config, name));
+}
+
+/**
+ * What a switched-off tool answers when it is called anyway: a sentence for the
+ * model to read, not a stack trace. A model that hallucinates a call for a tool
+ * it was never offered gets this back and changes course.
+ */
+export function toolDisabledMessage(name: string): string {
+  return (
+    `Tool "${name}" is switched off in cucode's settings (config menu, Tools tab), ` +
+    "so it is unavailable this session. Work without it, or ask the user to enable it."
+  );
+}
+
 function truncate(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = "\n… output truncated …\n";
@@ -312,6 +341,12 @@ export async function runTool(
   cwd: string,
   onShellBackground?: (job: ShellJob) => void,
 ): Promise<string> {
+  // The settings' tool switches apply here too, not just to the tool list: a
+  // model that calls a switched-off tool anyway gets words it can act on
+  // instead of the tool's real work.
+  if (!toolEnabled(config, name)) {
+    throw new Error(toolDisabledMessage(name));
+  }
   const args = parseArguments(rawArguments);
   const outputLimit = Math.max(200, config.maxToolOutputChars);
 

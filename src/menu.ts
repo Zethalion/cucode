@@ -10,7 +10,22 @@ import { selection } from "./input";
 
 import { GITHUB_URL, appVersion, buildInfo } from "./about";
 import { estimateContextTokens } from "./api";
-import { CONFIG_FILE, Config, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DiffMode, SKILL_STATES, SkillState, saveConfig } from "./config";
+import { existsSync } from "node:fs";
+import {
+  CONFIG_FILE,
+  Config,
+  ConfigScope,
+  DEFAULT_MAX_STEPS,
+  DEFAULT_MAX_TOOL_CALLS,
+  DiffMode,
+  SKILL_STATES,
+  SkillState,
+  projectConfigFile,
+  projectOverrides,
+  saveConfig,
+  settingsFileFor,
+  toolEnabled,
+} from "./config";
 import { DEBUG_CHANNELS, DebugChannel } from "./debug";
 import { DEBUG_CHANNEL_HINTS } from "./helptext";
 import { Key } from "./keys";
@@ -20,7 +35,7 @@ import { cols, drawNow, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
 import { startContextDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
 import { setAmbiguousWide } from "./text";
-import { TOOL_DEFINITIONS } from "./tools";
+import { TOOL_DEFINITIONS, enabledToolDefinitions } from "./tools";
 import { MemoryManagerState, MenuField, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
@@ -42,9 +57,102 @@ export function mcpToolDefs(): ToolDefinition[] {
   return [...mcpConns.values()].flatMap((c) => mcpToolDefinitions(c));
 }
 
-/** The full tool list for a request: built-ins plus whatever MCP offers. */
+/** The full tool list for a request: the built-ins that are switched on, plus
+ * whatever the connected MCP servers offer. A tool switched off in the config
+ * menu's Tools tab never reaches the model at all. */
 export function allToolDefinitions(): ToolDefinition[] {
-  return [...TOOL_DEFINITIONS, ...mcpToolDefs()];
+  return [...enabledToolDefinitions(config), ...mcpToolDefs()];
+}
+
+/**
+ * What each built-in tool is for, in one line, for the Tools tab. The registry
+ * descriptions run 300+ characters and the hint strip fits about 380, so a
+ * copied description would push the switch explanation out of view; a tool
+ * missing from this map falls back to its own description instead.
+ */
+const TOOL_PURPOSES: Record<string, string> = {
+  read_file: "Read a text file with numbered lines; an image comes back as a measured summary plus a clickable thumbnail.",
+  write_file: "Replace a whole file with new text, creating parent folders as needed.",
+  edit_file: "Swap one exact snippet inside a file for another - the surgical edit.",
+  list_dir: "List the files and folders in a directory.",
+  glob: "Find files by pattern (e.g. **/*.ts) instead of walking the tree.",
+  grep: "Search file contents with a regular expression.",
+  shell: "Run a command in Git Bash or pwsh; slow ones move to the background and report back later.",
+  remember: "Save a durable fact or preference to cross-session memory.",
+  recall: "Search that memory store for records from earlier sessions.",
+  skill: "Load one installed skill's full instructions by exact name.",
+};
+
+/**
+ * Tools-tab rows: one switch per built-in tool in registry order (the label
+ * carries the tool name; saveMenu reads it back from there, like the skill
+ * rows do). Switching a tool off removes it from the request's tool array, so
+ * the model stops seeing it; runTool also refuses it if a model calls the name
+ * anyway, and the system prompt lists what is gone.
+ */
+export function toolMenuFields(): MenuField[] {
+  return TOOL_DEFINITIONS.map((tool): MenuField => ({
+    key: "toolState",
+    label: tool.function.name,
+    value: toolEnabled(config, tool.function.name) ? "on" : "off",
+    cycle: ["on", "off"],
+    hint:
+      `${TOOL_PURPOSES[tool.function.name] ?? tool.function.description} ` +
+      "Space or a click switches it off for every tab: the model is no longer offered the tool, and a call that arrives anyway is refused. External MCP tools have their own switches on the MCP tab; the Files tab picks which settings file this lands in.",
+  }));
+}
+
+/**
+ * Files-tab rows: where settings are written, and the two files that are read.
+ * Both layers always load (the project file wins for the keys it holds); the
+ * switch only picks the destination of a save.
+ */
+export function settingsMenuFields(cwd: string = process.cwd()): MenuField[] {
+  const projectFile = projectConfigFile(cwd);
+  const sameFile = projectFile === CONFIG_FILE;
+  const projectExists = !sameFile && existsSync(projectFile);
+  return [
+    {
+      key: "settingsScope",
+      label: "Save location",
+      value: config.settingsScope,
+      cycle: ["global", "local"],
+      hint: "global: config changes land in the machine-wide file every folder shares. local: they land in this folder's .cucode/config.json, so the project carries its own setup (commit it to share with your team - it holds the API key too, so many gitignore it). Either way both files are always read, the project one winning for the keys it holds.",
+    },
+    {
+      key: "settingsFile",
+      label: "Saves to",
+      value: settingsFileFor(config, cwd),
+      readonly: true,
+      hint: `The file the config menu and the slash commands write right now: the ${config.settingsScope === "local" ? "project file" : "machine-wide file"}.`,
+    },
+    {
+      key: "settingsFile",
+      label: "Global file",
+      value: CONFIG_FILE,
+      readonly: true,
+      hint: existsSync(CONFIG_FILE)
+        ? "The machine-wide settings file, read as the base layer in every folder."
+        : "The machine-wide settings file - not created yet. cucode runs on defaults until you save here.",
+    },
+    {
+      key: "settingsFile",
+      label: "Project file",
+      value: sameFile
+        ? "same as global (this folder is the settings home)"
+        : projectExists
+          ? projectFile
+          : `none - switch Save location to local, or create ${projectFile}`,
+      readonly: true,
+      hint: `This folder's own settings layer, read on top of the global file: whatever keys it holds win here and nowhere else. Currently ${
+        sameFile
+          ? "the same file as the global one"
+          : projectExists
+            ? `present - delete ${projectFile} to drop the project's overrides`
+            : "absent, so the global settings decide everything"
+      }. Tool switches and the model choice are what people usually pin per project.`,
+    },
+  ];
 }
 
 /** One-line status for /mcp and the menu hint. */
@@ -211,6 +319,10 @@ export function openMenu(): void {
         ],
       },
       {
+        name: "Files",
+        fields: settingsMenuFields(),
+      },
+      {
         name: "Context",
         fields: [
           {
@@ -370,6 +482,10 @@ export function openMenu(): void {
             hint: "Open the memory manager: browse, view, create, edit and delete the records that get injected into the prompt. Space or a click opens it; Esc returns here.",
           },
         ],
+      },
+      {
+        name: "Tools",
+        fields: toolMenuFields(),
       },
       {
         name: "Skills",
@@ -1094,6 +1210,29 @@ export function saveMenu(): void {
     }
     skillStates[field.label] = state as SkillState;
   }
+  // Tool rows all share the toolState key; the label carries the tool name
+  // (same trick as the skill rows). The map is written per name and only holds
+  // what differs from the default "on", so the settings file stays readable:
+  // a genuine off switch is recorded, and an explicit "on" survives only where
+  // it has to override a lower settings layer.
+  const toolStates: Record<string, boolean> = {};
+  for (const field of allFields) {
+    if (field.key !== "toolState") continue;
+    const value = field.value.trim().toLowerCase();
+    if (value !== "on" && value !== "off") {
+      menu.notice = `Tool "${field.label}" must be on or off.`;
+      drawNow();
+      return;
+    }
+    if (value === "off") toolStates[field.label] = false;
+    else if (config.toolStates[field.label] === false) toolStates[field.label] = true;
+  }
+  const scopeValue = get("settingsScope").trim().toLowerCase();
+  if (scopeValue !== "global" && scopeValue !== "local") {
+    menu.notice = "Save location must be 'global' or 'local'.";
+    drawNow();
+    return;
+  }
   // MCP rows share the mcpState key; the label carries the connection name.
   // Space flips enabled; the connect/disconnect happens right after the
   // config is saved so the live map and the file agree.
@@ -1150,14 +1289,23 @@ export function saveMenu(): void {
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
   config.skillStates = skillStates;
-  saveConfig(config);
+  config.toolStates = toolStates;
+  config.settingsScope = scopeValue as ConfigScope;
+  const savedTo = saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
   applySystemPrompt(state, true);
   state.tokensUsed = estimateContextTokens(state.messages);
 
   state.menu = null;
-  info(`Config saved to ${CONFIG_FILE}`);
+  info(`Config saved to ${savedTo}`);
+  // A save to the global file cannot outvote this folder's own layer: say which
+  // switches the project file still decides, so "it did not stick" never has to
+  // be discovered by hand.
+  const overridden = config.settingsScope === "global" ? projectOverrides(config) : [];
+  if (overridden.length) {
+    info(`In this folder the project settings still decide: ${overridden.join("; ")}. Edit ${projectConfigFile()} to change that.`);
+  }
   // A new provider may run a different context window: re-probe it.
   if (providerChanged) startContextDetection();
   // MCP switches: connect newly enabled servers, drop disabled ones.

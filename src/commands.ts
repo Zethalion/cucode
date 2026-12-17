@@ -7,7 +7,9 @@ import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
 import { applySystemPrompt, logAction, memoryChanged, memorySavedThisSession, saveCurrentSession, startNewSession, state, systemPromptText } from "./sessions";
 import { estimateContextTokens } from "./api";
-import { CONFIG_FILE, configFileProblem, loadConfig, saveConfig } from "./config";
+import { existsSync } from "node:fs";
+import { CONFIG_FILE, configFileProblem, loadConfig, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
+import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
 import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines, clearActionLog, clearDebugLog, debugCall, debugLines } from "./debug";
 import { McpServerConfig } from "./mcp";
 import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, addMemory, countMemories, deleteMemory, getMemory, listMemories, memoryEvents, memoryPaths, memoryStats, noteMemory, parseMemoryArgs, searchMemories, setMemorySource, setPinned, syncMemoryMd, updateMemory } from "./memory";
@@ -1215,7 +1217,10 @@ export function handleSlash(line: string): void {
           `compact keep: ${config.compactKeepTokens}`,
           `workspace: ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
           `memory: ${config.memoryEnabled ? "on" : "off"} (${countMemories()} entries, ${config.memoryMaxChars} chars)`,
-          `config:     ${CONFIG_FILE}`,
+          `tools off: ${BUILTIN_TOOL_NAMES.filter((name) => !toolEnabled(config, name)).join(", ") || "none"}`,
+          `settings:  ${config.settingsScope === "local" ? "local (this folder)" : "global"} -> ${settingsFileFor(config)}`,
+          `  global layer:  ${CONFIG_FILE}${existsSync(CONFIG_FILE) ? "" : " (absent)"}`,
+          `  project layer: ${projectConfigFile()}${existsSync(projectConfigFile()) ? "" : " (absent)"}`,
         ].join("\n"),
       );
       return;

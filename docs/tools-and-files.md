@@ -13,8 +13,15 @@
 | `shell` | Run a command through Git Bash or pwsh |
 | `remember` | Save a fact, preference, or decision to the cross-session memory store |
 | `recall` | Search the cross-session memory store |
+| `skill` | Load one installed skill's full instructions by exact name |
 
-`/tools` lists them inside the TUI.
+`/tools` lists them inside the TUI, each with its current on/off state. Every
+one of them can be switched off from the config menu's **Tools** tab (or for a
+single run with `CUCODE_DISABLE_TOOLS=grep,shell`): an off tool is left out of
+the request, named as unavailable in the system prompt, and refused if the model
+calls it anyway. See
+[Built-in tool switches](configuration.md#built-in-tool-switches). Tools served
+by an MCP server are separate and toggled per server on the **MCP** tab.
 
 ## How tool calls run
 

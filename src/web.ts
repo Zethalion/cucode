@@ -14,7 +14,7 @@ import {
   type SessionRecord,
 } from "./session";
 import { streamChat, estimateContextTokens, parseContextOverflow, fitMessagesToWindow } from "./api";
-import { runTool, TOOL_DEFINITIONS } from "./tools";
+import { enabledToolDefinitions, runTool } from "./tools";
 import { transcriptToHtml } from "./html";
 import { undoHistory } from "./undo";
 import type { Config } from "./config";
@@ -242,7 +242,7 @@ async function executeTurn(prompt: string): Promise<void> {
           res = await streamChat({
             config,
             messages: st.messages,
-            tools: TOOL_DEFINITIONS,
+            tools: enabledToolDefinitions(config),
             signal: controller.signal,
             onReasoning: (chunk) => broadcast("delta", { kind: "reasoning", text: chunk }),
             onContent: (chunk) => broadcast("delta", { kind: "content", text: chunk }),

@@ -131,6 +131,9 @@ export type MenuFieldKey =
   | "skillsEnabled"
   | "skillsDir"
   | "skillState"
+  | "toolState"
+  | "settingsScope"
+  | "settingsFile"
   | "about";
 
 export interface MenuField {
@@ -2014,12 +2017,20 @@ function renderMenu(
   // Submenu tab row: the active group is highlighted in brackets.
   {
     const labels = menu.groups.map((g, i) => (i === groupIndex ? `[${g.name}]` : g.name));
-    const plain = labels.join("   ");
+    // The tab row has to stay inside the box. Three spaces between labels is
+    // the comfortable default; with many submenus (Tools and Files joined the
+    // original set) the gap is what gives first, because clipping a tab name or
+    // the right border is worse than a tighter row.
+    let gap = "   ";
+    while (gap.length > 1 && displayWidth(labels.join(gap)) > textWidth) {
+      gap = gap.slice(0, -1);
+    }
+    const plain = labels.join(gap);
     const segs = labels
       .map((label, i) =>
         i === groupIndex ? `\x1b[35;1m${label}${RESET}` : `\x1b[90m${label}${RESET}`,
       )
-      .join(`\x1b[90m   ${RESET}`);
+      .join(`\x1b[90m${gap}${RESET}`);
     const pad = Math.max(0, textWidth - displayWidth(plain));
     const bar = showBar ? `\x1b[90m│${RESET} ` : "";
     lines.push(`${padLeft}\x1b[36m│${RESET} ${segs}${" ".repeat(pad)}${bar}\x1b[36m│${RESET}${padRight}`);
@@ -2028,7 +2039,7 @@ function renderMenu(
     let x = left + 3;
     for (let i = 0; i < labels.length; i += 1) {
       regions.push({ row: lines.length - 1, xStart: x, xEnd: x + displayWidth(labels[i]) - 1, group: i, field: -1 });
-      x += displayWidth(labels[i]) + 3;
+      x += displayWidth(labels[i]) + gap.length;
     }
   }
 

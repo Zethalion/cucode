@@ -161,7 +161,8 @@ environment variables, see [Configuration](docs/configuration.md).
 ## Where things are stored
 
 ```text
-~/.cucode/config.json          settings
+~/.cucode/config.json          settings (machine-wide)
+<folder>/.cucode/config.json    settings for one folder, read on top (optional)
 ~/.cucode/memory.db            cross-session memory (sqlite, source of truth)
 ~/.cucode/MEMORY.md            generated memory snapshot
 ~/.cucode/sessions/            session snapshots and per-session logs
