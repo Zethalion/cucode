@@ -387,6 +387,16 @@ export function handleTranscriptClick(x: number, y: number): void {
         (x >= candidate.xStart &&
           (candidate.xEnd === undefined || x <= candidate.xEnd))),
   );
+  // The stats popup swallows every click: inside the box they stay
+  // inert (so its text can be selected and copied), outside it close it.
+  if (state.statsPopup) {
+    if (!region?.statsBox) {
+      state.statsPopup = false;
+      drawNow();
+    }
+    return;
+  }
+
   if (!region) {
     // A click outside an open picker dismisses it; a click in the shell
     // output pane closes the pane and shows the conversation again.
@@ -420,6 +430,13 @@ export function handleTranscriptClick(x: number, y: number): void {
   if (shellPick) {
     // Any other click while the picker is open just dismisses it.
     shellPick = null;
+    drawNow();
+    return;
+  }
+
+  // The ctx readout is a button: clicking opens the stats popup.
+  if (region.ctxStats) {
+    state.statsPopup = true;
     drawNow();
     return;
   }

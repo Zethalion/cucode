@@ -313,6 +313,15 @@ export function handleKey(key: Key): void {
     }
   }
 
+  // The stats window stays passive: it holds only the Esc key, so typing,
+  // submitting and scrolling keep working while it is up; its text rides
+  // on the transcript's own select-and-copy machinery.
+  if (state.statsPopup && key.kind === "esc") {
+    state.statsPopup = false;
+    drawNow();
+    return;
+  }
+
   // Only now — with every open window dismissed and none of them holding the
   // keyboard — does ESC belong to the conversation: during streaming it arms
   // the two-stage stop. The confirm prompt stays first because it is a modal

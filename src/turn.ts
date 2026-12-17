@@ -17,6 +17,7 @@ import { getMemory, setMemorySource } from "./memory";
 import { allToolDefinitions, mcpConns } from "./menu";
 import { applyProfile, profileForModel } from "./modelProfiles";
 import { parseSuggestions } from "./pickers";
+import { appendTurnSample } from "./stats";
 import { detectProviderModel } from "./provider";
 import { redactSecrets } from "./redact";
 import { addEntry, bumpTranscript, drawNow, popupBudget, requestRender } from "./render";
@@ -812,6 +813,34 @@ export async function runTurn(st: AppState = state): Promise<void> {
         (result.usage?.prompt_tokens !== undefined && ttftMs && ttftMs > 0
           ? (result.usage.prompt_tokens / ttftMs) * 1000
           : null);
+
+      // Feed the ctx stats popup: engine timings when the provider reports
+      // them, our own measurements otherwise. The cache share rides in
+      // whatever shape the provider chose to send it.
+      {
+        const u = result.usage;
+        const cachedToks =
+          u?.prompt_tokens_details?.cached_tokens ?? u?.prompt_cache_tokens ?? null;
+        const decodeMs =
+          result.timings?.predictedMs ??
+          (st.firstTokenAt !== null ? performance.now() - st.firstTokenAt : null);
+        appendTurnSample(st, {
+          at: Date.now(),
+          promptTokens: u?.prompt_tokens ?? null,
+          completionTokens: u?.completion_tokens ?? finalTokens,
+          promptMs: result.timings?.promptMs ?? ttftMs,
+          decodeMs,
+          ttftMs,
+          prefillTps: st.prefillSpeed,
+          decodeTps: result.timings?.predictedPerSecond ?? st.speed,
+          cacheHit:
+            u?.prompt_cache_hit_ratio ??
+            (u?.prompt_tokens && cachedToks != null && cachedToks > 0
+              ? Math.min(1, cachedToks / u.prompt_tokens)
+              : null),
+          cachedTokens: cachedToks,
+        });
+      }
 
       if (result.toolCalls.length === 0) {
         const parsed = parseSuggestions(result.content);

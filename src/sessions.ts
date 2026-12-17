@@ -48,6 +48,8 @@ export function createState(name?: string): AppState {
     history: [],
     historyIndex: 0,
     slashCycle: null,
+    statsPopup: false,
+    turnSamples: [],
     session: createSession(name),
     menu: null,
     confirm: null,

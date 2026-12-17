@@ -49,6 +49,7 @@ export const SLASH_COMMANDS = [
   "key",
   "shell",
   "maxctx",
+  "stats",
   "reasoning",
   "think",
   "shellmode",

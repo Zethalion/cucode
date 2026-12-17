@@ -2,6 +2,7 @@ import { handleKey } from "./dispatch";
 import { headerTabs, state, tabScroll, tabs } from "./sessions";
 import { runTurn, runningShellJobCount, shellJobs } from "./turn";
 import { selection, shellPick, speedMode } from "./input";
+import { buildStatsRows } from "./stats";
 // (phase 7) moved to input.ts:
 // The TUI screen layer: transcript windowing and its render cache, the
 // status-row notice, the graphics capability probe, and the frame
@@ -502,6 +503,7 @@ export function drawNow(): void {
     tabs: headerTabs(),
     tabScroll,
     sessionPopup: state.sessionPopup,
+    statsRows: state.statsPopup ? buildStatsRows(state) : null,
     undoPopup: state.undoPopup,
     memoryPopup: state.memoryPopup,
     promptEdit: state.promptEdit,

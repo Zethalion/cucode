@@ -185,6 +185,7 @@ import {
   type TranscriptRender,
 } from "./ui";
 import { decodeKeys, type Key } from "./keys";
+import type { TurnSample } from "./stats";
 import {
   displayWidth,
   nextCluster,
@@ -298,6 +299,10 @@ export interface AppState {
   imagePopup: { path: string; crop: ImageCrop | null; zoom: number; cx: number; cy: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup: SessionPopupState | null;
+  /** Session stats popup, opened by clicking the status row's ctx segment. */
+  statsPopup: boolean;
+  /** Per-request performance samples feeding the stats popup (capped ring). */
+  turnSamples: TurnSample[];
   /** /undo history picker: pick a prompt turn to roll back to or fork at. */
   undoPopup: UndoPopupState | null;
   abort: AbortController | null;

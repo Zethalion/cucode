@@ -1,0 +1,185 @@
+// Session statistics: per-request performance samples and the text rows
+// behind the ctx status-bar popup. The turn loop records one sample per
+// finished request (provider timings when present, our measurements
+// otherwise); everything here is pure computation with no state or
+// rendering, so it stays testable on its own.
+
+export interface TurnSample {
+  /** Wall-clock ms at request completion (Date.now). */
+  at: number;
+  /** Prompt tokens as reported by the provider. */
+  promptTokens: number | null;
+  /** Completion tokens as reported by the provider. */
+  completionTokens: number | null;
+  /** Prefill duration in ms: the engine's prompt_ms, else measured TTFT. */
+  promptMs: number | null;
+  /** Decode duration in ms: the engine's predicted_ms, else measured. */
+  decodeMs: number | null;
+  /** Measured time to first token, ms. */
+  ttftMs: number | null;
+  /** Prefill throughput in tok/s: engine prompt_per_second, else derived. */
+  prefillTps: number | null;
+  /** Decode throughput in tok/s: engine predicted_per_second, else measured. */
+  decodeTps: number | null;
+  /** Share of the prompt served from the provider's prefix cache, 0..1. */
+  cacheHit: number | null;
+  /** Absolute cached prompt tokens, when the provider reports a count. */
+  cachedTokens: number | null;
+}
+
+/** Longest per-tab sample list kept; the oldest entries roll off the front. */
+const SAMPLE_CAP = 500;
+
+/** Record one finished request; trims to the newest SAMPLE_CAP samples. */
+export function appendTurnSample(
+  st: { turnSamples: TurnSample[] },
+  sample: TurnSample,
+): void {
+  st.turnSamples.push(sample);
+  if (st.turnSamples.length > SAMPLE_CAP) st.turnSamples.shift();
+}
+
+export interface StatSummary {
+  count: number;
+  windowMs: number;
+  avgPrefill: number | null;
+  peakPrefill: number | null;
+  avgDecode: number | null;
+  peakDecode: number | null;
+  avgTotal: number | null;
+  peakTotal: number | null;
+  avgTtft: number | null;
+  maxTtft: number | null;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  lastCacheHit: number | null;
+  avgCacheHit: number | null;
+}
+
+function avg(values: (number | null)[]): number | null {
+  let sum = 0;
+  let n = 0;
+  for (const v of values) {
+    if (v !== null && Number.isFinite(v)) {
+      sum += v;
+      n += 1;
+    }
+  }
+  return n > 0 ? sum / n : null;
+}
+
+function peak(values: (number | null)[]): number | null {
+  let best: number | null = null;
+  for (const v of values) {
+    if (v !== null && Number.isFinite(v) && (best === null || v > best)) best = v;
+  }
+  return best;
+}
+
+/** Average and peak figures over the recorded request samples. */
+export function summarizeTurnStats(samples: TurnSample[]): StatSummary {
+  const prefill: (number | null)[] = [];
+  const decode: (number | null)[] = [];
+  const total: (number | null)[] = [];
+  const ttft: (number | null)[] = [];
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cachedTokens = 0;
+  let lastCacheHit: number | null = null;
+  let hitSum = 0;
+  let hitCount = 0;
+  for (const s of samples) {
+    prefill.push(s.prefillTps);
+    decode.push(s.decodeTps);
+    ttft.push(s.ttftMs);
+    const pt = s.promptTokens ?? 0;
+    const ct = s.completionTokens ?? 0;
+    promptTokens += pt;
+    completionTokens += ct;
+    if (s.cachedTokens !== null && s.cachedTokens > 0) cachedTokens += s.cachedTokens;
+    const ms = (s.promptMs ?? s.ttftMs ?? 0) + (s.decodeMs ?? 0);
+    total.push(ms > 0 && pt + ct > 0 ? ((pt + ct) / ms) * 1000 : null);
+    if (s.cacheHit !== null && Number.isFinite(s.cacheHit)) {
+      lastCacheHit = s.cacheHit;
+      hitSum += s.cacheHit;
+      hitCount += 1;
+    }
+  }
+  // Prefer the token-weighted session hit rate when absolute counts exist;
+  // providers that only report a ratio fall back to the plain average.
+  const weighted =
+    promptTokens > 0 && cachedTokens > 0
+      ? Math.min(1, cachedTokens / promptTokens)
+      : null;
+  const first = samples[0]?.at ?? 0;
+  const last = samples[samples.length - 1]?.at ?? 0;
+  return {
+    count: samples.length,
+    windowMs: samples.length > 1 ? Math.max(0, last - first) : 0,
+    avgPrefill: avg(prefill),
+    peakPrefill: peak(prefill),
+    avgDecode: avg(decode),
+    peakDecode: peak(decode),
+    avgTotal: avg(total),
+    peakTotal: peak(total),
+    avgTtft: avg(ttft),
+    maxTtft: peak(ttft),
+    promptTokens,
+    completionTokens,
+    cachedTokens,
+    lastCacheHit,
+    avgCacheHit: weighted ?? (hitCount > 0 ? hitSum / hitCount : null),
+  };
+}
+
+const tpsText = (v: number | null): string =>
+  v === null ? "—" : `${Math.round(v).toLocaleString("en-US")} t/s`;
+const msText = (v: number | null): string =>
+  v === null
+    ? "—"
+    : v >= 1000
+      ? `${(v / 1000).toFixed(2)} s`
+      : `${Math.round(v)} ms`;
+const numText = (v: number | null): string =>
+  v === null || !Number.isFinite(v) ? "—" : Math.round(v).toLocaleString("en-US");
+const pctText = (v: number | null): string =>
+  v === null ? "—" : `${Math.round(v * 100)}%`;
+const spanText = (ms: number): string => {
+  if (ms <= 0) return "—";
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+};
+
+const statRow = (label: string, value: string): string =>
+  `${label}:`.padEnd(14) + value.padStart(11);
+
+/**
+ * Plain-text stats lines for the popup: request count, session span,
+ * average and peak prefill, decode and combined throughput, first-token
+ * latency, token sums and prefix-cache hit rates. Rendered as ordinary
+ * screen rows, so the window's text is drag-selectable and copyable.
+ */
+export function buildStatsRows(st: {
+  turnSamples: TurnSample[];
+  tokensUsed: number;
+}): string[] {
+  const s = summarizeTurnStats(st.turnSamples);
+  return [
+    statRow("requests", numText(s.count)),
+    statRow("span", spanText(s.windowMs)),
+    statRow("prefill avg", tpsText(s.avgPrefill)),
+    statRow("prefill peak", tpsText(s.peakPrefill)),
+    statRow("decode avg", tpsText(s.avgDecode)),
+    statRow("decode peak", tpsText(s.peakDecode)),
+    statRow("total avg", tpsText(s.avgTotal)),
+    statRow("total peak", tpsText(s.peakTotal)),
+    statRow("1st tok avg", msText(s.avgTtft)),
+    statRow("1st tok max", msText(s.maxTtft)),
+    statRow("prompt tok", numText(s.promptTokens)),
+    statRow("compl tok", numText(s.completionTokens)),
+    statRow("cache last", pctText(s.lastCacheHit)),
+    statRow("cache avg", pctText(s.avgCacheHit)),
+    statRow("ctx used", numText(st.tokensUsed)),
+  ];
+}

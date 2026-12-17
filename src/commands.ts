@@ -46,6 +46,7 @@ export function handleSlash(line: string): void {
           "  /key <key|clear>   set or clear the API key",
           "  /shell <bash|pwsh> set the tool shell",
           "  /maxctx <n>        set the maximum context size",
+          "  /stats             session stats popup (speed, cache hits)",
           "  /reasoning include|exclude  include or exclude reasoning in context",
           "  /think show|hide    show or hide reasoning in the transcript",
           "  /nick <name|reset>  label for your messages in the chat",
@@ -1175,6 +1176,11 @@ export function handleSlash(line: string): void {
         saveConfig(config);
         info("System prompt updated.");
       }
+      return;
+
+    case "stats":
+      state.statsPopup = true;
+      drawNow();
       return;
 
     case "status":

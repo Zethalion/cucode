@@ -46,6 +46,10 @@ export interface ClickRegion {
   entryIndex: number;
   /** Set on the status row's tok/s segment: clicking toggles live/avg. */
   speedToggle?: boolean;
+  /** Set on the status row's ctx segment: clicking opens the stats window. */
+  ctxStats?: boolean;
+  /** True on the stats window's own rows: clicks inside stay inert. */
+  statsBox?: boolean;
   /** Set on the job strip's "clear completed" chip: sweeps finished jobs. */
   jobClear?: boolean;
   /** Set on the status row's shell segment: clicking opens the shell picker. */
@@ -300,6 +304,8 @@ export interface ScreenState {
   memoryPopup?: MemoryManagerState | null;
   /** System-prompt edit window, layered over the config menu. */
   promptEdit?: PromptEditorState | null;
+  /** Session stats window rows (plain text); null when the window is closed. */
+  statsRows?: string[] | null;
   /** Header tab strip: open sessions + running shell subtasks. */
   tabs?: TabInfo[];
   /** First visible tab when the strip overflows the width. */
@@ -1517,6 +1523,43 @@ export function renderShellPick(
     `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
   ];
   return { lines, left, width };
+}
+
+/**
+ * Session stats window: a plain-text box centered over blank rows, drawn
+ * like the pickers. Every row is an ordinary screen line, so drag-select
+ * and right-click-copy keep working over the numbers untouched.
+ */
+export function renderStatsPopup(
+  rowsText: string[],
+  cols: number,
+): { lines: string[]; left: number; width: number } {
+  const width = Math.max(29, Math.min(31, cols - 4));
+  const inner = width - 4;
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const padL = " ".repeat(left);
+  const padR = " ".repeat(Math.max(0, cols - left - width));
+  const title = " session stats ";
+  const rowLine = (text: string, color: string): string => {
+    const clipped = fitVisible(text, inner);
+    const pad = Math.max(0, inner - visibleLength(clipped));
+    return (
+      padL + "\x1b[36m│\x1b[0m " + color + clipped + " ".repeat(pad) + RESET + " \x1b[36m│\x1b[0m" + padR
+    );
+  };
+  const box: string[] = [
+    padL +
+      "\x1b[36m┌─" +
+      title +
+      "─".repeat(Math.max(0, width - 4 - title.length)) +
+      "─┐\x1b[0m" +
+      padR,
+  ];
+  for (const text of rowsText) box.push(rowLine(text, "\x1b[97m"));
+  box.push(rowLine("", "\x1b[90m"));
+  box.push(rowLine("Esc or click outside", "\x1b[90m"));
+  box.push(padL + "\x1b[36m└" + "─".repeat(width - 2) + "┘\x1b[0m" + padR);
+  return { lines: box, left, width };
 }
 
 function renderStatus(state: ScreenState, cols: number): string {
@@ -2874,6 +2917,42 @@ export function renderScreen(state: ScreenState): {
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
+  // Session stats window: centered like the pickers; its rows carry a
+  // statsBox hit region so clicks inside stay inert (text stays
+  // selectable) while any click outside the box closes it.
+  if (state.statsRows) {
+    const pop = renderStatsPopup(state.statsRows, cols);
+    const area = Math.max(1, rows - 2);
+    const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
+    for (const line of pop.lines) {
+      if (lines.length < rows - 1) lines.push(line);
+    }
+    while (lines.length < rows - 1) lines.push("");
+
+    const statsRegions: ClickRegion[] = [];
+    for (let i = 0; i < pop.lines.length; i += 1) {
+      const screenRow = 1 + top + i + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      statsRegions.push({
+        start: screenRow,
+        end: screenRow,
+        xStart: pop.left + 1,
+        xEnd: pop.left + pop.width,
+        entryIndex: -1,
+        statsBox: true,
+      });
+    }
+    lines.push(renderStatus(state, cols));
+    return {
+      lines,
+      cursorRow: rows - 1,
+      cursorCol: 1,
+      clickRegions: [...headerRegions, ...statsRegions],
+      scrollbar: null,
+    };
+  }
+
   const suggestionPopup =
     !state.filePopup && state.suggestions
       ? renderSuggestionPopup(state.suggestions, cols, rows)
@@ -3049,7 +3128,16 @@ export function renderScreen(state: ScreenState): {
       speedToggle: true,
     });
     const sep = displayWidth("  ·  ");
-    const shellStart = 1 + displayWidth(segs.speed) + sep + displayWidth(segs.ctx) + sep;
+    const ctxStart = 1 + displayWidth(segs.speed) + sep;
+    clickRegions.push({
+      start: row,
+      end: row,
+      xStart: ctxStart,
+      xEnd: ctxStart + displayWidth(segs.ctx) - 1,
+      entryIndex: -1,
+      ctxStats: true,
+    });
+    const shellStart = ctxStart + displayWidth(segs.ctx) + sep;
     clickRegions.push({
       start: row,
       end: row,

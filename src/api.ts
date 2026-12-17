@@ -7,6 +7,12 @@ export interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
+  /** Prefix-cache share of the prompt, 0..1 (DeepSeek-style report). */
+  prompt_cache_hit_ratio?: number;
+  /** Prompt tokens served from cache (DeepSeek-style absolute count). */
+  prompt_cache_tokens?: number;
+  /** OpenAI-style detail block; some servers report the count only here. */
+  prompt_tokens_details?: { cached_tokens?: number };
 }
 
 export interface ToolCall {
