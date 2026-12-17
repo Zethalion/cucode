@@ -67,6 +67,21 @@ CUCODE_DEBUG=1
 CUCODE_DEBUG_CHANNELS=api,tool,queue
 ```
 
+### Why a generation ended (the `api` channel)
+
+Every response event carries the engine's own verdict as `finishReason`:
+
+```text
+finishReason: stop      the model finished its channel by itself
+finishReason: length    a token cap cut it mid-word
+finishReason: null      the provider never said (absence, never a guess)
+```
+
+Together with `loopAborted` (a guard stopped the stream) and `abortedByUser`
+(Esc), this is the evidence line for the 'was the cut-off cucode or the
+model?' question: a `stop` on text that ends mid-sentence means the model
+moved on - its habit on these local serves - not that anything truncated it.
+
 ## Redaction
 
 API keys and bearer tokens are stripped from logged output and from the
