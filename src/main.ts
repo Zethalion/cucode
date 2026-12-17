@@ -105,6 +105,7 @@ import {
 } from "./session";
 import { startWebServer } from "./web";
 import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
+import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startContextDetection, startSpeedWorker, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -215,7 +216,7 @@ interface ConfirmState {
 // model call may refine it), "model" = titled by the model, "manual" = user
 // renamed it (auto stops).
 
-interface AppState {
+export interface AppState {
   /** Unique id; keys the transcript render cache so tabs never collide. */
   uid: number;
   entries: Entry[];
@@ -339,7 +340,7 @@ interface AppState {
   sessionMemoryIds: number[];
 }
 
-let config: Config = loadConfig();
+export let config: Config = loadConfig();
 
 // Live two-way config sync: cucode web (or a hand edit) writing the same
 // file is adopted here within two seconds, no restart. Comparing serialized
@@ -513,7 +514,7 @@ function createState(name?: string): AppState {
 // Open tabs: each holds a full AppState. `state` always points at the active
 // one; async turn code captures its own tab (`st`) so background tabs keep
 // receiving their streams after a switch.
-const tabs: AppState[] = [createState()];
+export const tabs: AppState[] = [createState()];
 let activeTab = 0;
 // First visible tab when the header strip overflows the terminal width;
 // the ◀/▶ arrows move it. Pure view state, shared by all tabs.
@@ -531,7 +532,7 @@ let speedMode: "avg" | "live" = "avg";
 // Open tool-shell picker (index 0 = Git Bash, 1 = PowerShell), opened by
 // clicking the status row's shell segment. Global: config.shell is global.
 let shellPick: { index: number } | null = null;
-let state: AppState = tabs[activeTab];
+export let state: AppState = tabs[activeTab];
 
 setMemorySource(state.session.name);
 applySystemPrompt();
@@ -1809,7 +1810,7 @@ function graphicsTransmit(key: string, data: PixelData | null): void {
   }
 }
 
-function drawNow(): void {
+export function drawNow(): void {
   if (renderTimer) {
     clearTimeout(renderTimer);
     renderTimer = null;
@@ -2037,7 +2038,7 @@ function drawInputOnly(): void {
   drawNow();
 }
 
-function requestRender(): void {
+export function requestRender(): void {
   if (renderTimer) return;
   renderTimer = setTimeout(() => {
     renderTimer = null;
@@ -2054,128 +2055,8 @@ function requestRender(): void {
  * each finished request in with the provider's exact timings), so it computes
  * that one figure itself with `sessionAverage`.
  */
-let speedWorker: Worker | null = null;
-let speedWorkerBroken = false;
-// The tab whose turn is currently feeding the speed worker; samples land on
-// it even after the user switches tabs.
-let speedTarget: AppState | null = null;
-// The tab that owned the most recent turn. The worker's closing update is
-// processed on a later tick than the turn's `finally` block, by which time
-// speedTarget is already cleared, so the final numbers land here instead.
-let lastSpeedTarget: AppState | null = null;
 
-function startSpeedWorker(): void {
-  if (speedWorker || speedWorkerBroken) return;
-  try {
-    const worker = new Worker(new URL("./speedworker.ts", import.meta.url));
-    worker.on("message", (update: { speed: number; realtime: number; final: boolean }) => {
-      // Final values still apply after the turn ends: the worker's closing
-      // update is processed after the turn's `finally` block cleared
-      // speedTarget, so it lands on the tab that owned the turn. Interim
-      // updates only apply while that turn is still streaming.
-      const target = update.final ? speedTarget ?? lastSpeedTarget : speedTarget;
-      if (!target || (!target.streaming && !update.final)) return;
-      // The provider's own decode rate beats our estimate-based one.
-      if (!target.speedFromEngine) target.speed = update.speed;
-      target.speedLive = update.realtime;
-      if (target === state) requestRender();
-    });
-    worker.on("error", () => {
-      speedWorkerBroken = true;
-      if (speedWorker === worker) speedWorker = null;
-      worker.terminate().catch(() => {});
-    });
-    worker.on("exit", () => {
-      if (speedWorker === worker) speedWorker = null;
-    });
-    const maybeUnref = worker as unknown as { unref?: () => void };
-    if (typeof maybeUnref.unref === "function") maybeUnref.unref();
-    speedWorker = worker;
-  } catch {
-    speedWorkerBroken = true;
-  }
-}
-
-/** Ask the worker to flush its last sample and exit; terminate is the backstop. */
-function stopSpeedWorker(): void {
-  const worker = speedWorker;
-  speedWorker = null;
-  if (!worker) return;
-  try {
-    worker.postMessage({ stop: true });
-  } catch {
-    worker.terminate().catch(() => {});
-    return;
-  }
-  const guard = setTimeout(() => worker.terminate().catch(() => {}), 500);
-  const maybeUnref = guard as unknown as { unref?: () => void };
-  if (typeof maybeUnref.unref === "function") maybeUnref.unref();
-}
-
-/**
- * Push a speed sample to the worker (per-request + live figures) and refresh
- * the session average on this thread. `tokens` defaults to the request's
- * running estimate; the final sample passes the provider's exact count.
- */
-function postSpeedSample(final: boolean, st: AppState = state, tokens: number = st.outputTokens): void {
-  if (st.firstTokenAt === null) return;
-  const elapsedMs = performance.now() - st.firstTokenAt;
-
-  if (speedWorker) {
-    try {
-      speedWorker.postMessage({ tokens, elapsedMs, seq: st.stepIndex, final });
-    } catch {
-      speedWorkerBroken = true;
-      stopSpeedWorker();
-    }
-  }
-
-  // The session average is main-thread math: only this thread owns the
-  // session totals (and folds the provider's exact timings into them), so
-  // the worker's per-request numbers can never clobber it. One division per
-  // sample is negligible; the redraw stays throttled by requestRender.
-  st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, tokens, elapsedMs);
-
-  if (speedWorker) return;
-
-  const computed = tokens / Math.max(0.05, elapsedMs / 1000);
-  st.speed = computed;
-  st.speedLive = computed;
-  if (!final) requestRender();
-}
-
-/**
- * Fold the finished provider request into the session speed totals, so the
- * status bar's avg readout is a statistic over the whole session instead of
- * the last request: every generated token over the total time the model
- * spent generating. The engine's own numbers win when it reports them (exact
- * decode time); otherwise the measured first-token-to-last-token window and
- * our token estimate are used. Requests that only streamed a tool call never
- * fire onContent, so the stream's first delta is the fallback window start.
- * Tool rounds, prefill and idle time stay out of the denominator on purpose.
- */
-function foldRequestSpeed(
-  st: AppState,
-  tokens: number,
-  timings?: ProviderTimings,
-  firstDeltaAt?: number,
-): void {
-  if (st.speedCommitted || tokens <= 0) return;
-  const windowStart = st.firstTokenAt ?? firstDeltaAt ?? null;
-  const decodeMs =
-    timings?.predictedMs && timings.predictedMs > 0
-      ? timings.predictedMs
-      : windowStart !== null
-        ? performance.now() - windowStart
-        : 0;
-  if (decodeMs <= 0) return;
-  st.speedCommitted = true;
-  st.genTokensTotal += tokens;
-  st.inferMsTotal += decodeMs;
-  st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, 0, 0);
-}
-
-function info(text: string): void {
+export function info(text: string): void {
   // Short one-line notices trail the status readout in yellow. Anything the
   // status row cannot show whole — multi-line command output (/help, /status,
   // /sessions ...) or a line longer than the terminal — goes to the chat
@@ -2200,50 +2081,12 @@ function chatNote(text: string, st: AppState = state): void {
 
 // Release-update state for the About panel: checked once at startup, then
 // refreshed whenever the menu opens while a check is not already running.
-let updateCheck: { status: "checking" | "current" | "newer" | "none" | "failed" } = {
-  status: "checking",
-};
-let updateLatest = "";
-
-function updateText(): string {
-  switch (updateCheck.status) {
-    case "checking":
-      return "checking GitHub…";
-    case "current":
-      return `up to date (v${updateLatest || appVersion()})`;
-    case "newer":
-      return `NEW v${updateLatest} (you have v${appVersion()})`;
-    case "none":
-      return "no releases published yet";
-    case "failed":
-      return "check failed (offline?)";
-  }
-}
 
 /**
  * Ask the provider what context window the model was actually loaded with
  * and adopt it as maxContext. Silent when the server does not expose it
  * (remote APIs, offline): the configured value stays as-is.
  */
-function startContextDetection(): void {
-  const probedUrl = config.providerUrl;
-  void detectContextSize(probedUrl).then((size) => {
-    // The URL may have moved on while the probe was in flight.
-    if (!size || config.providerUrl !== probedUrl) return;
-    if (size === config.maxContext) return;
-    config.maxContext = size;
-    saveConfig(config);
-    state.tokensUsed = estimateContextTokens(state.messages);
-    // A menu left open shows the detected number instead of the old one.
-    const field = state.menu?.groups
-      .flatMap((g) => g.fields)
-      .find((f) => f.key === "maxContext");
-    if (field) field.value = String(size);
-    info(`Context size detected from provider: ${size} tokens.`);
-    drawNow();
-  });
-  startModelDetection();
-}
 
 /**
  * Ask the provider which model it actually serves and adopt that id, so a
@@ -2251,7 +2094,7 @@ function startContextDetection(): void {
  * baked-in default name. Only the untouched default (or an empty model)
  * is replaced: a model picked by hand stays until the user changes it.
  */
-function startModelDetection(force = false): Promise<string | null> {
+export function startModelDetection(force = false): Promise<string | null> {
   const probedUrl = config.providerUrl;
   return detectProviderModel(probedUrl).then((name) => {
     if (!name || config.providerUrl !== probedUrl) return null;
@@ -2390,25 +2233,6 @@ function connectMcpAll(): void {
   }
 }
 
-function startUpdateCheck(): void {
-  updateCheck = { status: "checking" };
-  void fetchLatestRelease().then((result) => {
-    if (result.status === "none") {
-      // Reachable but nothing published: a fact, not a failure.
-      updateCheck = { status: "none" };
-    } else if (result.status === "error") {
-      updateCheck = { status: "failed" };
-    } else {
-      updateLatest = result.tag.replace(/^v/, "");
-      updateCheck = { status: isNewer(updateLatest, appVersion()) ? "newer" : "current" };
-    }
-    // A menu left open while the answer arrives shows it right away.
-    const about = state.menu?.groups.find((g) => g.name === "About");
-    const field = about?.fields.find((f) => f.label === "Updates");
-    if (field) field.value = updateText();
-    if (state.menu) drawNow();
-  });
-}
 
 /**
  * Rows for the config menu's Skills tab: the master switch, the two scan
@@ -3770,8 +3594,8 @@ function cleanup(): void {
   for (const t of tabs) saveCurrentSession(t);
   saveTabLayout();
 
-  const worker = speedWorker;
-  speedWorker = null;
+  const worker = takeSpeedWorker();
+
   worker?.terminate().catch(() => {});
 
   // External MCP servers: stdio children die with us, pending calls fail.
@@ -6835,8 +6659,8 @@ async function runTurn(st: AppState = state): Promise<void> {
   st.prefillSpeed = null;
   st.stepIndex = 0;
   st.requestStartAt = null;
-  speedTarget = st;
-  lastSpeedTarget = st;
+  armSpeedTargets(st);
+
   startSpeedWorker();
 
   logAction("turn_start", {
@@ -7334,7 +7158,7 @@ async function runTurn(st: AppState = state): Promise<void> {
     st.escPending = false;
     st.abort = null;
     st.confirm = null;
-    if (speedTarget === st) speedTarget = null;
+  clearSpeedTargetIfOwned(st);
     stopSpeedWorker();
     drawNow();
     saveCurrentSession(st);
