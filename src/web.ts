@@ -217,6 +217,12 @@ async function executeTurn(prompt: string): Promise<void> {
 
   const controller = new AbortController();
   turn = { controller, steps: 0 };
+  // Same guardrails the TUI loop enforces: the provider here is prone to
+  // echoing phantom tool calls after a finished answer, and without these
+  // a single reply can burn the whole step budget re-running itself.
+  const repeatCounts = new Map<string, number>();
+  let toolCallCount = 0;
+  let stopReason = "";
   const limit =
     config.maxSteps === -1 || config.maxSteps === 0 ? Infinity : config.maxSteps;
   sendMeta();
@@ -253,6 +259,15 @@ async function executeTurn(prompt: string): Promise<void> {
           });
         }
       }
+      if (res.loopAborted) {
+        addEntry(st, {
+          kind: "info",
+          text:
+            (res.attempt ?? 1) > 1
+              ? "Generation guard fired again after one retry; keeping the partial answer."
+              : "Generation guard fired (" + res.loopAborted + "); generation stopped."
+        });
+      }
       if (res.usage?.prompt_tokens) {
         enginePrompt.set(st.id, { tokens: res.usage.prompt_tokens, messages: requestLength });
       }
@@ -268,6 +283,22 @@ async function executeTurn(prompt: string): Promise<void> {
       } as ChatMessage);
       if (!callList.length) break;
       for (const call of callList) {
+        if (stopReason) break;
+        if (config.maxToolCalls > 0 && toolCallCount >= config.maxToolCalls) {
+          stopReason = "Stopped after " + config.maxToolCalls + " tool calls.";
+          addEntry(st, { kind: "info", text: stopReason });
+          break;
+        }
+        const signature = call.function.name + String.fromCharCode(0) + (call.function.arguments || "{}");
+        const repeats = repeatCounts.get(signature) ?? 0;
+        if (repeats >= config.maxRepeatedCalls) {
+          stopReason =
+            "Stopped after repeated tool call: " + call.function.name + "(...).";
+          addEntry(st, { kind: "info", text: stopReason });
+          break;
+        }
+        repeatCounts.set(signature, repeats + 1);
+        toolCallCount += 1;
         broadcast("delta", {
           kind: "tool",
           text: `${call.function.name} ${call.function.arguments}`,
@@ -290,6 +321,7 @@ async function executeTurn(prompt: string): Promise<void> {
           tool_call_id: call.id,
           name: call.function.name,
         } as ChatMessage);
+      if (stopReason) break;
       }
     }
   } catch (error) {
