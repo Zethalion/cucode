@@ -1,4 +1,5 @@
-import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML } from "./dsml";
+import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, type DSMLParseResult } from "./dsml";
+import { dsmlWireEnabled } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
 
@@ -349,7 +350,9 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const rawContent = typeof message.content === "string" ? message.content : "";
   const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
 
-  const parsedContent = extractDSMLToolCalls(rawContent);
+  const parsedContent: DSMLParseResult = dsmlWireEnabled(options.config.model)
+    ? extractDSMLToolCalls(rawContent)
+    : { toolCalls: [], text: rawContent, tags: 0 };
   const parsedReasoning = stripDSML(rawReasoning);
 
   if (parsedContent.text) options.onContent?.(parsedContent.text);
@@ -473,7 +476,9 @@ function logSanitize(config: Config, droppedCalls: number, tags: number): void {
 
 /** Fold a finished (or watchdog-truncated) stream into a StreamResult. */
 function finalizeStream(state: StreamState, config: Config): StreamResult {
-  const parsedContent = extractDSMLToolCalls(state.rawContent);
+  const parsedContent: DSMLParseResult = dsmlWireEnabled(config.model)
+    ? extractDSMLToolCalls(state.rawContent)
+    : { toolCalls: [], text: state.rawContent, tags: 0 };
   const reasoningResult = state.reasoningFilter.flush();
 
   const providerCalls = Array.from(state.toolCalls.values())
@@ -584,13 +589,14 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       if (!reader) throw new Error("Provider returned no response body");
 
       const decoder = new TextDecoder();
+      const dsml = dsmlWireEnabled(config.model);
       const state: StreamState = {
         rawContent: "",
         rawReasoning: "",
         usage: undefined,
         toolCalls: new Map<number, ToolCall>(),
-        contentFilter: new DSMLStreamFilter(),
-        reasoningFilter: new DSMLStreamFilter(),
+        contentFilter: new DSMLStreamFilter(dsml),
+        reasoningFilter: new DSMLStreamFilter(dsml),
         onContent: options.onContent,
         onReasoning: options.onReasoning,
         onToolCall: options.onToolCall,

@@ -176,6 +176,12 @@ export class DSMLStreamFilter {
   // readouts sit frozen for the whole tool-call stretch of the stream.
   public lastSwallowed = "";
 
+  // The scraping is calibrated for DeepSeek-family markup. Engines that
+  // translate tool calls natively (profile "dsml": false) serve their own
+  // dialects instead - closers like <tool_call|> the scans below cannot
+  // terminate - so for those models every chunk must pass through untouched.
+  constructor(private enabled = true) {}
+
   private clean(value: string): string {
     const result = stripDSML(value);
     this.tags += result.tags;
@@ -185,6 +191,10 @@ export class DSMLStreamFilter {
 
   feed(chunk: string): string {
     this.lastSwallowed = "";
+    if (!this.enabled) {
+      this.emitted += chunk;
+      return chunk;
+    }
     this.pending += chunk;
     let text = this.pending;
 

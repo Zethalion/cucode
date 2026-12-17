@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { loadConfig, type Config } from "../src/config";
-import { applyProfile, listProfiles, profileById, profileForModel } from "../src/modelProfiles";
+import { applyProfile, dsmlWireEnabled, listProfiles, profileById, profileForModel } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
 
@@ -78,4 +78,14 @@ test("profileById resolves by id and tolerates 'none'", () => {
 test("listProfiles marks the active profile", () => {
   expect(listProfiles("ds4-1214").some((r) => r.startsWith("* ds4-1214"))).toBe(true);
   expect(listProfiles("").every((r) => r.startsWith(" "))).toBe(true);
+});
+
+test("DSML wire scraping follows the profile: DS4 on, native engines off", () => {
+  expect(dsmlWireEnabled(MAYA)).toBe(true);
+  expect(dsmlWireEnabled(GSQ)).toBe(true);
+  // Profiled engines that translate tool calls natively opt the machinery out.
+  expect(dsmlWireEnabled("Qwen3.8-Flash-Next-IQ3_S")).toBe(false);
+  expect(dsmlWireEnabled("gemma-4-26b-a4b-it")).toBe(false);
+  // Unknown names keep the leak-hygiene default.
+  expect(dsmlWireEnabled("mixtral-8x7b-instruct")).toBe(true);
 });

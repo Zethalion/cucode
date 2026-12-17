@@ -25,6 +25,13 @@ export interface ModelProfile {
   set: Partial<Pick<Config, ProfileKnob>>;
   /** Appended to the system prompt for every turn while the profile is active. */
   addendum: string;
+  /**
+   * Whether the served engine lets DeepSeek-style DSML tool-call markup leak
+   * into content/reasoning text (false when the chat template translates
+   * tool calls natively into provider tool_calls). Absent = true: unknown
+   * models keep the leak-hygiene default. Gates src/dsml.ts only.
+   */
+  dsml?: boolean;
 }
 
 export const BUILTIN_PROFILES: ModelProfile[] = [
@@ -32,6 +39,9 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     id: "ds4-1214",
     label: "DeepSeek V4.1 Flash 1214, local Maya/GSQ engines (disk-streamed MoE)",
     patterns: ["deepseek-v4.1-flash"],
+    // Served with a raw template: DSML drafts land in the text channel and
+    // must be scraped off the wire (src/dsml.ts exists for this family).
+    dsml: true,
     set: {
       // Measured: 1214-Maya reasons past 24,000 chars on ORDINARY turns; the
       // generic cap aborted every turn and double-capped for ~16 min per
@@ -50,6 +60,10 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     id: "qwen38-next",
     label: "Qwen3.8 Flash Next, local strata engine (IQ3_S abliterated, 524k window)",
     patterns: ["qwen3.8-flash-next"],
+    // The engine translates tool calls natively; leaked text-channel drafts
+    // use <tool_call|>-style closers the DeepSeek filter can never close,
+    // so wire scraping is off (measured: it swallowed whole stream tails).
+    dsml: false,
     set: {
       // Measured over 336 served responses: reasoning is usually 2-11k chars
       // but legitimately reaches 24-55k on big turns; the old 24,000 cap
@@ -69,6 +83,9 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     id: "gemma4-26b",
     label: "Gemma 4 26B A4B, sampling and window straight from the google card",
     patterns: ["gemma-4-26b", "gemma4-26b"],
+    // Native function calling per the card; reversed-end mark-up likewise
+    // outside the DeepSeek dialect - no wire scraping.
+    dsml: false,
     set: {
       // Straight off the publishing source: the google/gemma-4-26B-A4B-it
       // card (Best Practices) and its bundled generation_config.json agree
@@ -101,6 +118,16 @@ export function profileForModel(
     if (p.patterns.some((pattern) => m.includes(pattern.toLowerCase()))) return p;
   }
   return null;
+}
+
+/**
+ * Whether the DSML wire machinery may touch this model's stream: false only
+ * for profiled engines that translate tool calls natively (see ModelProfile
+ * .dsml); unprofiled names keep the default-on leak hygiene.
+ */
+export function dsmlWireEnabled(model: string): boolean {
+  const profile = profileForModel(model);
+  return profile ? profile.dsml !== false : true;
 }
 
 export function profileById(

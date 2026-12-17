@@ -125,3 +125,16 @@ test("stream filter swallows a whole V4.1 DSML calls block", () => {
   expect(out.text).toBe("Working.All set.");
   expect(out.tags).toBeGreaterThan(0);
 });
+
+test("a disabled filter passes any dialect through untouched", () => {
+  // Engines with native tool-call translation opt out (profile "dsml":
+  // false): their closers are not the DeepSeek spelling, so nothing may be
+  // swallowed. Every chunk, the odd closers included, must arrive verbatim.
+  const f = new DSMLStreamFilter(false);
+  expect(f.feed("keep <tool_call|> mid <|tool_call> tail")).toBe(
+    "keep <tool_call|> mid <|tool_call> tail",
+  );
+  const out = f.flush();
+  expect(out.text).toContain("<tool_call|>");
+  expect(out.tags).toBe(0);
+});
