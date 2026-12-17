@@ -30,6 +30,13 @@ Unit tests run with Bun's test runner:
 bun test
 ```
 
+Feature seams are unit-tested where they can be kept pure: `src/undo.ts`
+pairs prompt turns from the transcript and from the wire history for
+`/undo`, `renderUndoPopup` is a pure renderer (`undo.test.ts`,
+`undo-picker.test.ts`), provider behaviour is tested at the fetch level
+(`api-finish-reason.test.ts`), and config curves like the compaction
+trigger or the transcript clock stamps live in plain unit files.
+
 Smoke checks drive the real TUI against a mock provider and print `--- checks ---`
 with one line per assertion:
 

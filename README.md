@@ -127,7 +127,7 @@ transcript, and `Ctrl-C` interrupts or quits.
 | Multi-line input, editing, history, Tab completion | [Keys and input](docs/keys-and-input.md) |
 | Transcript scrolling, right-edge scrollbar, speaker clocks, input-box scroll track, message queue, Markdown rendering | [Transcript and scrolling](docs/transcript.md) |
 | Every `/` command | [Slash commands](docs/slash-commands.md) |
-| Save, list, and resume conversations | [Sessions](docs/sessions.md) |
+| Save, list, resume, and fork conversations (the /undo history picker) | [Sessions](docs/sessions.md) |
 | Facts that survive between sessions (sqlite + generated `MEMORY.md`) | [Cross-session memory](docs/memory.md) |
 | On-demand instruction packs: compact three-state index, bodies loaded only when needed | [Skills](docs/skills.md) |
 | External tool servers over MCP (stdio or HTTP/HTTPS), managed with `/mcp` or the config menu | [MCP tool servers](docs/mcp.md) |

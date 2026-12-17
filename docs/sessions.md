@@ -54,6 +54,8 @@ append-only `.entries` log, the full history of the session.
 /sessions                 list saved sessions
 /resume [id|name|last]    resume a session in a tab; no arg opens a picker popup
 /new [name]               open a new session tab (other tabs stay open)
+/undo [n]                 roll back n prompt turns; no n opens a history picker
+                          to rewind to or fork the chat at (see Forking the chat)
 /save                     save the current session
 /session                  show the current session
 /session name <name>      rename the current session
@@ -98,6 +100,31 @@ config, and the memory store; the other tabs stay open and keep their state
 (including any in-flight turn). `/resume` loads into the current tab when that
 tab is still empty, otherwise into a new tab. `/clear` resets the conversation
 of the current session and drops the queue; the snapshot on disk is overwritten.
+
+## Forking the chat
+
+A bare `/undo` (no n) opens a big centered picker listing every prompt
+turn of the session: a scroll window over the list with a thumb when it
+outgrows the box, each row showing the turn number, the `hh:mm:ss` stamp
+of when the prompt was sent, and a one-line preview. The selection moves
+with `↑` / `↓`, the mouse wheel, PageUp/PageDown or Home/End, and two keys
+decide what happens at the highlighted row:
+
+- **Enter** rewinds this tab: transcript, model context and the session
+  entry log are cut back to just before that prompt, and the prompt
+  lands in the input box ready to edit and resend. A plain click on a
+  row does the same as Enter; Esc closes the picker.
+- **f** forks: a new session tab starts with the conversation trimmed to
+  that point and the picked prompt in its input box, while this tab
+  continues untouched. The fork is a full session from the cut onwards,
+  with its own id, a name suffixed ` (fork)`, its own snapshot file and
+  its own append-only log.
+
+Both branches share the conversation up to the picked point, and both
+cuts only drop history from the end: everything before the point stays
+byte-identical, so the provider's prompt prefix cache survives, and the
+first resend after a rewind or a fork re-prefills only the tokens that
+come after the cut.
 
 ## Tabs
 
