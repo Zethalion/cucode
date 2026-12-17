@@ -2283,7 +2283,7 @@ export function renderInputBox(
 ): { lines: string[]; cursorRow: number; cursorCol: number } {
   const width = Math.max(20, cols);
   const prefixWidth = displayWidth(prompt);
-  const textWidth = Math.max(1, width - prefixWidth);
+  const maxContentRows = Math.max(1, Math.min(INPUT_MAX_CONTENT_ROWS, rows - 5));
 
   const normalized = normalizeInput(input);
   const normCursor = Math.min(Math.max(0, normalizedCursor(input, cursor)), normalized.length);
@@ -2291,36 +2291,52 @@ export function renderInputBox(
 
   // Wrap by display columns, never between the halves of a grapheme cluster:
   // a wide character at the edge moves to the next row instead of splitting.
-  const visualLines: string[] = [];
-  const visualStarts: number[] = []; // code-unit offset of each visual line
-  let pos = 0;
+  // Wrapping runs for a chosen text width: when content overflows, the
+  // scroll track claims the last column and wrapping re-runs one column
+  // narrower. A narrower wrap can only add visual rows, so the overflow
+  // verdict of the first pass stands.
+  const wrap = (textWidth: number) => {
+    const visualLines: string[] = [];
+    const visualStarts: number[] = []; // code-unit offset of each visual line
+    let pos = 0;
 
-  for (let li = 0; li < logicalLines.length; li += 1) {
-    const line = logicalLines[li];
+    for (let li = 0; li < logicalLines.length; li += 1) {
+      const line = logicalLines[li];
 
-    if (line.length === 0) {
-      visualStarts.push(pos);
-      visualLines.push("");
-    } else {
-      let chunkStart = 0;
-      let chunkWidth = 0;
-      for (const cluster of graphemeClusters(line)) {
-        const cw = clusterWidth(cluster.text);
-        if (chunkWidth + cw > textWidth && chunkWidth > 0) {
-          visualStarts.push(pos + chunkStart);
-          visualLines.push(line.slice(chunkStart, cluster.start));
-          chunkStart = cluster.start;
-          chunkWidth = 0;
+      if (line.length === 0) {
+        visualStarts.push(pos);
+        visualLines.push("");
+      } else {
+        let chunkStart = 0;
+        let chunkWidth = 0;
+        for (const cluster of graphemeClusters(line)) {
+          const cw = clusterWidth(cluster.text);
+          if (chunkWidth + cw > textWidth && chunkWidth > 0) {
+            visualStarts.push(pos + chunkStart);
+            visualLines.push(line.slice(chunkStart, cluster.start));
+            chunkStart = cluster.start;
+            chunkWidth = 0;
+          }
+          chunkWidth += cw;
         }
-        chunkWidth += cw;
+        visualStarts.push(pos + chunkStart);
+        visualLines.push(line.slice(chunkStart));
       }
-      visualStarts.push(pos + chunkStart);
-      visualLines.push(line.slice(chunkStart));
-    }
 
-    pos += line.length;
-    if (li < logicalLines.length - 1) pos += 1;
+      pos += line.length;
+      if (li < logicalLines.length - 1) pos += 1;
+    }
+    return { visualLines, visualStarts };
+  };
+
+  let textWidth = Math.max(1, width - prefixWidth);
+  let wrapped = wrap(textWidth);
+  const showBar = wrapped.visualLines.length > maxContentRows && textWidth > 1;
+  if (showBar) {
+    textWidth -= 1;
+    wrapped = wrap(textWidth);
   }
+  const { visualLines, visualStarts } = wrapped;
 
   // The visual line holding the cursor is the last one that starts at or
   // before it; the column is the display width of the text in between.
@@ -2333,14 +2349,10 @@ export function renderInputBox(
   const visualLineEnd = visualLineStart + visualLines[visualIndex].length;
   const cursorOffset = Math.min(Math.max(normCursor, visualLineStart), visualLineEnd);
   const relativeCursorCol = Math.min(
-    width,
+    width - (showBar ? 1 : 0),
     1 + prefixWidth + displayWidth(normalized.slice(visualLineStart, cursorOffset)),
   );
 
-  const maxContentRows = Math.max(
-    1,
-    Math.min(INPUT_MAX_CONTENT_ROWS, rows - 5),
-  );
   const totalLines = visualLines.length;
   const visibleRows = Math.min(maxContentRows, totalLines);
   const startLine = Math.max(
@@ -2348,6 +2360,12 @@ export function renderInputBox(
     Math.min(visualIndex - visibleRows + 1, totalLines - visibleRows),
   );
   const relativeCursorRow = visualIndex - startLine;
+  const thumbLen = showBar
+    ? Math.max(1, Math.round((visibleRows / totalLines) * visibleRows))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((startLine / Math.max(1, totalLines - visibleRows)) * (visibleRows - thumbLen))
+    : 0;
 
   const lines: string[] = [];
   // Overwrite mode draws the cursor itself: the terminal cursor is hidden
@@ -2382,9 +2400,15 @@ export function renderInputBox(
         plainWidth = prefixWidth + displayWidth(chunk) + 1;
       }
     }
-    const padding = Math.max(0, width - plainWidth);
+    const padding = Math.max(0, width - (showBar ? 1 : 0) - plainWidth);
+    const rel = lineIndex - startLine;
+    const barCell = showBar
+      ? rel >= thumbTop && rel < thumbTop + thumbLen
+        ? "[97m█"
+        : "[90m│"
+      : "";
     lines.push(
-      `${INPUT_BG}${INPUT_FG}${text}${" ".repeat(padding)}${RESET}`,
+      `${INPUT_BG}${INPUT_FG}${text}${" ".repeat(padding)}${barCell}${RESET}`,
     );
   }
 
