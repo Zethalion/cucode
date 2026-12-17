@@ -66,7 +66,14 @@ import {
 import { splitDiffBlock } from "./diff";
 import { TOOL_SLOTS } from "./taskpool";
 import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
-import { estimateContextTokens, estimateTokens, streamChat, type ChatMessage, type ProviderTimings } from "./api";
+import {
+  estimateContextTokens,
+  estimateTokens,
+  sanitizeWireToolCalls,
+  streamChat,
+  type ChatMessage,
+  type ProviderTimings,
+} from "./api";
 import { sessionAverage } from "./speedworker";
 import { isDangerousCommand, findListeningPid, KILL_VERB_RE, isTreeKillCommand, ancestorChain, refreshProcessTable, type ProtectedTargets, type ShellJob } from "./shell";
 import { liveInstancePids, registerInstancePid, setInstanceLineage, spawnedPids, unregisterInstancePid } from "./instances";
@@ -6755,7 +6762,14 @@ async function runTurn(st: AppState = state): Promise<void> {
         st.messages.push({
           role: "assistant",
           content: assistantContent + abortedTail,
-          tool_calls: result.abortedByUser ? undefined : result.toolCalls.length ? result.toolCalls : undefined,
+          // The executor received the raw draft (invalid JSON becomes a local
+          // tool error the model can see); the stored history copy gets the wire
+          // repair, so the session file and every later replay stay parseable.
+          tool_calls: result.abortedByUser
+            ? undefined
+            : result.toolCalls.length
+              ? sanitizeWireToolCalls(result.toolCalls)
+              : undefined,
         });
       }
 
