@@ -44,6 +44,8 @@ test("the qwen38-next profile matches the served Qwen id and sets a wide trigger
   const config = baseConfig();
   expect(applyProfile(config, p)).toBe(true);
   expect(config.maxReasoningChars).toBe(0);
+  expect(config.temperature).toBe(0.6);
+  expect(config.topP).toBe(0.95);
   expect(config.compactTriggerTokens).toBe(400_000);
   // Maya's tight trigger must return when the engine switches back.
   expect(applyProfile(config, profileForModel(MAYA))).toBe(true);

@@ -75,9 +75,16 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
       // 48k trigger shredded ten times more memory than this engine needs;
       // compact near the ceiling of the 524k window it actually serves.
       compactTriggerTokens: 400_000,
+      // Qwen3-line reasoning-mode card sampling: temperature 0.6, top_p 0.95.
+      // The flat 1.0 default let this session's thinking drift into filler
+      // paraphrase loops on over-deliberated decisions; card values damp it.
+      // top_k=20 and min_p=0 from the same card are engine-side: boot llama.cpp
+      // with --top-k 20 for strict card adherence.
+      temperature: 0.6,
+      topP: 0.95,
     },
     addendum:
-      'Model profile "qwen38-next": this local Qwen3.8 Flash Next engine streams at roughly 55 tokens/s and keeps both tool-call grammar and speed intact up to ~400k prompt tokens (measured: zero malformed turns above 150k context). Work to those strengths: (1) batch independent tool calls in one turn - parallel calls are field-proven here; (2) a single write_file up to ~15k characters is safe; use edit_file for targeted follow-ups; (3) no one-call-per-turn discipline is needed - finish stages with momentum; (4) context stays usable until it nears ~400k prompt tokens: there, close the current stage cleanly and state progress in a few lines.',
+      'Model profile "qwen38-next": this local Qwen3.8 Flash Next engine streams at roughly 55 tokens/s and keeps both tool-call grammar and speed intact up to ~400k prompt tokens (measured: zero malformed turns above 150k context). Work to those strengths: (1) batch independent tool calls in one turn - parallel calls are field-proven here; (2) a single write_file up to ~15k characters is safe; use edit_file for targeted follow-ups; (3) no one-call-per-turn discipline is needed - finish stages with momentum; (4) context stays usable until it nears ~400k prompt tokens: there, close the current stage cleanly and state progress in a few lines. Hygiene measured 2026-12-17 on this serve: never type literal channel markers ([reasoning] or the end-of-thinking token) in visible prose - if markers appear in the output, the serving template is not translating the thinking channel: that is an engine fault to report, not a style to imitate. End every turn with a real tool call (name plus arguments) or a finished answer - never with a bare plan or a trailing colon, or the turn ends empty and the session stalls. Keep thinking single-pass and decision-oriented: when a question starts paraphrasing itself, adopt the simplest safe reading and act on it.',
   },
   {
     id: "gemma4-26b",
