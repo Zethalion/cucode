@@ -35,9 +35,42 @@ export interface ChatMessage {
 /** Rough prompt-token cost of one attached image (vision patch tokens). */
 export const IMAGE_TOKEN_COST = 1024;
 
+function isValidJsonObject(text: string): boolean {
+  if (!text || !text.trim()) return true;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A generation that ends mid-arguments leaves a native tool call whose
+ * `arguments` is truncated, invalid JSON (observed with local engines that
+ * stop inside a string). The local executor already reports such a call as
+ * a tool error, but replaying it to the provider verbatim poisons the whole
+ * session: strict providers parse each tool call's `arguments` when
+ * rendering the chat template and reject the request with HTTP 400
+ * "Unterminated string", and the broken call stays in the history, so every
+ * later turn fails too. On the wire, wrap an invalid draft in a valid JSON
+ * object that preserves it, so the model still sees what it generated.
+ */
+export function sanitizeWireToolCalls(calls: ToolCall[]): ToolCall[] {
+  return calls.map((call) => {
+    const raw = call.function.arguments;
+    if (isValidJsonObject(raw)) return call;
+    return {
+      ...call,
+      function: { ...call.function, arguments: JSON.stringify({ incomplete_arguments: raw }) },
+    };
+  });
+}
+
 /** Wire form of a message: images become image_url content parts. */
 export function toWireMessage(message: ChatMessage): unknown {
   const { images, ...rest } = message;
+  if (rest.tool_calls?.length) rest.tool_calls = sanitizeWireToolCalls(rest.tool_calls);
   if (!images?.length) return rest;
   return {
     ...rest,

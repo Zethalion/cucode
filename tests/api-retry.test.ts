@@ -81,6 +81,25 @@ test("toWireMessage turns images into image_url content parts", () => {
   ]);
 });
 
+test("toWireMessage repairs truncated tool-call arguments on replay", () => {
+  // A stream that ends mid-string leaves arguments that are not valid JSON;
+  // strict providers 400 the whole request when they json-parse it.
+  const truncated = '{"command":"cat > /tmp/x << EOF\\nA = 1\\nD = raw';
+  const wire = toWireMessage({
+    role: "assistant",
+    content: "",
+    tool_calls: [
+      { id: "c1", type: "function", function: { name: "shell", arguments: truncated } },
+      { id: "c2", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } },
+    ],
+  }) as any;
+  expect(JSON.parse(wire.tool_calls[0].function.arguments)).toEqual({
+    incomplete_arguments: truncated,
+  });
+  // Valid arguments pass through untouched.
+  expect(wire.tool_calls[1].function.arguments).toBe('{"path":"a.ts"}');
+});
+
 test("estimateContextTokens charges a fixed cost per attached image", () => {
   const text = [{ role: "user" as const, content: "hi" }];
   const withImage = [{ role: "user" as const, content: "hi", images: ["data:image/jpeg;base64,AAAA"] }];
