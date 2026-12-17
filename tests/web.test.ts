@@ -91,3 +91,27 @@ describe("web server", () => {
     expect(r).toEqual({ help: true, undoEmpty: true });
   }, 30000);
 });
+
+describe("turn lock", () => {
+  test("a failed turn releases the busy lock", async () => {
+    // Fresh home points at a dead provider: the turn cannot succeed, so this
+    // exercises the finally-path lock release, the bug that once left the
+    // whole UI permanently busy after a single failed round.
+    const r = await runWebChild([
+      post("/api/config", "{ providerUrl: 'http://127.0.0.1:9/v1' }"),
+      post("/api/prompt", "{ text: 'hello' }"),
+      "let accepted = false;",
+      "for (let i = 0; i < 45; i++) {",
+      "  const res = await fetch(base + '/api/prompt', { method: 'POST',",
+      "    headers: { 'content-type': 'application/json' },",
+      "    body: JSON.stringify({ text: '/help' }) });",
+      "  const body = await res.json();",
+      "  if (body.command) { accepted = true; break; }",
+      "  await Bun.sleep(1000);",
+      "}",
+      "const t = await (await fetch(base + '/api/transcript')).json();",
+      "console.log(JSON.stringify({ accepted, failed: t.html.includes('Turn failed') }));",
+    ]);
+    expect(r).toEqual({ accepted: true, failed: true });
+  }, 120000);
+});

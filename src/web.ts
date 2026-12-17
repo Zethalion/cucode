@@ -303,6 +303,10 @@ async function executeTurn(prompt: string): Promise<void> {
         : `Turn failed: ${(error as Error).message}`,
     });
   } finally {
+    // Whatever happened (answer, abort, provider error), the lock goes
+    // away with the turn; nothing may keep the UI busy after this point.
+    turn = null;
+    sendMeta();
     persist(st);
     broadcastTranscript();
   }
