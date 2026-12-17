@@ -104,6 +104,7 @@ import {
   type SessionRecord,
 } from "./session";
 import { startWebServer } from "./web";
+import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -201,49 +202,6 @@ if (TRACE_STDOUT) {
   }) as typeof process.stdout.write;
 }
 
-const SLASH_COMMANDS = [
-  "help",
-  "quit",
-  "exit",
-  "clear",
-  "undo",
-  "config",
-  "reload",
-  "menu",
-  "model",
-  "models",
-  "mcp",
-  "url",
-  "key",
-  "shell",
-  "maxctx",
-  "reasoning",
-  "think",
-  "shellmode",
-  "maxsteps",
-  "maxtoolcalls",
-  "maxrepeat",
-  "reserve",
-  "toolchars",
-  "outside",
-  "retries",
-  "compact",
-  "compactcfg",
-  "queue",
-  "sessions",
-  "session",
-  "resume",
-  "new",
-  "save",
-  "debug",
-  "actions",
-  "memory",
-  "guard",
-  "system",
-  "visionprompt",
-  "status",
-  "tools",
-];
 
 interface ConfirmState {
   prompt: string;
@@ -2506,18 +2464,6 @@ function skillMenuFields(): MenuField[] {
   return fields;
 }
 
-/** What each debug channel captures; drives the per-channel toggle rows. */
-const DEBUG_CHANNEL_HINTS: Record<DebugChannel, string> = {
-  api: "Provider protocol: every request and response with token usage, model mismatch and adopt events, argument sanitizing.",
-  stream: "Stream health: time to first content, reasoning and tool-call tokens, repetition and thinking-cap watchdog trips, auto-retries.",
-  tool: "Tool traffic: every tool call with its arguments, result sizes, cancellations.",
-  compaction: "Context compaction: trigger points, summary request and result, skips, fallbacks, manual compact runs.",
-  queue: "Message queue: prompts queued mid-turn, their injection into context, drops and recovery.",
-  turn: "Turn lifecycle: turn starts, aborts, errors, partial answers kept or discarded after an interrupt.",
-  config: "Config changes: settings written to disk, including debug toggles and model-profile applications.",
-  memory: "Memory subsystem: remember and recall tool calls, edits to stored records.",
-  session: "Session lifecycle: auto-titling and session-level notices.",
-};
 
 function openMenu(): void {
   if (updateCheck.status === "failed") startUpdateCheck();
@@ -7541,22 +7487,6 @@ function startupPositionalPrompt(): string | null {
 
 const KNOWN_FLAGS = ["--resume", "-r", "--help", "-h", "--version", "-v", "--no-open"];
 
-const USAGE = [
-  "cucode - terminal coding agent (Bun + native TypeScript)",
-  "",
-  "Usage: cucode [options] [prompt]",
-  "",
-  "Options:",
-  "  -r, --resume [id|name|last]  resume a saved session (no id: pick one from a list)",
-  "  -h, --help                   show this help and exit",
-  "  -v, --version                print the version and exit",
-  "  web [port] [--no-open]       serve the browser UI (default port 13370, opens a browser)",
-  "",
-  "A bare prompt seeds the input box at launch; press Enter to send it.",
-  "",
-  "Inside cucode, type /help for the full command list.",
-  "",
-].join("\n");
 
 /** `cucode --help` / `-h`: print usage on plain stdout and exit, no TUI. */
 function hasHelpFlag(): boolean {
