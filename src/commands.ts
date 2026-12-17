@@ -3,6 +3,7 @@
 // main.ts in the main-split refactor, verbatim; setConfig is the single
 // seam (the /reload handler writes main's live config binding).
 
+import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
 import { applySystemPrompt, logAction, memoryChanged, memorySavedThisSession, saveCurrentSession, startNewSession, state, systemPromptText } from "./sessions";
 import { estimateContextTokens } from "./api";
@@ -19,7 +20,7 @@ import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines,
 import { startContextDetection } from "./telemetry";
 import { displayWidth, setAmbiguousWide, stripControls } from "./text";
 import { undoHistory } from "./undo";
-import { applyMouseCapture, compactNow, compactionTriggerTokens, config, info, quit, setConfig, startModelDetection } from "./main";
+import { applyMouseCapture, config, info, quit, setConfig, startModelDetection } from "./main";
 
 
 export function handleSlash(line: string): void {
