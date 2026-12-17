@@ -3,6 +3,7 @@
 // from main.ts in phase 9 of the main-split refactor, verbatim; every
 // write lands on AppState or moves with the zone, so there are no seams.
 
+import { isShellNotice, parseFileReferences } from "./dispatch";
 import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import { Config, DEFAULT_MODEL, saveConfig } from "./config";
@@ -26,7 +27,7 @@ import { stripControls, trimReasoningForContext } from "./text";
 import { readFileForPrompt, runTool } from "./tools";
 import { Entry, formatToolCall } from "./ui";
 import type { AppState } from "./main";
-import { chatNote, compactMessages, compactionTriggerTokens, config, contextTokensGuard, info, isShellNotice, parseFileReferences, start, startModelDetection } from "./main";
+import { chatNote, compactMessages, compactionTriggerTokens, config, contextTokensGuard, info, start, startModelDetection } from "./main";
 import { resolve as resolvePath } from "node:path";
 
 

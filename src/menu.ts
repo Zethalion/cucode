@@ -1,3 +1,4 @@
+import { recoverQueuedMessage } from "./dispatch";
 import { applySystemPrompt, memorySavedThisSession, state, tabs } from "./sessions";
 import { selection } from "./input";
 // (phase 7) moved to input.ts:
@@ -21,7 +22,7 @@ import { startContextDetection, startUpdateCheck, updateCheck, updateText } from
 import { setAmbiguousWide } from "./text";
 import { TOOL_DEFINITIONS } from "./tools";
 import { MemoryManagerState, MenuField, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
-import { applyMouseCapture, config, info, quit, recoverQueuedMessage, start } from "./main";
+import { applyMouseCapture, config, info, quit, start } from "./main";
 
 
 // Live connections to external MCP tool servers, keyed by config name.

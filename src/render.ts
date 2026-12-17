@@ -1,3 +1,4 @@
+import { handleKey } from "./dispatch";
 import { headerTabs, state, tabScroll, tabs } from "./sessions";
 import { runTurn, runningShellJobCount, shellJobs } from "./turn";
 import { selection, shellPick, speedMode } from "./input";
@@ -16,7 +17,7 @@ import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
 import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, rowUpdate, shellJobLabel, suggestionPopupHeight } from "./ui";
 import type { AppState } from "./main";
-import { cleanup, config, cursorBlinkOn, handleKey, info, quit, rawMode, useAltScreen } from "./main";
+import { cleanup, config, cursorBlinkOn, info, quit, rawMode, useAltScreen } from "./main";
 import { join, resolve } from "node:path";
 
 /** The last drawn screen rows (pre-highlight), for text extraction. */
