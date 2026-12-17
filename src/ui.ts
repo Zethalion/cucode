@@ -1526,40 +1526,71 @@ export function renderShellPick(
 }
 
 /**
- * Session stats window: a plain-text box centered over blank rows, drawn
- * like the pickers. Every row is an ordinary screen line, so drag-select
- * and right-click-copy keep working over the numbers untouched.
+ * Cells for the floating stats rectangle: flat rows (no border lines)
+ * painted in the same background the input box uses, with a bold title
+ * and a dim close hint centered inside. One pre-styled string per screen
+ * row, padded to exactly `width` display cells.
  */
-export function renderStatsPopup(
+function statsBoxCells(
   rowsText: string[],
   cols: number,
-): { lines: string[]; left: number; width: number } {
-  const width = Math.max(29, Math.min(31, cols - 4));
-  const inner = width - 4;
-  const left = Math.max(0, Math.floor((cols - width) / 2));
-  const padL = " ".repeat(left);
-  const padR = " ".repeat(Math.max(0, cols - left - width));
-  const title = " session stats ";
-  const rowLine = (text: string, color: string): string => {
+): { rows: string[]; left: number; width: number } {
+  const width = Math.max(12, Math.min(27, cols - 2));
+  const inner = width - 2; // one pad cell on each side
+  const fit = (text: string): [string, number] => {
     const clipped = fitVisible(text, inner);
-    const pad = Math.max(0, inner - visibleLength(clipped));
+    return [clipped, Math.max(0, inner - visibleLength(clipped))];
+  };
+  const row = (text: string, color: string): string => {
+    const [clipped, pad] = fit(text);
+    return INPUT_BG + color + " " + clipped + " ".repeat(pad + 1) + RESET;
+  };
+  const centered = (text: string, color: string): string => {
+    const [clipped, pad] = fit(text);
+    const l = Math.floor(pad / 2);
     return (
-      padL + "\x1b[36m│\x1b[0m " + color + clipped + " ".repeat(pad) + RESET + " \x1b[36m│\x1b[0m" + padR
+      INPUT_BG + color + " ".repeat(1 + l) + clipped + " ".repeat(pad - l + 1) + RESET
     );
   };
-  const box: string[] = [
-    padL +
-      "\x1b[36m┌─" +
-      title +
-      "─".repeat(Math.max(0, width - 4 - title.length)) +
-      "─┐\x1b[0m" +
-      padR,
+  const rows = [
+    centered("session stats", INPUT_FG + "\x1b[1m"),
+    row("", INPUT_FG),
+    ...rowsText.map((text) => row(text, INPUT_FG)),
+    row("", INPUT_FG),
+    centered("esc or click outside", "\x1b[90m"),
   ];
-  for (const text of rowsText) box.push(rowLine(text, "\x1b[97m"));
-  box.push(rowLine("", "\x1b[90m"));
-  box.push(rowLine("Esc or click outside", "\x1b[90m"));
-  box.push(padL + "\x1b[36m└" + "─".repeat(width - 2) + "┘\x1b[0m" + padR);
-  return { lines: box, left, width };
+  return { rows, left: Math.max(0, Math.floor((cols - width) / 2)), width };
+}
+
+/**
+ * Paint pre-styled cells over one row display-column span: base text
+ * under the span is skipped, base SGR inside it is suppressed, and the
+ * style active before the span resumes afterwards - the rectangle floats
+ * over the chat, and the chat flows on past its right edge.
+ */
+function paintRange(base: string, start: number, width: number, cells: string): string {
+  const end = start + width - 1;
+  let out = "";
+  let col = 0;
+  let painted = false;
+  const inside = (): boolean => col + 1 >= start && col + 1 <= end;
+  for (const part of base.split(new RegExp("(" + SGR_TOKEN.source + ")"))) {
+    if (!part) continue;
+    if (SGR_TOKEN.test(part)) {
+      if (!inside()) out += part;
+      continue;
+    }
+    for (const cluster of graphemeClusters(part)) {
+      if (!painted && inside()) {
+        out += cells;
+        painted = true;
+      }
+      if (!painted) out += cluster.text;
+      col += clusterWidth(cluster.text);
+    }
+  }
+  if (!painted) out += cells; // base row shorter than the box
+  return out;
 }
 
 function renderStatus(state: ScreenState, cols: number): string {
@@ -2917,42 +2948,6 @@ export function renderScreen(state: ScreenState): {
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
-  // Session stats window: centered like the pickers; its rows carry a
-  // statsBox hit region so clicks inside stay inert (text stays
-  // selectable) while any click outside the box closes it.
-  if (state.statsRows) {
-    const pop = renderStatsPopup(state.statsRows, cols);
-    const area = Math.max(1, rows - 2);
-    const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
-    for (const line of pop.lines) {
-      if (lines.length < rows - 1) lines.push(line);
-    }
-    while (lines.length < rows - 1) lines.push("");
-
-    const statsRegions: ClickRegion[] = [];
-    for (let i = 0; i < pop.lines.length; i += 1) {
-      const screenRow = 1 + top + i + 1; // 1-based
-      if (screenRow > rows - 2) break;
-      statsRegions.push({
-        start: screenRow,
-        end: screenRow,
-        xStart: pop.left + 1,
-        xEnd: pop.left + pop.width,
-        entryIndex: -1,
-        statsBox: true,
-      });
-    }
-    lines.push(renderStatus(state, cols));
-    return {
-      lines,
-      cursorRow: rows - 1,
-      cursorCol: 1,
-      clickRegions: [...headerRegions, ...statsRegions],
-      scrollbar: null,
-    };
-  }
-
   const suggestionPopup =
     !state.filePopup && state.suggestions
       ? renderSuggestionPopup(state.suggestions, cols, rows)
@@ -3146,6 +3141,39 @@ export function renderScreen(state: ScreenState): {
       entryIndex: -1,
       shellPick: true,
     });
+  }
+
+  // Session stats float: a borderless rectangle using the same background
+  // the input box has, centered over the chat; the conversation stays
+  // visible and live around it, and every covered row gets a statsBox hit
+  // region so clicks inside stay inert (text: drag to select, right-click
+  // to copy).
+  if (state.statsRows && state.statsRows.length) {
+    const box = statsBoxCells(state.statsRows, cols);
+    const areaTop = 2; // chat lives from row 2 down to the input block
+    const areaBottom = inputStart; // 1-based rows 2 .. inputStart
+    const top = Math.max(
+      areaTop,
+      areaTop + Math.floor((areaBottom - areaTop + 1 - box.rows.length) / 2),
+    );
+    for (let i = 0; i < box.rows.length; i += 1) {
+      const row = top + i; // 1-based
+      if (row > areaBottom || row > rows - 2) break;
+      lines[row - 1] = paintRange(
+        lines[row - 1] ?? "",
+        box.left + 1,
+        box.width,
+        box.rows[i],
+      );
+      clickRegions.push({
+        start: row,
+        end: row,
+        xStart: box.left + 1,
+        xEnd: box.left + box.width,
+        entryIndex: -1,
+        statsBox: true,
+      });
+    }
   }
 
   return {
