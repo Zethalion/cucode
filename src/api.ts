@@ -83,6 +83,101 @@ export function toWireMessage(message: ChatMessage): unknown {
 }
 
 /**
+ * Payload rejection hardening: providers reject replayed histories for
+ * shape reasons that vary per engine (truncated tool-call arguments that
+ * break the chat template's JSON parse, strict schemas refusing extra
+ * fields, tool-definition validation, image content parts). Retrying the
+ * identical body fails identically, so on such a rejection streamChat
+ * walks an escalating replay-degrade ladder, each step dropping one more
+ * capability the endpoint may object to:
+ *   level 1: omit sampling and template kwargs (temperature, top_p,
+ *            repeat_penalty, chat_template_kwargs)
+ *   level 2: also omit tools / tool_choice
+ *   level 3: also replay the transcript as plain {role, content} text
+ *            (tool calls and results folded into text notes, images
+ *            omitted) - the shape no template can trip over.
+ * The sticky map keeps a config on the level that finally worked, so a
+ * chat that needs degraded replay pays the ladder once per run instead
+ * of re-walking it on every turn.
+ */
+const MAX_REPLAY_DEGRADE = 3;
+const stickyReplayDegrade = new WeakMap<Config, number>();
+
+/** A fetch failure carrying the provider's structured rejection details. */
+interface HttpRequestError extends Error {
+  status?: number;
+  body?: string;
+}
+
+/**
+ * True when a 400/422 says the provider could not *process the payload* -
+ * JSON/arguments parsing, chat-template execution, strict schema - rather
+ * than a one-off condition (size limit, content policy). Only payload-form
+ * problems are worth degrading the replay for.
+ */
+export function isPayloadRejection(error: unknown): boolean {
+  const e = error as HttpRequestError;
+  if (e?.status !== 400 && e?.status !== 422) return false;
+  const text = `${e.body ?? ""} ${e.message ?? ""}`;
+  return /unterminated|invalid json|json|parse|template|jinja|schema|validat|not permitted|expects|field required|tool_calls/i.test(
+    text,
+  );
+}
+
+function wireText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return (content as Array<Record<string, unknown>>)
+      .map((part) =>
+        part?.type === "text"
+          ? String(part.text ?? "")
+          : part?.type === "image_url"
+            ? "[image omitted]"
+            : "",
+      )
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+/** Ladder level 3: rewrite wire messages as plain {role, content} pairs.
+ * Tool-call structure becomes text notes, leaving nothing the endpoint's
+ * template can choke on while parsing the replay. */
+export function toPlainReplayWire(wires: unknown[]): unknown[] {
+  return wires.map((wire) => {
+    const m = wire as { role?: string; content?: unknown; tool_calls?: ToolCall[] };
+    const text = wireText(m.content);
+    if (m.role === "tool") return { role: "user", content: `[tool result] ${text}` };
+    if (m.tool_calls?.length) {
+      const notes = m.tool_calls
+        .map((call) => `[called ${call.function.name}: ${call.function.arguments}]`)
+        .join("\n");
+      return { role: m.role ?? "assistant", content: [text, notes].filter(Boolean).join("\n") };
+    }
+    return { role: m.role ?? "user", content: text };
+  });
+}
+
+/**
+ * Provider parse errors point at an offset ("char 512"). Quote the exact
+ * spot in the request body that broke: by the time the user sees the error
+ * the failing request is gone, and this is the receipt for "what did the
+ * provider actually choke on?".
+ */
+function requestExcerpt(body: string, errorText: string): string {
+  const m = /char (\d+)/.exec(errorText) ?? /position (\d+)/.exec(errorText);
+  if (!m) return "";
+  const off = Number(m[1]);
+  if (!Number.isFinite(off) || off < 0 || off > body.length) return "";
+  const from = Math.max(0, off - 90);
+  const to = Math.min(body.length, off + 90);
+  const head = from > 0 ? "…" : "";
+  const tail = to < body.length ? "…" : "";
+  return ` | near offset ${off}: ${head}${body.slice(from, off)} ⟪HERE⟫${body.slice(off, to)}${tail}`;
+}
+
+/**
  * llama.cpp-style per-request timings, reported by the provider in the
  * final SSE chunk ("timings": {...}). These are the engine's own numbers,
  * so they beat our character-based token estimates whenever present.
@@ -169,6 +264,9 @@ interface StreamOptions {
    * live tok/s and ctx readouts keep moving while a tool call streams.
    */
   onToolCall?: (chunk: string) => void;
+  /** User-visible transport notice: e.g. a replay-degrade level took effect
+   * because the provider rejected the request shape. */
+  onNotice?: (message: string) => void;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -193,9 +291,17 @@ async function fetchWithRetry(
       if (response.ok) return response;
 
       const body = await response.text();
-      const error = new Error(`Provider returned HTTP ${response.status}: ${body.slice(0, 1200)}`);
+      const error = new Error(
+        `Provider returned HTTP ${response.status}: ${body.slice(0, 1200)}${requestExcerpt(
+          String(init.body ?? ""),
+          body,
+        )}`,
+      ) as HttpRequestError;
+      error.status = response.status;
+      error.body = body;
 
       // Client errors are not transient; only 429 and 5xx are retried.
+
       if (response.status !== 429 && response.status < 500) throw error;
       lastError = error;
     } catch (error) {
@@ -529,6 +635,8 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   // minutes on slow local engines.
   let templateKwargs: Record<string, unknown> | undefined;
 
+  // Generation-guard retries never re-walk the replay-degrade ladder.
+  let degrade = stickyReplayDegrade.get(config) ?? 0;
   for (let attempt = 1; ; attempt += 1) {
     const controller = new AbortController();
     const onExternalAbort = (): void => controller.abort();
@@ -537,27 +645,39 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       else signal.addEventListener("abort", onExternalAbort, { once: true });
     }
 
+    // Body (re)built per attempt: a degrade step changes the request shape.
+    const plain = degrade >= MAX_REPLAY_DEGRADE;
+    const buildBody = (): string => {
+      const wires = messages.map(toWireMessage);
+      const payload: Record<string, unknown> = {
+        model: config.model,
+        messages: plain ? toPlainReplayWire(wires) : wires,
+        stream: true,
+      };
+      if (degrade < 2) {
+        payload.tools = tools;
+        payload.tool_choice = "auto";
+      }
+      if (degrade < 1) {
+        payload.temperature = config.temperature;
+        if (config.topP > 0) payload.top_p = config.topP;
+        if (repeatPenalty > 0) payload.repeat_penalty = repeatPenalty;
+        if (templateKwargs) payload.chat_template_kwargs = templateKwargs;
+      }
+      return JSON.stringify(payload);
+    };
+
     try {
+
       const response = await fetchWithRetry(
         chatEndpoint(config.providerUrl),
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            model: config.model,
-            messages: messages.map(toWireMessage),
-            tools,
-            tool_choice: "auto",
-            stream: true,
-            temperature: config.temperature,
-            ...(config.topP > 0 ? { top_p: config.topP } : {}),
-            ...(repeatPenalty > 0 ? { repeat_penalty: repeatPenalty } : {}),
-            ...(templateKwargs ? { chat_template_kwargs: templateKwargs } : {}),
-          }),
-          signal: controller.signal,
-        },
+        { method: "POST", headers, body: buildBody(), signal: controller.signal },
         config.maxRetries,
       );
+      // Stick the level that worked: keep using the degraded form
+      // immediately instead of re-walking the ladder on later turns.
+      if (degrade) stickyReplayDegrade.set(config, degrade);
+
 
       const contentType = response.headers.get("content-type") ?? "";
 
@@ -699,7 +819,22 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         continue;
       }
       return result;
+    } catch (error) {
+      if (!isPayloadRejection(error) || degrade >= MAX_REPLAY_DEGRADE) throw error;
+      degrade += 1;
+      debugCall(config, "api", "degrade", {
+        level: degrade,
+        status: (error as HttpRequestError).status,
+        rejected: ((error as HttpRequestError).body ?? "").slice(0, 400),
+      });
+      options.onNotice?.(
+        degrade === MAX_REPLAY_DEGRADE
+          ? "Provider kept rejecting the request; replaying as plain text for this session."
+          : `Provider rejected the request; retrying with a lighter payload (level ${degrade}).`,
+      );
+      continue;
     } finally {
+
       if (signal) signal.removeEventListener("abort", onExternalAbort);
     }
   }

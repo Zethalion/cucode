@@ -6674,6 +6674,7 @@ async function runTurn(st: AppState = state): Promise<void> {
         messages: st.messages,
         tools: allToolDefinitions(),
         signal: controller.signal,
+        onNotice: (message) => info(message),
         onContent: (chunk) => {
           assistantEntry.text += chunk;
           st.outputTokens += estimateTokens(chunk);
