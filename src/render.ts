@@ -1,3 +1,4 @@
+import { runTurn, runningShellJobCount, shellJobs } from "./turn";
 import { selection, shellPick, speedMode } from "./input";
 // (phase 7) moved to input.ts:
 // The TUI screen layer: transcript windowing and its render cache, the
@@ -14,7 +15,7 @@ import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
 import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, rowUpdate, shellJobLabel, suggestionPopupHeight } from "./ui";
 import type { AppState } from "./main";
-import { cleanup, config, cursorBlinkOn, handleKey, headerTabs, info, quit, rawMode, runTurn, runningShellJobCount, shellJobs, state, tabScroll, tabs, useAltScreen } from "./main";
+import { cleanup, config, cursorBlinkOn, handleKey, headerTabs, info, quit, rawMode, state, tabScroll, tabs, useAltScreen } from "./main";
 import { join, resolve } from "node:path";
 
 /** The last drawn screen rows (pre-highlight), for text extraction. */
