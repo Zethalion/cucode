@@ -60,6 +60,8 @@ export interface ClickRegion {
   menuField?: number;
   /** Resume-picker hit region: index of the session row this region selects. */
   sessionIndex?: number;
+  /** Undo-picker hit region: index of the prompt-turn row this region selects. */
+  undoIndex?: number;
   /** Memory-manager hit region: index of the record row this region selects. */
   memoryIndex?: number;
   /** Memory-manager hit region: button action to run. */
@@ -204,6 +206,21 @@ export interface SessionPopupState {
   index: number;
 }
 
+/** One row of the /undo history picker: a prompt turn to roll back to. */
+export interface UndoPopupItem {
+  /** 1-based turn number as shown on the row. */
+  turn: number;
+  /** hh:mm:ss of the turn, empty for turns predating clock stamps. */
+  time: string;
+  /** The prompt flattened to a single line for row display. */
+  preview: string;
+}
+
+export interface UndoPopupState {
+  items: UndoPopupItem[];
+  index: number;
+}
+
 /**
  * Memory manager popup (over the config menu): browse, create, edit and
  * delete the records behind the remember/recall tools and /memory. The
@@ -275,6 +292,7 @@ export interface ScreenState {
   imagePopup?: { path: string; crop?: ImageCrop | null; zoom?: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup?: SessionPopupState | null;
+  undoPopup?: UndoPopupState | null;
   /**
    * Memory manager popup: layered over the config menu (which stays open
    * behind it), browsing / creating / editing / deleting memory records.
@@ -2173,6 +2191,81 @@ export function renderSessionPopup(
   return { lines, regions };
 }
 
+/**
+ * The /undo history picker: a big centered window listing every prompt turn
+ * with its clock stamp. Enter rolls the conversation back to the selected
+ * row, f forks the chat there; rows carry hit regions so a click selects.
+ */
+export function renderUndoPopup(
+  popup: UndoPopupState,
+  cols: number,
+  rows: number,
+): { lines: string[]; regions: { row: number; index: number }[] } {
+  const width = Math.max(30, Math.min(cols - 4, 96));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const inner = width - 2;
+
+  const chrome = 3; // top border, separator, bottom border
+  const maxItems = Math.max(1, Math.min(popup.items.length, rows - 3 - 2 - chrome));
+  const start = Math.max(
+    0,
+    Math.min(popup.index - Math.floor(maxItems / 2), Math.max(0, popup.items.length - maxItems)),
+  );
+  const showBar = popup.items.length > maxItems;
+  const textWidth = Math.max(8, inner - 1 - (showBar ? 2 : 0));
+
+  const thumbLen = showBar
+    ? Math.max(1, Math.round((maxItems / popup.items.length) * maxItems))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((start / Math.max(1, popup.items.length - maxItems)) * (maxItems - thumbLen))
+    : 0;
+
+  const padLeft = " ".repeat(left);
+  const padRight = " ".repeat(Math.max(0, cols - left - width));
+
+  const barFor = (thumb: boolean): string =>
+    showBar ? `${thumb ? "[97m█" : "[90m│"}${RESET} ` : "";
+
+  const row = (text: string, color: string, rowInView = -1, thumb = false): string => {
+    const clipped = truncatePlain(text, textWidth);
+    const pad = Math.max(0, textWidth - displayWidth(clipped));
+    const bar = rowInView >= 0 ? barFor(thumb) : showBar ? `[90m│${RESET} ` : "";
+    return `${padLeft}[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}${bar}[36m│${RESET}${padRight}`;
+  };
+
+  const lines: string[] = [];
+  const regions: { row: number; index: number }[] = [];
+
+  const title = ` undo & fork (${popup.items.length}) `;
+  const titleFill = Math.max(0, inner - displayWidth(title));
+  lines.push(`${padLeft}[36m┌${title}${"─".repeat(titleFill)}┐${RESET}${padRight}`);
+  lines.push(`${padLeft}[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
+
+  for (let i = start; i < start + maxItems; i += 1) {
+    const item = popup.items[i];
+    if (!item) break;
+    const selected = i === popup.index;
+    const prefix = selected ? "▸ " : "  ";
+    const clock = item.time || "        ";
+    const text = `${prefix}#${String(item.turn).padStart(3)} ${clock}  ${item.preview}`;
+    const rowInView = i - start;
+    lines.push(
+      row(
+        text,
+        selected ? "[35;1m" : "[90m",
+        rowInView,
+        rowInView >= thumbTop && rowInView < thumbTop + thumbLen,
+      ),
+    );
+    regions.push({ row: lines.length - 1, index: i });
+  }
+
+  lines.push(`${padLeft}[36m└${"─".repeat(inner)}┘${RESET}${padRight}`);
+
+  return { lines, regions };
+}
+
 export function renderFilePopup(
   popup: FilePopupState,
   cols: number,
@@ -2718,6 +2811,36 @@ export function renderScreen(state: ScreenState): {
     );
     lines.push(renderStatus(state, cols));
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: headerRegions, scrollbar: null };
+  }
+
+  // Undo & fork history picker: same centered treatment as the resume picker.
+  if (state.undoPopup) {
+    const pop = renderUndoPopup(state.undoPopup, cols, rows);
+    const area = Math.max(1, rows - 3);
+    const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
+    while (lines.length < 1 + top) lines.push("");
+    for (const line of pop.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+
+    const undoClickRegions: ClickRegion[] = [];
+    for (const region of pop.regions) {
+      const screenRow = 1 + top + region.row + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      undoClickRegions.push({
+        start: screenRow,
+        end: screenRow,
+        entryIndex: -1,
+        undoIndex: region.index,
+      });
+    }
+
+    lines.push(
+      `[90m${truncatePlain("↑↓ select · Enter undo at row · f fork at row · Esc close", cols)}${RESET}`,
+    );
+    lines.push(renderStatus(state, cols));
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...undoClickRegions], scrollbar: null };
   }
 
   // Resume-session picker: centered over the chat area, like the menu popup.

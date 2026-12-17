@@ -101,7 +101,7 @@ import {
   type SessionMeta,
   type SessionRecord,
 } from "./session";
-import { undoHistory } from "./undo";
+import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
   DEBUG_CHANNELS,
@@ -163,6 +163,7 @@ import {
   type ScrollbarInfo,
   type ScreenSelection,
   type SessionPopupState,
+  type UndoPopupState,
   type SuggestionItem,
   type SuggestionPopupState,
   type TranscriptRender,
@@ -316,6 +317,8 @@ interface AppState {
   imagePopup: { path: string; crop: ImageCrop | null; zoom: number; cx: number; cy: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup: SessionPopupState | null;
+  /** /undo history picker: pick a prompt turn to roll back to or fork at. */
+  undoPopup: UndoPopupState | null;
   abort: AbortController | null;
   firstTokenAt: number | null;
   outputTokens: number;
@@ -474,6 +477,7 @@ function createState(name?: string): AppState {
     suggestions: null,
     imagePopup: null,
     sessionPopup: null,
+    undoPopup: null,
     abort: null,
     firstTokenAt: null,
     outputTokens: 0,
@@ -731,6 +735,7 @@ function restoreSession(record: SessionRecord, st: AppState = state): void {
   st.historyIndex = st.history.length;
   st.filePopup = null;
   st.sessionPopup = null;
+  st.undoPopup = null;
   // The next-steps box survives a resume when it was still open at close:
   // the record carries it verbatim (null means the user dismissed it, so
   // nothing reappears). This also clears a popup left from the tab's
@@ -1881,6 +1886,7 @@ function drawNow(): void {
     tabs: headerTabs(),
     tabScroll,
     sessionPopup: state.sessionPopup,
+    undoPopup: state.undoPopup,
     memoryPopup: state.memoryPopup,
     promptEdit: state.promptEdit,
   });
@@ -1977,6 +1983,7 @@ function drawNow(): void {
   const inputFocused =
     !state.menu &&
     !state.sessionPopup &&
+    !state.undoPopup &&
     !state.memoryPopup &&
     !state.confirm &&
     !state.imagePopup &&
@@ -4113,6 +4120,25 @@ function handleMouse(key: {
 
   // While the resume picker is open the mouse drives it: clicks resume the
   // row under the cursor, the wheel moves the selection.
+  if (state.undoPopup) {
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      moveUndoPopup(key.button === 64 ? -1 : 1);
+      return;
+    }
+    if (key.button !== 0) return;
+    const region = clickRegions.find(
+      (candidate) =>
+        candidate.undoIndex !== undefined &&
+        key.y >= candidate.start &&
+        key.y <= candidate.end,
+    );
+    if (region && region.undoIndex !== undefined) {
+      state.undoPopup.index = region.undoIndex;
+      acceptUndoPopup();
+    }
+    return;
+  }
+
   if (state.sessionPopup) {
     if (key.button === 64 || key.button === 65 || key.button === 66) {
       moveSessionPopup(key.button === 64 ? -1 : 1);
@@ -4478,6 +4504,57 @@ function handleKey(key: Key): void {
   // Enter resumes, Esc closes. Typing is NOT swallowed — it lands in the
   // input line, so the picker simply stays up until you navigate, confirm,
   // or dismiss it (typing "/quit" + Enter quits instead of resuming).
+  if (state.undoPopup) {
+    if (key.kind === "esc") {
+      closeUndoPopup();
+      return;
+    }
+    if (key.kind === "enter") {
+      // Typed something? Enter still runs it; the picker just steps aside.
+      if (!state.input.trim()) {
+        acceptUndoPopup();
+        return;
+      }
+      state.undoPopup = null;
+      submit();
+      return;
+    }
+    if (key.kind === "char" && (key.ch === "f" || key.ch === "F")) {
+      forkUndoPopup();
+      return;
+    }
+    if (key.kind === "up") {
+      moveUndoPopup(-1);
+      return;
+    }
+    if (key.kind === "down") {
+      moveUndoPopup(1);
+      return;
+    }
+    if (key.kind === "pageup") {
+      moveUndoPopup(-5);
+      return;
+    }
+    if (key.kind === "pagedown") {
+      moveUndoPopup(5);
+      return;
+    }
+    if (key.kind === "home") {
+      state.undoPopup.index = 0;
+      drawNow();
+      return;
+    }
+    if (key.kind === "end") {
+      state.undoPopup.index = state.undoPopup.items.length - 1;
+      drawNow();
+      return;
+    }
+    // Other printable keys fall through to the input line; the picker
+    // stays up so a typed command can still be run.
+    drawNow();
+    return;
+  }
+
   if (state.sessionPopup) {
     if (key.kind === "esc") {
       closeSessionPopup();
@@ -4891,6 +4968,115 @@ function parsePositiveInt(value: string): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/** Clock for picker rows: turns that predate stamps show a blank column. */
+function entryClockStamp(entry: Entry | undefined): string {
+  return entry && typeof entry.t === "number" ? new Date(entry.t).toTimeString().slice(0, 8) : "";
+}
+
+/** Cut the live conversation back to an undo target and refill the box. */
+function performUndo(target: UndoTarget, turns: number): void {
+  const dropped = state.entries.length - target.entryIndex;
+  state.entries = state.entries.slice(0, target.entryIndex);
+  state.messages = state.messages.slice(0, target.messageIndex);
+  seedSessionEntries(
+    state.session.id,
+    readSessionEntries(state.session.id).slice(0, -dropped),
+  );
+  state.suggestions = null;
+  state.input = target.prompt;
+  state.cursor = target.prompt.length;
+  state.tokensUsed = estimateContextTokens(state.messages);
+  bumpTranscript();
+  saveCurrentSession();
+  logAction("undo", { turns, prompt: redactSecrets(target.prompt, config) });
+  info(
+    `Undid ${turns} turn${turns === 1 ? "" : "s"}; prompt restored to the input box.`,
+  );
+}
+
+/** Open the big history picker behind a bare /undo; newest turn chosen. */
+function openUndoPopup(): void {
+  const turns = undoHistory(state.entries, state.messages);
+  if (turns.length === 0) {
+    info("Nothing to undo: this conversation has no prompt turns.");
+    return;
+  }
+  state.undoPopup = {
+    index: turns.length - 1,
+    items: turns.map((turn, i) => ({
+      turn: i + 1,
+      time: entryClockStamp(state.entries[turn.entryIndex]),
+      preview: turn.prompt.replace(/s+/g, " ").trim(),
+    })),
+  };
+  drawNow();
+}
+
+function closeUndoPopup(): void {
+  state.undoPopup = null;
+  drawNow();
+}
+
+function moveUndoPopup(step: number): void {
+  const popup = state.undoPopup;
+  if (!popup || popup.items.length === 0) return;
+  const n = popup.items.length;
+  popup.index = (popup.index + step + n) % n;
+  drawNow();
+}
+
+/** The history entry under the highlighted picker row. */
+function pickedUndoTarget(): UndoTarget | null {
+  const popup = state.undoPopup;
+  if (!popup || popup.items.length === 0) return null;
+  const turns = undoHistory(state.entries, state.messages);
+  return turns[Math.min(popup.index, turns.length - 1)] ?? null;
+}
+
+/** Enter on a row: rewind THIS chat to that point and refill the box. */
+function acceptUndoPopup(): void {
+  const popup = state.undoPopup;
+  const turns = undoHistory(state.entries, state.messages);
+  const index = popup ? Math.min(popup.index, turns.length - 1) : -1;
+  state.undoPopup = null;
+  const target = turns[index];
+  if (target) performUndo(target, turns.length - index);
+  drawNow();
+}
+
+/**
+ * f on a row: branch instead of rewinding. A fresh session tab gets the
+ * conversation up to the cut (nothing before the point is rewritten, so the
+ * provider prefix cache carries over), with the picked prompt in its input
+ * box; the original chat continues untouched in its own tab.
+ */
+function forkUndoPopup(): void {
+  const picked = pickedUndoTarget();
+  state.undoPopup = null;
+  if (!picked) {
+    drawNow();
+    return;
+  }
+  const fork = createState(`${stripControls(state.session.name)} (fork)`);
+  fork.entries = state.entries.slice(0, picked.entryIndex);
+  fork.messages = state.messages.slice(0, picked.messageIndex);
+  seedSessionEntries(fork.session.id, fork.entries);
+  fork.tokensUsed = estimateContextTokens(fork.messages);
+  fork.input = picked.prompt;
+  fork.cursor = picked.prompt.length;
+  fork.history = [...state.history];
+  fork.historyIndex = fork.history.length;
+  openTab(fork);
+  saveCurrentSession(fork);
+  saveTabLayout();
+  logAction("session_fork", {
+    id: fork.session.id,
+    from: state.session.id,
+    prompt: redactSecrets(picked.prompt, config),
+  });
+  info("Forked the conversation at the picked turn; the original stays intact.");
+}
+
 function parseNonNegativeInt(value: string): number | null {
   const n = Number(value);
   return Number.isInteger(n) && n >= 0 ? n : null;
@@ -4933,7 +5119,7 @@ function handleSlash(line: string): void {
           "  /compact           compact the conversation now",
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
-          "  /undo [n]        roll back n prompt turns (default 1) and put the prompt back in the box",
+          "  /undo [n]        no n: pick a point to rewind to (f forks there); n: roll back n turns",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
           "  /sessions           list saved sessions",
           "  /resume [id|name|last]  resume a session in a tab; no arg opens a picker, or launch: cucode --resume [id] / -r",
@@ -5006,7 +5192,7 @@ function handleSlash(line: string): void {
         return;
       }
       const wanted = rest.trim() === "" ? 1 : parsePositiveInt(rest.trim()) ?? 0;
-      if (wanted < 1) {
+      if (rest.trim() !== "" && wanted < 1) {
         info("Usage: /undo [n], n a positive integer (default 1).");
         return;
       }
@@ -5015,32 +5201,18 @@ function handleSlash(line: string): void {
         info("Nothing to undo: this conversation has no prompt turns.");
         return;
       }
+      // A bare /undo opens the history picker: pick the point to cut at,
+      // Enter rewinds this chat, f forks a branch there instead.
+      if (rest.trim() === "") {
+        openUndoPopup();
+        return;
+      }
       if (wanted > history.length) {
         info(`Cannot undo ${wanted} turns: this conversation has ${history.length}.`);
         return;
       }
-      const target = history[history.length - wanted];
-      const dropped = state.entries.length - target.entryIndex;
-      state.entries = state.entries.slice(0, target.entryIndex);
-      state.messages = state.messages.slice(0, target.messageIndex);
-      seedSessionEntries(
-        state.session.id,
-        readSessionEntries(state.session.id).slice(0, -dropped),
-      );
       // pagedBase is untouched: the log and the window lost the same tail.
-      state.suggestions = null;
-      state.input = target.prompt;
-      state.cursor = target.prompt.length;
-      state.tokensUsed = estimateContextTokens(state.messages);
-      bumpTranscript();
-      saveCurrentSession();
-      logAction("undo", {
-        turns: wanted,
-        prompt: redactSecrets(target.prompt, config),
-      });
-      info(
-        `Undid ${wanted} turn${wanted === 1 ? "" : "s"}; prompt restored to the input box.`,
-      );
+      performUndo(history[history.length - wanted], wanted);
       return;
     }
 
@@ -7401,7 +7573,7 @@ function start(): void {
   // render diff turns each flip into a single-row update.
   const cursorBlinkTick = setInterval(() => {
     if (!state.overwrite) return;
-    if (state.menu || state.sessionPopup || state.memoryPopup || state.confirm || state.imagePopup || shellPick) return;
+    if (state.menu || state.sessionPopup || state.undoPopup || state.memoryPopup || state.confirm || state.imagePopup || shellPick) return;
     cursorBlinkOn = !cursorBlinkOn;
     drawNow();
   }, 500);
