@@ -18,6 +18,12 @@ export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | 
 
 export interface Entry {
   kind: EntryKind;
+  /**
+   * Wall-clock stamp in epoch milliseconds, set at creation. The session
+   * log persists the full date; the transcript renders only hh:mm:ss next
+   * to the speaker label. Entries predating stamps stay plain.
+   */
+  t?: number;
   text: string;
   fileRead?: boolean;
   /** Tool name shown in the collapsible box border (defaults to "read_file"). */
@@ -309,6 +315,16 @@ export function speakerLabel(name: string): string {
   return `${cell} › `;
 }
 
+/**
+ * Splice a wall clock into a finished speaker label, right of the padded
+ * name column and left of the '›' marker: 'user     › ' becomes
+ * 'user    14:03:05 › '. Continuation lines already re-indent to
+ * label.length, so the whole block shifts as one clean column.
+ */
+export function speakerLabelWithClock(label: string, clock: string): string {
+  return `${label.slice(0, SPEAKER_WIDTH)}${clock} › `;
+}
+
 const ENTRY_LABEL: Record<EntryKind, string> = {
   user: speakerLabel("user"),
   assistant: speakerLabel("cucode"),
@@ -321,6 +337,22 @@ const ENTRY_LABEL: Record<EntryKind, string> = {
 /** Label for an entry; the user row carries the /nick display name. */
 function entryLabel(kind: EntryKind, config: Config): string {
   return kind === "user" ? speakerLabel(config.userNick || "user") : ENTRY_LABEL[kind];
+}
+
+/** Conversation kinds wear a wall clock; notes and errors stay bare. */
+const CLOCKED_KINDS = new Set<EntryKind>(["user", "assistant", "reasoning", "tool"]);
+
+/** hh:mm:ss local wall clock for a stamped entry; empty for unstamped. */
+function entryClock(entry: Entry): string {
+  return typeof entry.t === "number" && Number.isFinite(entry.t)
+    ? new Date(entry.t).toTimeString().slice(0, 8)
+    : "";
+}
+
+/** Box headers carry the clock as 'name · hh:mm:ss'; unstamped stay as-is. */
+function boxClock(entry: Entry): string {
+  const clock = entryClock(entry);
+  return clock ? ` · ${clock}` : "";
 }
 
 export function truncatePlain(text: string, width: number): string {
@@ -822,12 +854,12 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     const img = peekImage(entry.imagePath, tw, th);
     const name = imageBaseName(entry.imagePath);
     if (!img) {
-      lines.push(fileBoxTopBorder(`image · ${name}`, boxWidth));
+      lines.push(fileBoxTopBorder(`image · ${name}${boxClock(entry)}`, boxWidth));
       lines.push(fileBoxContentLine(`\x1b[90mloading preview…${RESET}`, boxWidth));
       lines.push(fileBoxBottomBorder("LMB expand", boxWidth));
       return lines;
     }
-    lines.push(fileBoxTopBorder(`image · ${name} · ${img.origW}×${img.origH}`, boxWidth));
+    lines.push(fileBoxTopBorder(`image · ${name}${boxClock(entry)} · ${img.origW}×${img.origH}`, boxWidth));
     const place = gfx ? placementFor(decodeKey(entry.imagePath, tw, th)) : null;
     if (place) {
       // The image floats over these cells; the text under it must be blank.
@@ -873,7 +905,7 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
       rawLines.some((l) => displayWidth(l) > boxWidth - 2) ||
       (config.diffMode === "merged" &&
         diffRows.some((r) => displayWidth(stripControls(r.text)) + 2 > boxWidth - 2));
-    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name} · ${countLabel}\x1b[0m`, boxWidth, accent));
+    lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name}${boxClock(entry)} · ${countLabel}\x1b[0m`, boxWidth, accent));
     for (const line of shown) {
       lines.push(toolBoxLine(line, boxWidth, accent));
     }
@@ -1096,7 +1128,9 @@ function renderEntry(entry: Entry, width: number, config: Config): string[] {
 
   const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
   if (!cleaned.trim()) return [];
-  const label = entryLabel(entry.kind, config);
+  let label = entryLabel(entry.kind, config);
+  const clock = entryClock(entry);
+  if (clock && CLOCKED_KINDS.has(entry.kind)) label = speakerLabelWithClock(label, clock);
   const color = ENTRY_COLOR[entry.kind] ?? "";
   const contentWidth = Math.max(8, width - label.length);
   const styledLines = renderMarkdown(cleaned, color, contentWidth);

@@ -1479,8 +1479,9 @@ function bumpTranscript(st: AppState = state): void {
   st.entriesRev += 1;
 }
 
-/** Push a finalized entry: memory + append-only log + cache invalidation. */
+/** Push a finalized entry: stamp, memory + append-only log + cache invalidation. */
 function addEntry(entry: Entry, st: AppState = state): void {
+  if (entry.t === undefined) entry.t = Date.now();
   st.entries.push(entry);
   appendSessionEntry(st.session.id, entry);
   bumpTranscript(st);
@@ -1520,7 +1521,7 @@ function jobViewEntries(st: AppState): { entries: Entry[]; revision: string } | 
           `shell ${job.id} · ${shellJobLabel(job.command)} · ${phase}\n` +
           `$ ${job.command.replace(/\s+/g, " ")}`,
       },
-      { kind: "tool", text: output },
+      { kind: "tool", text: output, t: job.startedAt || undefined },
       {
         kind: "info",
         text: job.done
@@ -6572,6 +6573,7 @@ async function runTurn(st: AppState = state): Promise<void> {
     st.evictFloor = 0;
   };
   const addEntry = (entry: Entry): void => {
+    if (entry.t === undefined) entry.t = Date.now();
     st.entries.push(entry);
     appendSessionEntry(st.session.id, entry);
     st.entriesRev += 1;
@@ -6643,8 +6645,8 @@ async function runTurn(st: AppState = state): Promise<void> {
         );
       }
 
-      const reasoningEntry: Entry = { kind: "reasoning", text: "" };
-      const assistantEntry: Entry = { kind: "assistant", text: "" };
+      const reasoningEntry: Entry = { kind: "reasoning", text: "", t: Date.now() };
+      const assistantEntry: Entry = { kind: "assistant", text: "", t: Date.now() };
       pendingStepEntries.length = 0;
       if (config.showReasoning) {
         st.entries.push(reasoningEntry);
