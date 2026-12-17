@@ -72,10 +72,15 @@ read" block in the prompt; they do not crash the turn.
 ## Image previews
 
 `@`-references and `read_file` results for image files (`.png`, `.jpg`,
-`.jpeg`, `.gif`, `.webp`) are shown differently: the model receives a short
-text note (it cannot see pixels), while **you** get the picture rendered in
-the chat. Cucode probes the terminal at startup and picks the best protocol
-it answers to:
+`.jpeg`, `.gif`, `.webp`) are handled on two tracks. **You** get the picture
+rendered in the chat, in-terminal. The **model** actually sees the image too
+(default on, `Image vision` in the config menu): cucode decodes the file, and
+before sending it to the provider scales it and re-encodes it on the fly
+(`src/image.ts`), so the pixel data in the conversation is a downscaled JPEG,
+not the full-resolution original on disk. With image vision off the model
+instead receives a short text note, while the preview track below still
+renders the picture for you. For the previews cucode probes the terminal at
+startup and picks the best protocol it answers to:
 
 | Protocol | Terminals | How |
 | -------- | --------- | --- |
@@ -85,10 +90,31 @@ it answers to:
 
 Pin one with `CUCODE_IMAGE_PROTOCOL=kitty|sixel|blocks`.
 
+### What the model sees
+
+Every image the model receives passes through one compression path, sized to
+what a local vision tower can actually digest:
+
+- Attachments (your `@`-references and pasted pictures) are rescaled so the
+  long side is 1024 px and saved as JPEG before they go into the message.
+- When cucode reads an image during a task it sends a 512 px overview first;
+  the model can then request a sharper look itself, by passing `crop` (source
+  pixels) and `maxSide` (up to 1536) to `read_file`. Clicking `s` in a
+  preview popup hands the model exactly that crop, so you can steer its
+  attention to the part of the picture you are looking at.
+- Encoded views are cached per file (path, mtime, size), so repeated turns
+  and repeated zooms re-encode nothing.
+
+Token accounting for context and compaction charges each attached image a
+flat 1,024 tokens (`IMAGE_TOKEN_COST`): the number of tokens a picture costs
+does not grow with its megapixels, because the pixels never reach the
+conversation in full size anyway.
+
 | Action | Result |
 | ------ | ------ |
 | Click the thumbnail | opens a larger centered preview popup |
 | `+` / `-` in the popup | zoom in / out (re-reads the source region, so detail appears) |
+| `s` in the popup | re-send the picture to the chat: the whole image on the first press, and on further presses exactly the zoomed region you are looking at (zoom percent and crop in the note, so the model can re-read it with `read_file` using the same `crop` / `maxSide`) |
 | `↑` `↓` `←` `→` | pan around while zoomed |
 | `0` | reset to fit |
 | `o` | open the file in the OS default viewer (full resolution) |

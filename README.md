@@ -132,6 +132,7 @@ transcript, and `Ctrl-C` interrupts or quits.
 | On-demand instruction packs: compact three-state index, bodies loaded only when needed | [Skills](docs/skills.md) |
 | External tool servers over MCP (stdio or HTTP/HTTPS), managed with `/mcp` or the config menu | [MCP tool servers](docs/mcp.md) |
 | File and shell tools, `@` attachments and the match popup | [Tools and files](docs/tools-and-files.md) |
+| Pictures shown in the terminal (kitty, Sixel or truecolor half-blocks) with zoom and click-to-recheck, and on-the-fly image compression on the way to the model | [Tools and files](docs/tools-and-files.md) |
 | Config menu, `config.json`, environment overrides, guardrails | [Configuration](docs/configuration.md) |
 | Turn loop, reasoning policy, compaction, DSML leak guard | [Context and compaction](docs/context-and-compaction.md) |
 | Action log and debug channels | [Logging](docs/logging.md) |
