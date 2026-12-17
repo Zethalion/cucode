@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, statSync, watchFile } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import {
   appVersion,
@@ -382,6 +382,46 @@ interface AppState {
 }
 
 let config: Config = loadConfig();
+
+// Live two-way config sync: cucode web (or a hand edit) writing the same
+// file is adopted here within two seconds, no restart. Comparing serialized
+// values makes the watch a no-op for our own saves, so the transcript only
+// mentions reloads that actually changed something.
+let lastConfigStamp = 0;
+function applyExternalConfigReload(): void {
+  if (state.streaming) {
+    // The prompt snapshot mid-turn is what the provider is answering;
+    // defer the reload to the watch tick after the turn settles.
+    return;
+  }
+  const fresh = loadConfig();
+  if (JSON.stringify(fresh) === JSON.stringify(config)) return;
+  config = fresh;
+  setAmbiguousWide(config.ambiguousWide);
+  applyMouseCapture();
+  for (const tab of tabs) {
+    applySystemPrompt(tab, true);
+    tab.enginePrompt = undefined;
+    tab.tokensUsed = estimateContextTokens(tab.messages);
+    saveCurrentSession(tab);
+  }
+  fileIndex = null;
+  logAction("config_reload", { configFile: CONFIG_FILE, source: "disk-watch" });
+  info("Config changed on disk (cucode web edit?): reloaded live, all tabs included.");
+  requestRender();
+}
+function startConfigFileWatch(): void {
+  try {
+    lastConfigStamp = statSync(CONFIG_FILE).mtimeMs;
+  } catch {
+    lastConfigStamp = 0;
+  }
+  watchFile(CONFIG_FILE, { interval: 2000 }, (curr) => {
+    if (curr.mtimeMs === lastConfigStamp) return;
+    lastConfigStamp = curr.mtimeMs;
+    applyExternalConfigReload();
+  });
+}
 
 // The text-measurement module counts ambiguous-width characters per this
 // setting; re-applied whenever the config is saved or reloaded.
@@ -5260,7 +5300,7 @@ function handleSlash(line: string): void {
       if (!state.streaming) state.speed = null;
       fileIndex = null;
       saveCurrentSession();
-      logAction("config_reload", { configFile: CONFIG_FILE });
+      logAction("config_reload", { configFile: CONFIG_FILE, source: "reload-command" });
       info("Reloaded config and settings from disk/environment. Session kept alive.");
       return;
     }
@@ -7592,6 +7632,8 @@ function start(): void {
   // every registered PID, so a kill in one window cannot down another window's
   // session unasked. Removed again in cleanup().
   registerInstancePid();
+  // Config live-sync with cucode web: watch the shared file from here too.
+  startConfigFileWatch();
   // Then record our ancestor chain, which is what lets a *sibling* instance
   // recognise a process we started as ours: the chain is the only trace left
   // once the shell job that launched it has exited. The probe costs a process

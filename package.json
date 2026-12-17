@@ -7,6 +7,7 @@
   "scripts": {
     "start": "bun run src/main.ts",
     "dev": "bun --watch src/main.ts",
+    "web": "bun run src/main.ts web",
     "test": "bun test --path-ignore-patterns \"tmp/**\"",
     "typecheck": "tsc --noEmit"
   },

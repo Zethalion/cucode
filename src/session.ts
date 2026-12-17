@@ -39,7 +39,7 @@ export interface SessionRecord extends SessionMeta {
   suggestions?: SuggestionPopupState | null;
 }
 
-const SESSION_DIR = join(homedir(), ".cucode", "sessions");
+const SESSION_DIR = join(process.env.CUCODE_HOME || homedir(), ".cucode", "sessions");
 
 function ensureSessionDir(): void {
   mkdirSync(SESSION_DIR, { recursive: true });

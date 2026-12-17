@@ -167,7 +167,7 @@ const LEGACY_SYSTEM_PROMPT = [
   "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
 ].join(" ");
 
-const CONFIG_DIR = join(homedir(), ".cucode");
+const CONFIG_DIR = join(process.env.CUCODE_HOME || homedir(), ".cucode");
 export const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 
 const DEFAULTS: Config = {
