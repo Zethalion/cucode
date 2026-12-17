@@ -259,7 +259,7 @@ export function openMenu(): void {
             label: "Diff layout",
             value: config.diffMode,
             cycle: ["merged", "side-by-side"],
-            hint: "How write/edit results draw the file diff: merged = one unified column with red '- ' removals and green '+ ' additions. side-by-side = old text in a left column, new text in a right one. Saving it re-draws the whole transcript, past diffs included.",
+            hint: "How write/edit results draw the file diff: merged = one unified column with red '- ' removals and green '+ ' additions. side-by-side = old text in a left column, new text in a right one. Both layouts prefix every line with its 1-based file line number (merged: the number the row refers to; side-by-side: old on the left, new on the right). Saving it re-draws the whole transcript, past diffs included.",
           },
           {
             key: "mouseCapture",

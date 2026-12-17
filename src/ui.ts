@@ -828,25 +828,61 @@ const DIFF_ADD = "\x1b[92m";
 const DIFF_CTX = "\x1b[90m";
 const DIFF_DIV = "\x1b[90m│\x1b[39m";
 
+/** The line number a merged row shows: the old file for deletions, else new. */
+function mergedRowNumber(r: DiffRow): number | undefined {
+  return r.kind === "del" ? r.o : r.n ?? r.o;
+}
+
+/** Digits needed to number `rows` through `get`; 0 when no row carries one. */
+function gutterWidthFor(rows: DiffRow[], get: (r: DiffRow) => number | undefined): number {
+  let max = -1;
+  for (const r of rows) max = Math.max(max, get(r) ?? -1);
+  return max >= 0 ? String(max).length : 0;
+}
+
+/** Cells the merged layout spends on its line-number gutter (0 when unnumbered). */
+function mergedGutterWidth(rows: DiffRow[]): number {
+  return gutterWidthFor(rows, mergedRowNumber);
+}
+
+/** Right-aligned dim number cell (digits + a space); empty when width is 0. */
+function numCell(v: number | undefined, w: number): string {
+  if (w === 0) return "";
+  return `${DIFF_CTX}${v === undefined ? " ".repeat(w) : String(v).padStart(w)} ${RESET}`;
+}
+
 /**
  * Style diff rows for the configured layout. Merged: one unified column with
  * red "- " / green "+ " lines. Side-by-side: old text left, new text right,
  * split by a dim divider; change blocks pad the shorter side with blanks.
- * Every line is built to fit `innerWidth` cells (side-by-side truncates).
+ * Rows carrying line numbers (fresh edits) get a dim gutter: merged shows
+ * the line number each row refers to (old file for "-", new file otherwise),
+ * side-by-side prefixes the left column with the old number and the right
+ * column with the new. Number-less rows (resumed old transcripts) draw as
+ * before. Every line is built to fit `innerWidth` cells (side-by-side
+ * truncates).
  */
 function renderDiffRows(rows: DiffRow[], mode: DiffMode, innerWidth: number): string[] {
   if (mode !== "side-by-side") {
+    const gW = mergedGutterWidth(rows);
     return rows.map((row) => {
       const text = stripControls(row.text);
-      if (row.kind === "del") return `${DIFF_DEL}- ${text}${RESET}`;
-      if (row.kind === "add") return `${DIFF_ADD}+ ${text}${RESET}`;
-      if (row.kind === "skip") return `${DIFF_CTX}⋮${RESET}`;
-      return `${DIFF_CTX}  ${text}${RESET}`;
+      const head = numCell(mergedRowNumber(row), gW);
+      if (row.kind === "del") return `${head}${DIFF_DEL}- ${text}${RESET}`;
+      if (row.kind === "add") return `${head}${DIFF_ADD}+ ${text}${RESET}`;
+      if (row.kind === "skip") return `${head}${DIFF_CTX}⋮${RESET}`;
+      return `${head}${DIFF_CTX}  ${text}${RESET}`;
     });
   }
 
-  const leftW = Math.max(4, Math.floor((innerWidth - 1) / 2));
-  const rightW = Math.max(4, innerWidth - 1 - leftW);
+  const lG = gutterWidthFor(rows, (r) => (r.kind === "add" ? undefined : r.o));
+  const rG = gutterWidthFor(rows, (r) => (r.kind === "del" ? undefined : r.n ?? r.o));
+  const lPad = lG > 0 ? lG + 1 : 0;
+  const rPad = rG > 0 ? rG + 1 : 0;
+  const leftW = Math.max(lG > 0 ? 2 : 4, Math.floor((innerWidth - 1) / 2) - lPad);
+  const leftTotal = leftW + lPad;
+  const rightW = Math.max(rG > 0 ? 2 : 4, innerWidth - leftTotal - 1 - rPad);
+  const rightTotal = rightW + rPad;
   const cell = (text: string, w: number, color: string): string => {
     const fit = fitVisible(color + stripControls(text), w);
     return fit + " ".repeat(Math.max(0, w - visibleLength(fit))) + RESET;
@@ -857,36 +893,43 @@ function renderDiffRows(rows: DiffRow[], mode: DiffMode, innerWidth: number): st
   while (i < rows.length) {
     const row = rows[i];
     if (row.kind === "ctx") {
-      out.push(pair(cell(row.text, leftW, DIFF_CTX), cell(row.text, rightW, DIFF_CTX)));
+      out.push(
+        pair(
+          numCell(row.o, lG) + cell(row.text, leftW, DIFF_CTX),
+          numCell(row.n ?? row.o, rG) + cell(row.text, rightW, DIFF_CTX),
+        ),
+      );
       i += 1;
       continue;
     }
     if (row.kind === "skip") {
       out.push(
         pair(
-          `${DIFF_CTX}⋮${RESET}${" ".repeat(Math.max(0, leftW - 1))}`,
-          `${DIFF_CTX}⋮${RESET}${" ".repeat(Math.max(0, rightW - 1))}`,
+          numCell(row.o, lG) + `${DIFF_CTX}⋮${RESET}${" ".repeat(Math.max(0, leftW - 1))}`,
+          numCell(row.n ?? row.o, rG) + `${DIFF_CTX}⋮${RESET}${" ".repeat(Math.max(0, rightW - 1))}`,
         ),
       );
       i += 1;
       continue;
     }
-    const dels: string[] = [];
-    const adds: string[] = [];
+    const dels: DiffRow[] = [];
+    const adds: DiffRow[] = [];
     while (i < rows.length && rows[i].kind === "del") {
-      dels.push(rows[i].text);
+      dels.push(rows[i]);
       i += 1;
     }
     while (i < rows.length && rows[i].kind === "add") {
-      adds.push(rows[i].text);
+      adds.push(rows[i]);
       i += 1;
     }
     const n = Math.max(dels.length, adds.length);
     for (let k = 0; k < n; k += 1) {
+      const d = dels[k];
+      const a = adds[k];
       out.push(
         pair(
-          k < dels.length ? cell(dels[k], leftW, DIFF_DEL) : " ".repeat(leftW),
-          k < adds.length ? cell(adds[k], rightW, DIFF_ADD) : " ".repeat(rightW),
+          d ? numCell(d.o, lG) + cell(d.text, leftW, DIFF_DEL) : " ".repeat(leftTotal),
+          a ? numCell(a.n, rG) + cell(a.text, rightW, DIFF_ADD) : " ".repeat(rightTotal),
         ),
       );
     }
