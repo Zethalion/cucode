@@ -218,6 +218,13 @@ export interface StreamResult {
   abortedByUser?: boolean;
   /** 1-based provider-request attempt; 2 means the watchdog retried once. */
   attempt?: number;
+  /**
+   * The engine's own verdict on why the generation ended, straight from
+   * choice.finish_reason: 'stop' (model finished its turn), 'length' (hit a
+   * token cap), 'tool_calls', or null when the provider omitted it. The
+   * decisive datum for 'was a cut-off cucode or the model'.
+   */
+  finishReason?: string | null;
 }
 
 export function chatEndpoint(base: string): string {
@@ -379,6 +386,10 @@ interface StreamState {
   contentSentinel: RepetitionSentinel;
   reasoningSentinel: RepetitionSentinel;
   watchdog: "repetition" | "reasoning_cap" | null;
+  /** choice.finish_reason as the last chunk reported it, if ever.
+   * null distinguishes "provider said nothing" from absent.
+   */
+  finishReason: string | null;
   loggedContent: boolean;
   loggedReasoning: boolean;
   loggedToolCall: boolean;
@@ -391,6 +402,12 @@ function applyPayload(payload: any, state: StreamState): void {
 
   const choice = payload?.choices?.[0];
   if (!choice) return;
+
+  // Keep the engine's stop verdict even when no guard tripped: it is the
+  // forensic difference between 'the model ended early' and 'a cap cut it'.
+  if (typeof choice.finish_reason === "string") {
+    state.finishReason = choice.finish_reason;
+  }
 
   const delta = choice.delta ?? choice.message ?? {};
 
@@ -505,6 +522,8 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     usage: payload?.usage,
     timings: normalizeTimings(payload?.timings),
     dsmlTags: sanitized.tags,
+    finishReason:
+      typeof choice?.finish_reason === "string" ? choice.finish_reason : null,
   };
   // Non-streaming replies get the same guard checks after the fact; the
   // streamChat wrapper retries once when they trip.
@@ -610,6 +629,7 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
     timings: state.timings,
     firstDeltaAt: state.firstDeltaAt,
     dsmlTags: sanitized.tags,
+    finishReason: state.finishReason,
   };
 }
 
@@ -723,6 +743,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         contentSentinel: new RepetitionSentinel(),
         reasoningSentinel: new RepetitionSentinel(),
         watchdog: null,
+        finishReason: null,
         loggedContent: false,
         loggedReasoning: false,
         loggedToolCall: false,

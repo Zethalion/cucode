@@ -6726,6 +6726,7 @@ async function runTurn(st: AppState = state): Promise<void> {
         usage: result.usage,
         dsmlTags: result.dsmlTags,
         loopAborted: result.loopAborted,
+        finishReason: result.finishReason,
         attempt: result.attempt,
       });
 
