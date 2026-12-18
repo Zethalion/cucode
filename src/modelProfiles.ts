@@ -75,11 +75,19 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
       // 48k trigger shredded ten times more memory than this engine needs;
       // compact near the ceiling of the 524k window it actually serves.
       compactTriggerTokens: 400_000,
-      // Qwen3-line reasoning-mode card sampling: temperature 0.6, top_p 0.95.
-      // The flat 1.0 default let this session's thinking drift into filler
-      // paraphrase loops on over-deliberated decisions; card values damp it.
-      // top_k=20 and min_p=0 from the same card are engine-side: boot llama.cpp
-      // with --top-k 20 for strict card adherence.
+      // Sampling per the serving lineage: the quantization-release card
+      // (ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF - the served IQ3_S is
+      // its abliterated derivative) carries no sampler section of its own;
+      // the sampler lives on the Qwen/Qwen3.8-Flash-Next base card, which
+      // recommends temperature 1.0, top_p 0.95, top_k 20, min_p 0 for
+      // THINKING mode (its legacy Qwen3 value was 0.6; the 3.8 card moved
+      // thinking to 1.0). topP stays card-exact at 0.95, and top_k/min_p
+      // come from the engine boot. temperature 0.6 is a deliberate
+      // measured deviation, not a card value: on the 2026-12-17 serve the
+      // card's 1.0 let thinking drift into filler paraphrase loops on
+      // over-deliberated decisions - content turns ended mid-sentence into
+      // fresh thinking blocks, two manual resumes - so this profile keeps
+      // the older 0.6 that measurably dampened them.
       temperature: 0.6,
       topP: 0.95,
     },
