@@ -24,7 +24,7 @@ test("apply writes evidence-backed knobs and stamps the id", () => {
   expect(applyProfile(config, profileForModel(MAYA))).toBe(true);
   expect(config.modelProfileId).toBe("ds4-1214");
   expect(config.maxReasoningChars).toBe(0);
-  expect(config.compactTriggerTokens).toBe(48_000);
+  expect(config.compactTriggerTokens).toBe(0);
   // Applying twice changes nothing: no needless saves or announcements.
   expect(applyProfile(config, profileForModel(MAYA))).toBe(false);
 });
@@ -34,7 +34,7 @@ test("a later profile change owns its values; clearing keeps them", () => {
   applyProfile(config, profileForModel(MAYA));
   expect(applyProfile(config, null)).toBe(true);
   expect(config.modelProfileId).toBe("");
-  expect(config.compactTriggerTokens).toBe(48_000);
+  expect(config.compactTriggerTokens).toBe(0);
   expect(applyProfile(config, null)).toBe(false);
 });
 
@@ -72,9 +72,10 @@ test("the qwen38-next profile matches the served Qwen id and sets a wide trigger
   expect(config.temperature).toBe(0.6);
   expect(config.topP).toBe(0.95);
   expect(config.compactTriggerTokens).toBe(400_000);
-  // Maya's tight trigger must return when the engine switches back.
+  // Maya owns no absolute trigger: switching back drops the pin to 0 and the
+  // configured percent rule governs again.
   expect(applyProfile(config, profileForModel(MAYA))).toBe(true);
-  expect(config.compactTriggerTokens).toBe(48_000);
+  expect(config.compactTriggerTokens).toBe(0);
 });
 
 test("the gemma4-26b profile matches 26B ids and applies card sampling", () => {

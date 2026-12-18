@@ -54,10 +54,9 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
       // action on engines whose template ignores thinking kwargs. Keep the
       // repetition sentinel, drop the length cap.
       maxReasoningChars: 0,
-      // Measured: tool-call grammar decays beyond ~50k prompt tokens
-      // (malformed DSML, garbage args, thinking-only turn-ends). Compact
-      // under the wall regardless of the window the engine serves today.
-      compactTriggerTokens: 48_000,
+      // No absolute compaction pin: compaction waits for the configured
+      // compactTriggerPercent against maxContext, not a fixed 48k wall.
+      compactTriggerTokens: 0,
     },
     addendum:
       'Model profile "ds4-1214": this local DeepSeek V4.1 Flash engine streams at roughly 11 tokens/s, reasons verbosely on every turn, and its tool-call grammar degrades beyond ~50k prompt tokens. Work inside that: (1) prefer ONE tool call per turn over parallel calls; (2) build large files through successive small edit_file appends (~100 lines each) instead of one huge write_file response; (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
