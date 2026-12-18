@@ -596,67 +596,110 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   return result;
 }
 
+/** A whole line that is only an open marker - "[reasoning]", "<s>", or a
+ * garbled variant like "[reasoning e continued]". The harness puts
+ * [reasoning] headers in its own history (reasoning-in-context re-injection),
+ * so the model mirrors them in both channels and mangles them the way it
+ * mangles everything else; matching is case-insensitive and tolerates any
+ * junk inside the brackets. An exact string test let those variants through
+ * as prose, and a garbled end marker left a leak block unclosed - which then
+ * swallowed the real answer that followed into the think channel. */
+const REASONING_OPEN_LINE = /^\s*(?:\[\s*reasoning\b[^\]]*\]|<\s*s\s*>)\s*$/i;
+
+/** The same for an end marker; matched anywhere in the line, because models
+ * routinely run the prose straight into it ("...how do I answer?[/reasoning]"). */
+const REASONING_CLOSE_TOKEN = /\[\s*\/\s*reasoning\b[^\]]*\]|<\s*\/\s*s\s*>/i;
+
+/** True for a line that is only an end marker. */
+const REASONING_CLOSE_LINE = /^\s*(?:\[\s*\/\s*reasoning\b[^\]]*\]|<\s*\/\s*s\s*>)\s*$/i;
+
+/** Drop whole-line channel markers: they are wiring, not thought. A marker
+ * mentioned inside a sentence is real text and stays. */
+function stripChannelMarkerLines(text: string): string {
+  return text
+    .split(String.fromCharCode(10))
+    .filter(
+      (line) => !REASONING_OPEN_LINE.test(line) && !REASONING_CLOSE_LINE.test(line),
+    )
+    .join(String.fromCharCode(10));
+}
+
 /**
  * Some local templates (measured: Qwen3.8 Flash Next) leak a second thinking
  * pass into the visible channel: out-loud prose, then a line reading
  * [reasoning], then monologue, often ending on a raw stop token instead of an
  * answer. The monologue is genuine thinking, so it is re-routed, not deleted:
- * content keeps only what was said out loud, every folded block joins the
- * reasoning channel closed by an explicit [/reasoning] marker, and when the
- * block swallows the rest of the turn the result is a clean think entry with
- * no out-loud answer at all.
+ * content keeps only what was said out loud, and when a block swallows the
+ * rest of the turn the result is a clean think entry with no out-loud answer
+ * at all. The markers themselves never survive on either side - neither the
+ * visible text nor the think text is allowed to carry channel wiring, and
+ * that includes markers the model echoed inside its own reasoning channel.
  */
 export function foldLeakedThinking(
   content: string,
   reasoning: string,
 ): { content: string; reasoning: string } {
   const LF = String.fromCharCode(10);
-  const marker = (line: string): string => line.trim().toLowerCase();
-  const isOpen = (line: string): boolean => {
-    const t = marker(line);
-    return t === "[reasoning]" || t === "<s>";
-  };
-  const isClose = (line: string): boolean => {
-    const t = marker(line);
-    return t === "[/reasoning]" || t === "</s>";
-  };
   const said: string[] = [];
   const blocks: string[] = [];
   let thinking: string[] | null = null;
   let leaked = false;
   for (const line of content.split(LF)) {
+    const close = line.match(REASONING_CLOSE_TOKEN);
     if (thinking !== null) {
-      if (isClose(line)) {
-        blocks.push(thinking.join(LF) + LF + "[/reasoning]");
+      if (close) {
+        // Prose before the end marker on that line thought on until the
+        // marker; prose after it is out loud again.
+        const at = close.index ?? 0;
+        const before = line.slice(0, at).trim();
+        const after = line.slice(at + close[0].length).trim();
+        if (before) thinking.push(before);
+        blocks.push(thinking.join(LF));
         thinking = null;
+        if (after) said.push(after);
       } else {
         thinking.push(line);
       }
       continue;
     }
-    if (isOpen(line)) {
+    if (REASONING_OPEN_LINE.test(line)) {
       leaked = true;
       thinking = [];
       continue;
     }
-    // A stray end or stop token with no opener is never out-loud prose.
-    if (isClose(line)) {
+    if (close) {
+      // A stray end or stop token is channel wiring, never out-loud prose -
+      // but both sides of it on the same line are, and they stay one line.
       leaked = true;
+      const stripped = line
+        .replace(REASONING_CLOSE_TOKEN, " ")
+        .trim()
+        .replace(/ {2,}/g, " ");
+      if (stripped) said.push(stripped);
       continue;
     }
     said.push(line);
   }
   if (thinking !== null) {
     leaked = true;
-    blocks.push(thinking.join(LF) + LF + "[/reasoning]");
+    blocks.push(thinking.join(LF));
   }
-  if (!leaked) return { content, reasoning };
+  // Markers echoed inside the model's own thinking channel get stripped too,
+  // in every direction the text moves.
+  const cleanReasoning = stripChannelMarkerLines(reasoning);
+  if (!leaked) {
+    return cleanReasoning === reasoning
+      ? { content, reasoning }
+      : { content, reasoning: cleanReasoning.trim() };
+  }
   const kept = said.join(LF).trim();
-  if (blocks.length === 0) return { content: kept, reasoning };
-  const gap = LF + LF;
-  const folded = reasoning
-    ? reasoning.trimEnd() + gap + blocks.join(gap)
-    : blocks.join(gap);
+  const body = blocks
+    .map((block) => stripChannelMarkerLines(block).trim())
+    .filter(Boolean)
+    .join(LF + LF);
+  if (!body) return { content: kept, reasoning: cleanReasoning.trim() };
+  const head = cleanReasoning.trim();
+  const folded = head ? head + LF + LF + body : body;
   return { content: kept, reasoning: folded.trim() };
 }
 

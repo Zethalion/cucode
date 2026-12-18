@@ -751,7 +751,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
 
       const reasoningForCtx = trimReasoningForContext(result.reasoning, config.reasoningContextChars);
       const assistantContent = config.reasoningInContext && reasoningForCtx
-        ? `${result.content}\n\n[reasoning]\n${reasoningForCtx}`
+        ? `${result.content}\n\n[reasoning]\n${reasoningForCtx}\n[/reasoning]`
         : result.content;
 
       if (result.content || result.toolCalls.length || (config.reasoningInContext && result.reasoning)) {
