@@ -85,32 +85,98 @@ export function stopSpeedWorker(): void {
  * Push a speed sample to the worker (per-request + live figures) and refresh
  * the session average on this thread. `tokens` defaults to the request's
  * running estimate; the final sample passes the provider's exact count.
+ *
+ * Chunks land many times per second but the worker only emits every
+ * MIN_INTERVAL_MS (100ms) and the status row cannot render faster either, so
+ * non-final samples coalesce here: at most one postMessage per interval, with
+ * the newest sample winning. The final sample never waits: it clears the
+ * pending one and posts through immediately.
  */
+const SPEED_POST_INTERVAL_MS = 100;
+interface PendingSpeedPost {
+  st: AppState;
+  tokens: number;
+  elapsedMs: number;
+  seq: number;
+}
+let pendingSpeedPost: PendingSpeedPost | null = null;
+let speedPostTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSpeedPostAt = 0;
+
+function postToWorker(
+  tokens: number,
+  elapsedMs: number,
+  seq: number,
+  final: boolean,
+): void {
+  if (!speedWorker) return;
+  try {
+    speedWorker.postMessage({ tokens, elapsedMs, seq, final });
+  } catch {
+    speedWorkerBroken = true;
+    stopSpeedWorker();
+  }
+}
+
+function flushSpeedPost(): void {
+  if (speedPostTimer) {
+    clearTimeout(speedPostTimer);
+    speedPostTimer = null;
+  }
+  const pending = pendingSpeedPost;
+  if (!pending) return;
+  pendingSpeedPost = null;
+  lastSpeedPostAt = performance.now();
+  postToWorker(pending.tokens, pending.elapsedMs, pending.seq, false);
+  // The session average is main-thread math: only this thread owns the
+  // session totals (and folds the provider's exact timings into them), so
+  // the worker's per-request numbers can never clobber it.
+  pending.st.speedSession = sessionAverage(
+    pending.st.genTokensTotal,
+    pending.st.inferMsTotal,
+    pending.tokens,
+    pending.elapsedMs,
+  );
+  if (speedWorker) return;
+  // Workerless fallback: compute the figures here, redraw once per flush.
+  const computed = pending.tokens / Math.max(0.05, pending.elapsedMs / 1000);
+  pending.st.speed = computed;
+  pending.st.speedLive = computed;
+  requestRender();
+}
+
 export function postSpeedSample(final: boolean, st: AppState = state, tokens: number = st.outputTokens): void {
   if (st.firstTokenAt === null) return;
   const elapsedMs = performance.now() - st.firstTokenAt;
 
-  if (speedWorker) {
-    try {
-      speedWorker.postMessage({ tokens, elapsedMs, seq: st.stepIndex, final });
-    } catch {
-      speedWorkerBroken = true;
-      stopSpeedWorker();
+  if (final) {
+    // The exact end-of-request numbers supersede any coalesced sample.
+    pendingSpeedPost = null;
+    if (speedPostTimer) {
+      clearTimeout(speedPostTimer);
+      speedPostTimer = null;
     }
+    lastSpeedPostAt = performance.now();
+    postToWorker(tokens, elapsedMs, st.stepIndex, true);
+    st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, tokens, elapsedMs);
+    if (speedWorker) return;
+    const computed = tokens / Math.max(0.05, elapsedMs / 1000);
+    st.speed = computed;
+    st.speedLive = computed;
+    return;
   }
 
-  // The session average is main-thread math: only this thread owns the
-  // session totals (and folds the provider's exact timings into them), so
-  // the worker's per-request numbers can never clobber it. One division per
-  // sample is negligible; the redraw stays throttled by requestRender.
-  st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, tokens, elapsedMs);
-
-  if (speedWorker) return;
-
-  const computed = tokens / Math.max(0.05, elapsedMs / 1000);
-  st.speed = computed;
-  st.speedLive = computed;
-  if (!final) requestRender();
+  pendingSpeedPost = { st, tokens, elapsedMs, seq: st.stepIndex };
+  const wait = SPEED_POST_INTERVAL_MS - (performance.now() - lastSpeedPostAt);
+  if (wait <= 0) {
+    flushSpeedPost();
+  } else if (!speedPostTimer) {
+    speedPostTimer = setTimeout(() => {
+      speedPostTimer = null;
+      flushSpeedPost();
+    }, wait);
+    speedPostTimer.unref?.();
+  }
 }
 
 /**

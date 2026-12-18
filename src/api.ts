@@ -243,6 +243,17 @@ export function chatEndpoint(base: string): string {
 
 export function estimateTokens(text: string): number {
   if (!text) return 0;
+  // ASCII fast path: prompts are overwhelmingly ASCII, and the code-point
+  // iterator below is several times slower per character. Same result:
+  // every char counts as ascii, so ceil(text.length / 4) + 0.
+  let asciiOnly = true;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) >= 128) {
+      asciiOnly = false;
+      break;
+    }
+  }
+  if (asciiOnly) return Math.ceil(text.length / 4);
   let ascii = 0;
   let nonAscii = 0;
   for (const ch of text) {
@@ -252,13 +263,52 @@ export function estimateTokens(text: string): number {
   return Math.ceil(ascii / 4) + nonAscii;
 }
 
+/**
+ * Per-message memo for estimateContextTokens: the context probe runs on every
+ * turn boundary over a mostly frozen history, and only the tail messages
+ * (if any) actually move. Keyed by message object (WeakMap: dropped turns
+ * fall out), validated against a snapshot of every field the estimate reads.
+ */
+interface MessageTokenCache {
+  contentSnapshot: string;
+  imagesLen: number;
+  name: string | undefined;
+  toolCallsRef: ToolCall[] | undefined;
+  toolCallsLen: number;
+  tokens: number;
+}
+const messageTokenCache = new WeakMap<ChatMessage, MessageTokenCache>();
+
 export function estimateContextTokens(messages: ChatMessage[]): number {
   let total = 0;
   for (const message of messages) {
-    total += estimateTokens(message.content) + 4;
-    if (message.images?.length) total += message.images.length * IMAGE_TOKEN_COST;
-    if (message.name) total += 1;
-    if (message.tool_calls) total += estimateTokens(JSON.stringify(message.tool_calls));
+    const imagesLen = message.images?.length ?? 0;
+    const toolCallsLen = message.tool_calls?.length ?? 0;
+    const cached = messageTokenCache.get(message);
+    if (
+      cached &&
+      cached.contentSnapshot === message.content &&
+      cached.imagesLen === imagesLen &&
+      cached.name === message.name &&
+      cached.toolCallsRef === message.tool_calls &&
+      cached.toolCallsLen === toolCallsLen
+    ) {
+      total += cached.tokens;
+      continue;
+    }
+    let tokens = estimateTokens(message.content) + 4;
+    if (message.images?.length) tokens += message.images.length * IMAGE_TOKEN_COST;
+    if (message.name) tokens += 1;
+    if (message.tool_calls) tokens += estimateTokens(JSON.stringify(message.tool_calls));
+    messageTokenCache.set(message, {
+      contentSnapshot: message.content,
+      imagesLen,
+      name: message.name,
+      toolCallsRef: message.tool_calls,
+      toolCallsLen,
+      tokens,
+    });
+    total += tokens;
   }
   return total;
 }
