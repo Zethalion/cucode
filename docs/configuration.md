@@ -212,7 +212,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `contextReserve` | 2,048 |
 | `maxToolOutputChars` | 6,000 |
 | `maxRetries` | 2 |
-| `compactTriggerPercent` | 80 (floor; see [compaction trigger](context-and-compaction.md)) |
+| `compactTriggerPercent` | 80 (exact trigger percent; see [compaction trigger](context-and-compaction.md)) |
 | `compactTriggerTokens` | 0 (> 0 pins an absolute token wall) |
 | `compactKeepTokens` | 8,192 |
 | `compactShowSummary` | true |

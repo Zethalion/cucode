@@ -570,7 +570,7 @@ export function handleSlash(line: string): void {
       if (!sub || sub === "show") {
         info(
           [
-            `compaction trigger:  ${config.compactTriggerPercent}% + log grace ` +
+            `compaction trigger:  ${config.compactTriggerPercent}% of the window ` +
               `(fires at ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens)`,
             `keep tokens:        ${config.compactKeepTokens}`,
             `summary box:        ${config.compactShowSummary ? "on" : "off"}`,

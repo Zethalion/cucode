@@ -39,15 +39,13 @@ in the context sent back to the provider.
 ## Automatic compaction
 
 Automatic compaction fires once the estimated context passes the **trigger**.
-With the shipped defaults the trigger is the later of `compactTriggerPercent`%
-(80) of `maxContext` and “the window minus a logarithmic grace”. That grace
-is capped at the percent's remainder, so small windows fire at exactly the
-configured percent; on large windows it saturates along
-`2048 · log2(1 + maxContext/2048)` and compaction rides close to the real edge:
-~84% at 64k, ~90% at 128k, ~97% at 512k. Lowering the percent can fire earlier
-(it stays a floor); the trigger is always clamped to leave `contextReserve`
-tokens for the reply. An absolute `compactTriggerTokens` pin (> 0, e.g. a
-model profile pinning a measured quantization wall) replaces the curve
+With the shipped defaults the trigger is exactly `compactTriggerPercent`% (80)
+of `maxContext`, at any window size: a 524k window compacts at 419,430 tokens
+and really does leave the configured 20% of headroom over. The one thing that
+can move the edge is `contextReserve` — the reply budget is always held back,
+so on a window where the percent would leave less than that, the reserve sets
+the edge instead. An absolute `compactTriggerTokens` pin (> 0, e.g. a model
+profile pinning a measured quantization wall) replaces the percent rule
 entirely. When the fire point is passed, cucode summarizes the older turns
 and keeps the most recent `compactKeepTokens` tokens. The summary is written
 as handoff notes for the next session of the same work — task, decisions

@@ -430,9 +430,9 @@ export function openMenu(): void {
             value: String(config.compactTriggerPercent),
             numeric: { min: 1, max: 100 },
             hint:
-              "Floor for when compaction summarizes older turns away. Small windows fire " +
-              "exactly at this percent; large windows ride the log-grace curve toward the " +
-              "real edge and this value only acts as a minimum (1-100).",
+              "When compaction summarizes older turns away: it fires at exactly this " +
+              "percent of the context window, at any window size (1-100). Only a reply " +
+              "reserve too tight for the percent moves the edge.",
           },
           {
             key: "compactKeepTokens",
