@@ -26,6 +26,21 @@ export interface Cluster {
 
 /** Split `text` into grapheme clusters with their code-unit ranges. */
 export function graphemeClusters(text: string): Cluster[] {
+  // ASCII fast path: every code unit below 128 is its own grapheme cluster
+  // (no combining marks, ZWJ, or surrogates among them), so the Segmenter
+  // and the index-pairing pass are pure overhead for plain text.
+  let ascii = true;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) >= 128) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) {
+    const out: Cluster[] = [];
+    for (let i = 0; i < text.length; i += 1) out.push({ text: text[i], start: i, end: i + 1 });
+    return out;
+  }
   const segments = Array.from(graphemes.segment(text));
   const out: Cluster[] = [];
   for (let i = 0; i < segments.length; i += 1) {

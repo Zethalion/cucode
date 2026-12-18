@@ -68,6 +68,13 @@ export let lastLines: string[] = [];
 export let lastRows = 0;
 export let lastCols = 0;
 export let lastSixelJobs: { row: number; id: number }[] = [];
+// True while the previous frame left kitty placements on screen: the frame
+// after the last image scrolls away still needs the full clear+repaint so
+// KITTY_DELETE_VIEWPORT retires the stranded picture.
+let lastKittyLive = false;
+// Eviction only has work when entries moved; remember the last revision we
+// ran it for so idle frames skip the pass entirely.
+let lastEvictEntriesRev = -1;
 export let lastTranscriptLength = 0;
 export let clickRegions: ClickRegion[] = [];
 export let scrollbarInfo: ScrollbarInfo | null = null;
@@ -416,17 +423,24 @@ export function drawNow(): void {
   // prevents retry storms, including for files that failed to decode. In
   // kitty mode a cached decode is not enough: the pixels must also be
   // transmitted to the terminal once (graphicsTransmit records the placement).
+  // The thumb budget is screen-derived, so it is computed once per frame, and
+  // the loop records whether any placement is live: the graphics branches
+  // below only pay their clear/scan cost when an image is actually on screen.
+  const thumb = thumbBudget();
+  let placementLive = false;
   for (const entry of state.entries) {
     if (!entry.imagePath) continue;
-    const { w, h } = thumbBudget();
-    const key = decodeKey(entry.imagePath, w, h);
-    if (imageKnown(entry.imagePath, w, h)) {
-      if (imageMode() !== "blocks" && !placementFor(key)) {
-        graphicsTransmit(key, peekImage(entry.imagePath, w, h));
+    const key = decodeKey(entry.imagePath, thumb.w, thumb.h);
+    if (imageKnown(entry.imagePath, thumb.w, thumb.h)) {
+      if (imageMode() !== "blocks") {
+        if (!placementFor(key)) {
+          graphicsTransmit(key, peekImage(entry.imagePath, thumb.w, thumb.h));
+        }
+        if (placementFor(key)) placementLive = true;
       }
       continue;
     }
-    void loadImage(entry.imagePath, w, h).then((data) => {
+    void loadImage(entry.imagePath, thumb.w, thumb.h).then((data) => {
       graphicsTransmit(key, data);
       bumpTranscript();
       drawNow();
@@ -437,8 +451,11 @@ export function drawNow(): void {
     const crop = state.imagePopup.crop;
     const key = decodeKey(state.imagePopup.path, pw, ph, crop);
     if (imageKnown(state.imagePopup.path, pw, ph, crop)) {
-      if (imageMode() !== "blocks" && !placementFor(key)) {
-        graphicsTransmit(key, peekImage(state.imagePopup.path, pw, ph, crop));
+      if (imageMode() !== "blocks") {
+        if (!placementFor(key)) {
+          graphicsTransmit(key, peekImage(state.imagePopup.path, pw, ph, crop));
+        }
+        if (placementFor(key)) placementLive = true;
       }
     } else {
       void loadImage(state.imagePopup.path, pw, ph, crop).then((data) => {
@@ -522,10 +539,14 @@ export function drawNow(): void {
   // terminal paint a frame with the cursor blinking on the status bar.
   const pending: string[] = [];
 
-  if (imageMode() === "kitty") {
-    // Images float above the cells, so every frame clears and repaints them:
-    // row diffs would strand placements when the transcript scrolls. Kitty
-    // expands its markers inline.
+  if (imageMode() === "kitty" && (placementLive || lastKittyLive)) {
+    // Images float above the cells, so every frame with a live placement
+    // clears and repaints them: row diffs would strand placements when the
+    // transcript scrolls. Kitty expands its markers inline. The frame right
+    // after the last placement dies repaints once more (lastKittyLive) so
+    // the viewport delete retires the picture; from then on kitty frames
+    // take the plain row-diff path like every other mode.
+    lastKittyLive = placementLive;
     const chunks = [KITTY_DELETE_VIEWPORT, "\x1b[H\x1b[2J"];
     for (let i = 0; i < lines.length; i += 1) {
       chunks.push(rowUpdate(i + 1, expandKittyMarkers(lines[i])));
@@ -534,7 +555,7 @@ export function drawNow(): void {
     lastLines = lines;
     lastRows = r;
     lastCols = c;
-  } else if (imageMode() === "sixel") {
+  } else if (imageMode() === "sixel" && (placementLive || lastSixelJobs.length > 0)) {
     // Sixel paints after the frame text so printed spaces can never
     // overwrite the image. Unlike kitty this can run incrementally: a row
     // update only erases the image where it intersects a placement, so
@@ -619,7 +640,13 @@ export function drawNow(): void {
   // Single flush: the cursor lands on the input row in the same frame the
   // status row was last repainted, so it never flickers there.
   if (pending.length) process.stdout.write(pending.join(""));
-  maybeEvict();
+  // Eviction only has work after the entries moved, and it must wait for the
+  // turn to settle: while streaming the revision stays un-acknowledged, so
+  // the first quiet frame after the turn still runs the pass.
+  if (!state.streaming && state.entriesRev !== lastEvictEntriesRev) {
+    lastEvictEntriesRev = state.entriesRev;
+    maybeEvict();
+  }
 }
 
 /**

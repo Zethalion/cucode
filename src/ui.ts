@@ -404,9 +404,13 @@ export interface ScrollbarInfo {
 }
 
 const ANSI_SEQ = /\x1b\[[0-9;]*[A-Za-z]/;
+// Precompiled global twin for visibleLength: building a RegExp per call made
+// every width measurement pay parse cost. replace() resets lastIndex itself,
+// so the shared instance is safe.
+const ANSI_SEQ_ALL = /\x1b\[[0-9;]*[A-Za-z]/g;
 
 function visibleLength(text: string): number {
-  return displayWidth(text.replace(new RegExp(ANSI_SEQ.source, "g"), ""));
+  return displayWidth(text.replace(ANSI_SEQ_ALL, ""));
 }
 
 /**
@@ -1812,8 +1816,12 @@ function paintRange(base: string, start: number, width: number, cells: string): 
   return out;
 }
 
-function renderStatus(state: ScreenState, cols: number): string {
-  const { speed, ctx, shell } = statusSegments(state);
+function renderStatus(
+  state: ScreenState,
+  cols: number,
+  segs?: { speed: string; ctx: string; shell: string },
+): string {
+  const { speed, ctx, shell } = segs ?? statusSegments(state);
   // While a turn is streaming or background shell jobs are still running, the
   // mode slot shows an animated spinner (yellow) so activity is visible at a
   // glance even when the transcript is quiet.
@@ -3022,6 +3030,9 @@ export function renderScreen(state: ScreenState): {
 } {
   const cols = Math.max(20, state.cols);
   const rows = Math.max(8, state.rows);
+  // The status segments feed the status row in every branch below plus the
+  // click-region sizing: computed once per frame.
+  const segs = statusSegments(state);
   const header = renderHeaderTabs(state.tabs ?? [], cols, state.tabScroll ?? 0);
   const headerRegions: ClickRegion[] = header.regions.map((r) => ({
     start: 1,
@@ -3049,7 +3060,7 @@ export function renderScreen(state: ScreenState): {
     }
     while (lines.length < rows - 2) lines.push("");
     lines.push(`\x1b[90m${truncatePlain(PROMPT_EDITOR_HELP, cols)}${RESET}`);
-    lines.push(renderStatus(state, cols));
+    lines.push(renderStatus(state, cols, segs));
     const cursorRow = Math.min(rows - 2, 1 + top + ed.cursorRow + 1);
     return {
       lines,
@@ -3090,7 +3101,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(
       `\x1b[90m${truncatePlain("↑↓ select · Enter view · n new · e edit · d delete · p pin · Esc close", cols)}${RESET}`,
     );
-    lines.push(renderStatus(state, cols));
+    lines.push(renderStatus(state, cols, segs));
     const cursorRow = Math.min(rows - 2, 1 + top + mm.cursorRow + 1);
     return { lines, cursorRow, cursorCol: mm.cursorCol, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
@@ -3108,7 +3119,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(
       `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · Space / click switches options · Enter save · Esc close", cols)}${RESET}`,
     );
-    lines.push(renderStatus(state, cols));
+    lines.push(renderStatus(state, cols, segs));
 
     // Map popup-local hit regions to absolute screen rows for mouse support.
     const clickRegions: ClickRegion[] = [];
@@ -3143,7 +3154,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(
       `\x1b[90m${truncatePlain("Esc or click anywhere to close", cols)}${RESET}`,
     );
-    lines.push(renderStatus(state, cols));
+    lines.push(renderStatus(state, cols, segs));
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: headerRegions, scrollbar: null };
   }
 
@@ -3173,7 +3184,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(
       `[90m${truncatePlain("↑↓ select · Enter undo at row · f fork at row · Esc close", cols)}${RESET}`,
     );
-    lines.push(renderStatus(state, cols));
+    lines.push(renderStatus(state, cols, segs));
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...undoClickRegions], scrollbar: null };
   }
 
@@ -3204,7 +3215,7 @@ export function renderScreen(state: ScreenState): {
     lines.push(
       `\x1b[90m${truncatePlain("↑↓ select · Enter resume · Esc close", cols)}${RESET}`,
     );
-    lines.push(renderStatus(state, cols));
+    lines.push(renderStatus(state, cols, segs));
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
@@ -3368,11 +3379,10 @@ export function renderScreen(state: ScreenState): {
 
   const inputStart = lines.length;
   for (const line of inputBox.lines) lines.push(line);
-  lines.push(renderStatus(state, cols));
+  lines.push(renderStatus(state, cols, segs));
   // The tok/s segment at the left of the status row is a toggle button,
   // and the shell segment opens the tool-shell picker.
   {
-    const segs = statusSegments(state);
     const row = lines.length; // 1-based row of the status line just pushed
     clickRegions.push({
       start: row,
