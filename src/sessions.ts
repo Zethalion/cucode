@@ -188,6 +188,59 @@ export function applySystemPrompt(st: AppState = state, force = false): void {
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 
+/** Marker carried by the tail message that announces mid-session tool switches. */
+const TOOL_SWITCH_NOTE = "Tool switches changed this session:";
+
+/**
+ * Apply a saved settings commit without disturbing the provider's cached
+ * prefix when the only change is a tool switch. Once the conversation has
+ * started, the head system message is frozen; a tool toggle then rides to
+ * the model as a system message appended at the end of the conversation
+ * instead, where the current availability is what it reads last. If
+ * anything else inside the head moved (base prompt, memory block, skills
+ * index, profile addendum), the prefix is being rebuilt anyway, so the
+ * head absorbs the new state - tool line included - and no tail message
+ * is added. A repeated toggle replaces the previous tail message rather
+ * than stacking another.
+ */
+export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
+  const nowOff = disabledToolNames(config);
+  const enabled = wasOff.filter((name) => !nowOff.includes(name));
+  const disabled = nowOff.filter((name) => !wasOff.includes(name));
+  const headBefore = String(st.messages[0]?.content ?? "");
+  const headNow = systemPromptText(st);
+  // Inert save: neither the head nor the tool availability moved.
+  if (headNow === headBefore && !enabled.length && !disabled.length) return;
+  const stripToolLine = (text: string): string =>
+    text
+      .split(String.fromCharCode(10))
+      .filter((line) => !line.startsWith("Switched off in settings"))
+      .join(String.fromCharCode(10))
+      .trimEnd(); // the removed line's blank separator must not fake a diff
+  const started = st.messages.some((message) => message.role === "user");
+  const headMoved = headNow !== headBefore;
+  if (!started || (headMoved && stripToolLine(headNow) !== stripToolLine(headBefore))) {
+    // Rebuild path: conversation not started yet (the head is free), or
+    // something beyond the tool line moved inside it - the rebuild absorbs
+    // the tool state too, so no tail message rides along.
+    if (headMoved) applySystemPrompt(st, true);
+    return;
+  }
+  const parts: string[] = [];
+  if (enabled.length) parts.push(`now available: ${enabled.join(", ")}`);
+  if (disabled.length)
+    parts.push(`switched off, the tool calls do not exist: ${disabled.join(", ")}`);
+  if (!parts.length) return;
+  const note = `${TOOL_SWITCH_NOTE} ${parts.join("; ")}.`;
+  const last = st.messages[st.messages.length - 1];
+  if (last && last.role === "system" && String(last.content).startsWith(TOOL_SWITCH_NOTE)) {
+    st.messages[st.messages.length - 1] = { role: "system", content: note };
+  } else {
+    st.messages.push({ role: "system", content: note });
+  }
+  st.tokensUsed = estimateContextTokens(st.messages);
+}
+
 /** Re-arm the memory injection after a compaction (manual or automatic). */
 export function memoryReinjectAfterCompact(st: AppState): void {
   // The conversation was just rewritten, so the prefix cache is gone

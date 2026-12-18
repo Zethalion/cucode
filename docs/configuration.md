@@ -168,6 +168,13 @@ the model simply stops having the tool:
   built before the switch) and answers with a sentence instead of running it, so
   the round ends cleanly rather than as a crash.
 
+A switch saved mid-session leaves the head system prompt untouched — the
+provider's cached prefix survives — and the model learns of the change from a
+system message appended at the end of the conversation instead. Settings that
+rewrite the prompt's own text (base prompt, memory, skills, profile) still
+rebuild the head, re-prefill and all; the tool line simply rides along with
+whichever form the model reads last.
+
 Switches are per-name (`toolStates` in the settings file: `"grep": false`, and
 `"grep": true` to switch a globally disabled tool back on), they apply to every
 tab in the session immediately on save, and they follow the

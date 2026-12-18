@@ -967,4 +967,8 @@ export function start(): void {
   });
 }
 
-start();
+// The entry call: importing main (the session hub's other half, or any test
+// pulling the graph) must not boot the app - web.ts guards its entry the
+// same way. Direct runs (bun src/main.ts, the .bat launchers, the smokes'
+// subprocesses) keep booting exactly as before.
+if (import.meta.main) start();

@@ -1,5 +1,5 @@
 import { recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, memorySavedThisSession, state, tabs } from "./sessions";
+import { applySavedSettingsPrompt, applySystemPrompt, memorySavedThisSession, state, tabs } from "./sessions";
 import { selection } from "./input";
 // (phase 7) moved to input.ts:
 // The ESC config menu: editable field tables (agents, MCP servers, skills,
@@ -35,7 +35,7 @@ import { cols, drawNow, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
 import { startContextDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
 import { setAmbiguousWide } from "./text";
-import { TOOL_DEFINITIONS, enabledToolDefinitions } from "./tools";
+import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
 import { MemoryManagerState, MenuField, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
@@ -1315,12 +1315,13 @@ export function saveMenu(): void {
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
   config.skillStates = skillStates;
+  const toolsWereOff = disabledToolNames(config);
   config.toolStates = toolStates;
   config.settingsScope = scopeValue as ConfigScope;
   const savedTo = saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
-  applySystemPrompt(state, true);
+  applySavedSettingsPrompt(state, toolsWereOff);
   state.tokensUsed = estimateContextTokens(state.messages);
 
   state.menu = null;
