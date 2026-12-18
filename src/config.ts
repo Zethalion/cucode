@@ -70,6 +70,19 @@ export interface Config {
    */
   repeatPenalty: number;
   /**
+   * `top_k` top-k sampling candidate count, forwarded when > 0 (0 = omit, so
+   * the engine's own default or boot flag applies). llama.cpp-style servers
+   * accept it per request; Qwen-line cards pin thinking-mode sampling to
+   * top_k 20, which the engine otherwise only gets from a --top-k boot flag.
+   */
+  topK: number;
+  /**
+   * `min_p` minimum-probability cutoff, forwarded when > 0 (0 = omit; 0 is
+   * also the card value, so omitting is equivalent). Prunes the long tail
+   * that low-bit quants wander into; independent of the top_p nucleus.
+   */
+  minP: number;
+  /**
    * Abort a response whose thinking stream passes this many characters
    * (0 = no cap). Quantized models degrade in long reasoning first, so a
    * runaway thinking blob is treated as a fault, not as progress.
@@ -273,6 +286,8 @@ const DEFAULTS: Config = {
   temperature: 1.0,
   topP: 1.0,
   repeatPenalty: 0,
+  topK: 0,
+  minP: 0,
   maxReasoningChars: 24_000,
   reasoningContextChars: 8_000,
   compactTriggerPercent: 80,
@@ -587,6 +602,14 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   if (process.env.CUCODE_REPEAT_PENALTY !== undefined) {
     const penalty = Number(process.env.CUCODE_REPEAT_PENALTY);
     if (Number.isFinite(penalty) && penalty >= 0 && penalty <= 2) config.repeatPenalty = penalty;
+  }
+  if (process.env.CUCODE_TOP_K !== undefined) {
+    const k = Number(process.env.CUCODE_TOP_K);
+    if (Number.isFinite(k) && k >= 0 && k <= 1000) config.topK = Math.floor(k);
+  }
+  if (process.env.CUCODE_MIN_P !== undefined) {
+    const p = Number(process.env.CUCODE_MIN_P);
+    if (Number.isFinite(p) && p >= 0 && p <= 1) config.minP = p;
   }
   config.compactTriggerPercent = Math.min(
     100,

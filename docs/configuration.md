@@ -43,7 +43,8 @@ text. Submenus and their fields:
   [MCP tool servers](mcp.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
-  Tool chars (max tool output), API retries, Show thinking
+  Tool chars (max tool output), API retries, Top-k (`0` = omit, engine
+  default applies), Min-p (`0` = omit), Show thinking
   (`show` / `hide`), Outside ws (files outside the workspace, `on` / `off`).
   Max steps and Max tool calls additionally offer **`unlimited`**: Space
   toggles the number against the word `unlimited` (saved as 0 = no cap at
@@ -217,6 +218,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `mcpServers` | `[]` (see [MCP tool servers](mcp.md)) |
 | `toolStates` | `{}` (every built-in tool on; a name mapped to `false` switches it off, see [Built-in tool switches](#built-in-tool-switches)) |
 | `settingsScope` | `global` (see [Global and project settings](#global-and-project-settings)) |
+| `topK` / `minP` | 0 (omitted from the request; the engine default or its boot flags then apply) |
 
 ## Environment overrides
 
@@ -242,6 +244,8 @@ CUCODE_MAX_REPEATED_CALLS
 CUCODE_CONTEXT_RESERVE
 CUCODE_MAX_TOOL_OUTPUT_CHARS
 CUCODE_MAX_RETRIES
+CUCODE_TOP_K
+CUCODE_MIN_P
 CUCODE_COMPACT_TRIGGER_PERCENT
 CUCODE_COMPACT_TRIGGER_TOKENS
 CUCODE_COMPACT_KEEP_TOKENS

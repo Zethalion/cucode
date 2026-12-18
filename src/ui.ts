@@ -114,6 +114,8 @@ export type MenuFieldKey =
   | "maxRetries"
   | "temperature"
   | "topP"
+  | "topK"
+  | "minP"
   | "repeatPenalty"
   | "maxReasoningChars"
   | "reasoningContextChars"

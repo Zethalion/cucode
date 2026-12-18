@@ -96,8 +96,8 @@ export function toWireMessage(message: ChatMessage): unknown {
  * identical body fails identically, so on such a rejection streamChat
  * walks an escalating replay-degrade ladder, each step dropping one more
  * capability the endpoint may object to:
- *   level 1: omit sampling and template kwargs (temperature, top_p,
- *            repeat_penalty, chat_template_kwargs)
+ *   level 1: omit sampling and template kwargs (temperature, top_p, top_k,
+ *            min_p, repeat_penalty, chat_template_kwargs)
  *   level 2: also omit tools / tool_choice
  *   level 3: also replay the transcript as plain {role, content} text
  *            (tool calls and results folded into text notes, images
@@ -853,6 +853,8 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       if (degrade < 1) {
         payload.temperature = config.temperature;
         if (config.topP > 0) payload.top_p = config.topP;
+        if (config.topK > 0) payload.top_k = config.topK;
+        if (config.minP > 0) payload.min_p = config.minP;
         if (repeatPenalty > 0) payload.repeat_penalty = repeatPenalty;
         if (templateKwargs) payload.chat_template_kwargs = templateKwargs;
       }

@@ -32,6 +32,10 @@ function testConfig(port: number | undefined): Config {
     model: "mock-model",
     maxContext: 4096,
     maxRetries: 0,
+    // Sampler kwargs the degrade ladder must drop at level 1 alongside
+    // temperature/top_p: pin them present at level 0, gone at level 1.
+    topK: 20,
+    minP: 0.05,
   };
 }
 
@@ -80,11 +84,15 @@ test("provider payload-rejection walks the degrade ladder to plain replay, then 
 
   // level 0: full request.
   expect(bodies[0].temperature).toBeDefined();
+  expect(bodies[0].top_k).toBe(20);
+  expect(bodies[0].min_p).toBe(0.05);
   expect(bodies[0].tools).toBeDefined();
   expect(bodies[0].messages[1].tool_calls).toBeDefined();
   // level 1: sampling/template kwargs dropped, tools kept.
   expect(bodies[1].temperature).toBeUndefined();
   expect(bodies[1].top_p).toBeUndefined();
+  expect(bodies[1].top_k).toBeUndefined();
+  expect(bodies[1].min_p).toBeUndefined();
   expect(bodies[1].tools).toBeDefined();
   // level 2: tools dropped, structured replay still present.
   expect(bodies[2].tools).toBeUndefined();

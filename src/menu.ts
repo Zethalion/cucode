@@ -585,6 +585,19 @@ export function openMenu(): void {
             hint: "repeat_penalty forwarded to the provider (0 = omit). 1.05-1.15 helps low-bit quants escape verbatim loops; the watchdog also raises it on a retry.",
           },
           {
+            key: "topK",
+            label: "Top-k",
+            value: String(config.topK),
+            numeric: { min: 0, max: 1000 },
+            hint: "top_k candidate count sent to the provider (0 = omit, leaving the engine's default or its --top-k boot flag in charge). Qwen-line cards pin thinking-mode sampling to top_k 20; setting it here makes that request-side and independent of how the engine was booted.",
+          },
+          {
+            key: "minP",
+            label: "Min-p",
+            value: String(config.minP),
+            hint: "min_p tail cutoff sent to the provider (0 = omit). Drops low-probability tokens the way low-bit quants wander into, independent of the top_p nucleus. The Qwen-line card value is 0, so 0 (omit) is already card-exact.",
+          },
+          {
             key: "maxReasoningChars",
             label: "Thinking cap",
             value: String(config.maxReasoningChars),
@@ -1177,6 +1190,18 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
+  const topKValue = Number(get("topK").trim());
+  if (!Number.isInteger(topKValue) || topKValue < 0 || topKValue > 1000) {
+    menu.notice = "Top-k must be an integer 0-1000 (0 = omit).";
+    drawNow();
+    return;
+  }
+  const minPValue = Number(get("minP").trim());
+  if (!Number.isFinite(minPValue) || minPValue < 0 || minPValue > 1) {
+    menu.notice = "Min-p must be a number 0-1 (0 = omit).";
+    drawNow();
+    return;
+  }
   const thinkValue = get("showReasoning").trim().toLowerCase();
   if (thinkValue !== "show" && thinkValue !== "hide") {
     menu.notice = "Show thinking must be 'show' or 'hide'.";
@@ -1284,6 +1309,8 @@ export function saveMenu(): void {
   config.temperature = Math.round(temperatureValue * 100) / 100;
   config.topP = Math.round(topPValue * 100) / 100;
   config.repeatPenalty = Math.round(repeatPenaltyValue * 100) / 100;
+  config.topK = topKValue;
+  config.minP = Math.round(minPValue * 1000) / 1000;
   config.showReasoning = thinkValue === "show";
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
