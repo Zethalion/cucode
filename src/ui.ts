@@ -1278,6 +1278,76 @@ export interface EntryRange {
   end: number;
 }
 
+/**
+ * Per-entry render memo. Streaming bumps the transcript revision on every
+ * chunk, but only one entry's text actually moves; the other entries re-render
+ * byte-identical lines. Memoizing per entry turns a full-transcript repaint
+ * into one renderEntry call plus cheap array copies. Keyed per Entry object
+ * (WeakMap: evicted entries fall out with the transcript), then per render key.
+ */
+interface EntryRenderCache {
+  textSnapshot: string;
+  diffRef: DiffRow[] | undefined;
+  diffLen: number;
+  collapsed: boolean | undefined;
+  filePath: string | undefined;
+  toolName: string | undefined;
+  imagePath: string | undefined;
+  fileRead: boolean | undefined;
+  t: number | undefined;
+  lines: string[];
+  hasMoreToSee: boolean;
+}
+const entryRenderCache = new WeakMap<Entry, Map<string, EntryRenderCache>>();
+
+/**
+ * Render key for one entry: width plus every knob renderEntry reads, so a
+ * settings change (or a terminal resize, or an image-mode probe landing)
+ * misses instead of serving stale lines. entry.hidden/kind are filter-time
+ * inputs too. Mutable entry fields are NOT in the key; they are snapshot
+ * compared (entryCacheFresh).
+ */
+function entryRenderKey(entry: Entry, width: number, config: Config): string {
+  let gfx = "";
+  if (entry.imagePath) {
+    // Image boxes change without the entry changing: the async decode lands
+    // (peekImage null -> pixels) and, in kitty/sixel mode, the placement
+    // lands after that (placementFor null -> placement). Mirror the exact
+    // lookups renderFileReadEntry performs at the same thumb size so a
+    // transition misses the cache instead of freezing "loading preview…".
+    const s = previewScale();
+    const tw = IMAGE_THUMB_W * s.w;
+    const th = (IMAGE_THUMB_H / 2) * s.h;
+    const decoded = peekImage(entry.imagePath, tw, th) !== null ? 1 : 0;
+    const placed =
+      imageMode() !== "blocks" && placementFor(decodeKey(entry.imagePath, tw, th))
+        ? 1
+        : 0;
+    gfx = `|g${decoded}${placed}`;
+  }
+  return (
+    `${width}\x00${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}` +
+    `\x00${config.diffMode}\x00${config.userNick}\x00${config.model}\x00${config.apiKey}` +
+    `\x00${imageMode()}\x00${previewScale().w}x${previewScale().h}` +
+    `\x00${entry.hidden ? 1 : 0}\x00${entry.kind}${gfx}`
+  );
+}
+
+/** Snapshot compare for the mutable parts of an entry (text, diff, box state). */
+function entryCacheFresh(cache: EntryRenderCache, entry: Entry): boolean {
+  return (
+    entry.text === cache.textSnapshot &&
+    entry.diff === cache.diffRef &&
+    (entry.diff?.length ?? 0) === cache.diffLen &&
+    entry.collapsed === cache.collapsed &&
+    entry.filePath === cache.filePath &&
+    entry.toolName === cache.toolName &&
+    entry.imagePath === cache.imagePath &&
+    entry.fileRead === cache.fileRead &&
+    entry.t === cache.t
+  );
+}
+
 export interface TranscriptRender {
   lines: string[];
   regions: ClickRegion[];
@@ -1300,7 +1370,43 @@ export function renderTranscriptDetailed(
     if (entry.hidden) continue;
     if (entry.kind === "reasoning" && !config.showReasoning) continue;
 
-    const rendered = renderEntry(entry, width, config);
+    // Per-entry memo: on a hit the lines array is reused as-is (callers only
+    // read it), so a streaming frame pays for the one entry whose text moved.
+    const key = entryRenderKey(entry, width, config);
+    let byKey = entryRenderCache.get(entry);
+    if (!byKey) {
+      byKey = new Map();
+      entryRenderCache.set(entry, byKey);
+    }
+    const cached = byKey.get(key);
+    let rendered: string[];
+    let hasMore: boolean;
+    if (cached && entryCacheFresh(cached, entry)) {
+      rendered = cached.lines;
+      hasMore = cached.hasMoreToSee;
+    } else {
+      rendered = renderEntry(entry, width, config);
+      hasMore =
+        rendered.length > 0 &&
+        entry.fileRead === true &&
+        boxHasMoreToSee(entry, width, config);
+      // Resize storms could grow the per-entry map forever; a handful of
+      // widths/knobs coexist in practice, so forget the rest.
+      if (byKey.size >= 8) byKey.clear();
+      byKey.set(key, {
+        textSnapshot: entry.text,
+        diffRef: entry.diff,
+        diffLen: entry.diff?.length ?? 0,
+        collapsed: entry.collapsed,
+        filePath: entry.filePath,
+        toolName: entry.toolName,
+        imagePath: entry.imagePath,
+        fileRead: entry.fileRead,
+        t: entry.t,
+        lines: rendered,
+        hasMoreToSee: hasMore,
+      });
+    }
     if (!rendered.length) continue;
 
     const start = lines.length;
@@ -1308,7 +1414,7 @@ export function renderTranscriptDetailed(
     lines.push("");
     ranges.push({ entryIndex, start, end: start + rendered.length - 1 });
 
-    if (entry.fileRead && boxHasMoreToSee(entry, width, config)) {
+    if (entry.fileRead && hasMore) {
       regions.push({
         start,
         end: start + rendered.length - 1,
