@@ -200,28 +200,8 @@ export function readAllSessions(): SessionRecord[] {
 
     try {
       const parsed = JSON.parse(readFileSync(join(SESSION_DIR, entry), "utf8")) as Partial<SessionRecord>;
-      if (typeof parsed.id !== "string" || typeof parsed.name !== "string") continue;
-      if (!Array.isArray(parsed.messages)) continue;
-
-      sessions.push({
-        id: parsed.id,
-        name: parsed.name,
-        createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : "",
-        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
-        model: typeof parsed.model === "string" ? parsed.model : "",
-        providerUrl: typeof parsed.providerUrl === "string" ? parsed.providerUrl : "",
-        tokensUsed: typeof parsed.tokensUsed === "number" ? parsed.tokensUsed : 0,
-        genTokensTotal:
-          typeof parsed.genTokensTotal === "number" ? parsed.genTokensTotal : 0,
-        inferMsTotal: typeof parsed.inferMsTotal === "number" ? parsed.inferMsTotal : 0,
-        messages: parsed.messages,
-        entries: Array.isArray(parsed.entries) ? parsed.entries : [],
-        pagedBase: typeof parsed.pagedBase === "number" ? parsed.pagedBase : 0,
-        history: Array.isArray(parsed.history) ? parsed.history : [],
-        queue: Array.isArray(parsed.queue) ? parsed.queue : [],
-        titleState: readTitleState(parsed.titleState),
-        suggestions: readSuggestions(parsed.suggestions),
-      });
+      const record = parseSessionRecord(parsed);
+      if (record) sessions.push(record);
     } catch {
       // Ignore invalid session files.
     }
@@ -229,6 +209,49 @@ export function readAllSessions(): SessionRecord[] {
 
   sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return sessions;
+}
+
+/**
+ * Validate and normalize one parsed session file. Returns null for anything
+ * that is not a record we would have written: the id/name/messages checks are
+ * the historical gate, every other field falls back to its empty value.
+ */
+function parseSessionRecord(parsed: Partial<SessionRecord>): SessionRecord | null {
+  if (typeof parsed.id !== "string" || typeof parsed.name !== "string") return null;
+  if (!Array.isArray(parsed.messages)) return null;
+  return {
+    id: parsed.id,
+    name: parsed.name,
+    createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : "",
+    updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+    model: typeof parsed.model === "string" ? parsed.model : "",
+    providerUrl: typeof parsed.providerUrl === "string" ? parsed.providerUrl : "",
+    tokensUsed: typeof parsed.tokensUsed === "number" ? parsed.tokensUsed : 0,
+    genTokensTotal: typeof parsed.genTokensTotal === "number" ? parsed.genTokensTotal : 0,
+    inferMsTotal: typeof parsed.inferMsTotal === "number" ? parsed.inferMsTotal : 0,
+    messages: parsed.messages,
+    entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+    pagedBase: typeof parsed.pagedBase === "number" ? parsed.pagedBase : 0,
+    history: Array.isArray(parsed.history) ? parsed.history : [],
+    queue: Array.isArray(parsed.queue) ? parsed.queue : [],
+    titleState: readTitleState(parsed.titleState),
+    suggestions: readSuggestions(parsed.suggestions),
+  };
+}
+
+/**
+ * Read exactly one session by id, skipping the directory scan readAllSessions
+ * does. Startup tab restore asks for known ids only; a missing, half-written,
+ * or invalid file reads as null and the tab is skipped, same as before.
+ */
+export function readSessionById(id: string): SessionRecord | null {
+  if (!id) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(sessionFilePath(id), "utf8")) as Partial<SessionRecord>;
+    return parseSessionRecord(parsed);
+  } catch {
+    return null;
+  }
 }
 
 function readTitleState(raw: unknown): TitleState | undefined {

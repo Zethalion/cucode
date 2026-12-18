@@ -5,7 +5,7 @@
 
 import { compactMessages, compactionTriggerTokens, contextTokensGuard } from "./compact";
 import { isShellNotice, parseFileReferences } from "./dispatch";
-import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
+import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import { Config, DEFAULT_MODEL, saveConfig } from "./config";
 import { debugCall } from "./debug";
@@ -106,7 +106,7 @@ export function submitPrompt(text: string, st: AppState = state): void {
   const userMessage: ChatMessage = { role: "user", content };
   st.messages.push(userMessage);
   drawNow();
-  saveCurrentSession(st);
+  scheduleSaveCurrentSession(st);
   if (attachedImages.length && config.imageVision) {
     // The model is meant to see attached pictures: encode them first so the
     // vision tower actually receives them, then start the turn.
@@ -1083,7 +1083,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
   clearSpeedTargetIfOwned(st);
     stopSpeedWorker();
     drawNow();
-    saveCurrentSession(st);
+    scheduleSaveCurrentSession(st);
     logAction("session_saved", {
       id: st.session.id,
       name: st.session.name,

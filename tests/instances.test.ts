@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  flushInstanceRecord,
   liveInstancePids,
   noteSpawnedPid,
   pidAlive,
@@ -80,6 +81,7 @@ describe("live-instance PID registry", () => {
           lineage: [child.pid, process.pid],
         }),
       );
+      flushInstanceRecord(); // the debounced writer lands on a timer; the read must see it now
       expect(JSON.parse(readFileSync(recordPath(process.pid), "utf8")).spawned).toContain(child.pid);
       const spawned = spawnedPids();
       expect(spawned.has(child.pid)).toBe(true);
@@ -88,6 +90,7 @@ describe("live-instance PID registry", () => {
       expect(liveInstancePids().has(leftover.pid)).toBe(true);
       expect(spawned.has(process.pid)).toBe(false);
       setInstanceLineage([child.pid]);
+      flushInstanceRecord();
       expect(JSON.parse(readFileSync(recordPath(process.pid), "utf8")).lineage).toEqual([child.pid]);
     } finally {
       child.kill();

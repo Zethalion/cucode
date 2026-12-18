@@ -82,25 +82,53 @@ export function registerInstancePid(): void {
  */
 export function setInstanceLineage(chain: number[]): void {
   ownLineage = chain.filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
-  try {
-    writeOwnRecord();
-  } catch {
-    // ignore
-  }
+  scheduleOwnRecordWrite();
 }
 
 /** Note a process we just started, so a later kill of it needs no confirm. */
 export function noteSpawnedPid(pid: number): void {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
   ownSpawns.add(pid);
+  scheduleOwnRecordWrite();
+}
+
+// Debounced record writes: noteSpawnedPid fires on every shell job start and
+// each one used to rewrite the record file synchronously. This process never
+// reads its own file (spawnedPids seeds roots from the in-memory set), and a
+// sibling's gate only consults it for kill decisions, so the file may lag a
+// beat. flushInstanceRecord() forces the write when a reader needs it now.
+let recordWriteTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleOwnRecordWrite(): void {
+  if (recordWriteTimer) return;
+  recordWriteTimer = setTimeout(() => {
+    recordWriteTimer = null;
+    try {
+      writeOwnRecord();
+    } catch {
+      // ignore: the in-memory state still protects this session's children
+    }
+  }, 100);
+  recordWriteTimer.unref?.();
+}
+
+export function flushInstanceRecord(): void {
+  if (recordWriteTimer) {
+    clearTimeout(recordWriteTimer);
+    recordWriteTimer = null;
+  }
   try {
     writeOwnRecord();
   } catch {
-    // ignore: the in-memory set still protects this session's own children
+    // ignore: same tolerance as the immediate path
   }
 }
 
 export function unregisterInstancePid(): void {
+  if (recordWriteTimer) {
+    clearTimeout(recordWriteTimer);
+    recordWriteTimer = null;
+  }
   try {
     rmSync(recordPath(process.pid), { force: true });
   } catch {

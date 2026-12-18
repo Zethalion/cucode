@@ -11,7 +11,7 @@ import { setPendingClick, setSelection } from "./input";
 import { MemoryRow, getMemory, listMemories, renderMemoryBlock, setMemorySource } from "./memory";
 import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
-import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readAllSessions, readTabLayout, saveSession, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
+import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readTabLayout, saveSession, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
@@ -311,7 +311,7 @@ export function showCompactionSummary(st: AppState, summary: string): void {
 /** Shared tail for every memory mutation: refresh the prompt, log it, tell the user. */
 export function memoryChanged(summary: string, detail?: unknown): void {
   applySystemPrompt();
-  saveCurrentSession();
+  scheduleSaveCurrentSession();
   logAction("memory_change", { change: summary, detail });
   debugCall(config, "memory", "change", { change: summary, detail });
 }
@@ -339,6 +339,36 @@ export function saveCurrentSession(st: AppState = state): void {
 
   st.session.updatedAt = updatedAt;
   saveSession(record);
+}
+
+// Debounced session saves. Turn boundaries, memory changes, and config
+// reloads each end with a full-record write, but the disk copy may lag a
+// quarter second behind the tab without anyone noticing; bursts (reload
+// touching every tab, prompt + turn tail) collapse into one write. Exit
+// paths still save synchronously, and flushPendingSaves() drains the set
+// first so a scheduled write is never lost to the exit.
+const pendingSaveTabs = new Set<AppState>();
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleSaveCurrentSession(st: AppState = state): void {
+  pendingSaveTabs.add(st);
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    flushPendingSaves();
+  }, 250);
+  saveTimer.unref?.();
+}
+
+export function flushPendingSaves(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (!pendingSaveTabs.size) return;
+  const due = [...pendingSaveTabs];
+  pendingSaveTabs.clear();
+  for (const st of due) saveCurrentSession(st);
 }
 
 export function restoreSession(record: SessionRecord, st: AppState = state): void {
@@ -618,10 +648,12 @@ export function saveTabLayout(): void {
 export function restoreTabLayout(): void {
   const layout = readTabLayout(process.cwd());
   if (!layout || layout.tabs.length === 0) return;
-  const byId = new Map(readAllSessions().map((record) => [record.id, record]));
   let opened = 0;
   for (const id of layout.tabs) {
-    const record = byId.get(id);
+    // Read exactly the ids the layout names; the full-directory scan
+    // readAllSessions does is wasted work here, and sessions deleted since
+    // simply read as null.
+    const record = readSessionById(id);
     if (!record) continue;
     if (opened === 0) {
       // The startup tab already exists: fill it instead of opening a twin.

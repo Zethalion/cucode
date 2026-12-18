@@ -111,7 +111,7 @@ import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHisto
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection } from "./input";
 import { handleSlash } from "./commands";
 import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
-import { applySystemPrompt, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, restoreTabLayout, saveCurrentSession, saveTabLayout, showCompactionSummary, state, tabs } from "./sessions";
+import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, restoreTabLayout, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
@@ -128,6 +128,7 @@ import {
   clearDebugLog,
   debugCall,
   debugLines,
+  flushDebugLogs,
   type DebugChannel,
 } from "./debug";
 import {
@@ -199,15 +200,46 @@ import {
 // CUCODE_TRACE_STDOUT tees every stdout write (timestamped, JSON-escaped) to
 // a log file so a stray bell on a real terminal can be pinned to the exact
 // write that emitted it. "1" logs to ~/.cucode/stdout-trace.log; any other
-// value is taken as the file path.
+// value is taken as the file path. The tee is buffered: frames land dozens of
+// times a second, and a synchronous append per write would make the trace
+// cost more than the render. Entries queue in memory and drain in one batch
+// every ~100ms; cleanup() drains synchronously so the trace survives exit.
 const TRACE_STDOUT = process.env.CUCODE_TRACE_STDOUT;
+let flushTraceSync: () => void = () => {};
 if (TRACE_STDOUT) {
   const tracePath =
     TRACE_STDOUT === "1" ? join(dirname(CONFIG_FILE), "stdout-trace.log") : TRACE_STDOUT;
   const realWrite = process.stdout.write.bind(process.stdout);
+  const traceQueue: { ts: string; chunk: string }[] = [];
+  let traceTimer: ReturnType<typeof setTimeout> | null = null;
+  const drainTrace = (): void => {
+    if (traceTimer) {
+      clearTimeout(traceTimer);
+      traceTimer = null;
+    }
+    if (!traceQueue.length) return;
+    const batch = traceQueue.splice(0, traceQueue.length);
+    try {
+      appendFileSync(
+        tracePath,
+        batch.map((entry) => `${entry.ts} ${JSON.stringify(entry.chunk)}\n`).join(""),
+        { encoding: "utf8" },
+      );
+    } catch {
+      // a broken trace must never break output
+    }
+  };
+  flushTraceSync = drainTrace;
   process.stdout.write = ((chunk: unknown, ...rest: unknown[]): boolean => {
     try {
-      appendFileSync(tracePath, `${new Date().toISOString()} ${JSON.stringify(String(chunk))}\n`);
+      traceQueue.push({ ts: new Date().toISOString(), chunk: String(chunk) });
+      if (!traceTimer) {
+        traceTimer = setTimeout(() => {
+          traceTimer = null;
+          drainTrace();
+        }, 100);
+        traceTimer.unref?.();
+      }
     } catch {
       // a broken trace must never break output
     }
@@ -427,7 +459,7 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
     applySystemPrompt(tab, true, blocks);
     tab.enginePrompt = undefined;
     tab.tokensUsed = estimateContextTokens(tab.messages);
-    saveCurrentSession(tab);
+    scheduleSaveCurrentSession(tab);
   }
   setFileIndex(null);
   logAction("config_reload", { configFile: changedFile, source: "disk-watch" });
@@ -617,6 +649,10 @@ export function cleanup(): void {
   if (cleaned) return;
   cleaned = true;
 
+  // Drain debounced writes before anything reads or replaces the files:
+  // scheduled tab saves land now, and the exit path clears their timer.
+  flushPendingSaves();
+
   // Retire this instance from the PID registry other windows consult.
   unregisterInstancePid();
 
@@ -644,14 +680,21 @@ export function cleanup(): void {
   // Hand the keyboard back: pop the kitty disambiguate flag before the
   // other modes go dark, so the shell after us sees plain bytes again.
   popKittyKeyboard();
-  process.stdout.write("\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+  // Bracketed paste off, mouse off, cursor shown with its shape and color
+  // returned: one write, so the terminal never sees a half-reset state and
+  // the shell prompt inherits a fully plain screen.
+  process.stdout.write(
+    "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[0 q\x1b]112\x07",
+  );
   graphicsCleanup();
-  // Show the cursor again and hand its shape/color back to the terminal.
-  process.stdout.write("\x1b[?25h\x1b[0 q\x1b]112\x07");
   if (useAltScreen) {
     process.stdout.write("\x1b[?1049l");
     dumpTranscript();
   }
+  // Last acts: drain the buffered debug/action log lines and the stdout trace
+  // so an exit never loses events that already happened.
+  flushDebugLogs();
+  flushTraceSync();
 }
 
 /**
@@ -662,7 +705,8 @@ export function cleanup(): void {
  */
 function dumpTranscript(): void {
   try {
-    saveCurrentSession();
+    // No save here: cleanup() has already flushed every tab's record (and
+    // every pending debounced save) before leaving the alternate screen.
     // The in-memory window may have been trimmed; the exit dump prints the
     // full history by paging the older entries back from the entry log.
     const older =
@@ -793,6 +837,8 @@ function attachInput(): void {
 }
 
 /**
+ * One argv pass answering all three startup questions.
+ *
  * `cucode --resume <id|name|last>` (or `--resume=<id>`, or the short form
  * `-r`) resumes a saved session at startup, mirroring the /resume slash
  * command. The id printed by the exit footer is exactly what this flag
@@ -801,41 +847,54 @@ function attachInput(): void {
  * updated sessions. The sessions dir is global (shared across projects and
  * smoke tests), so silently resuming the single newest snapshot often lands
  * on a mock test session instead of the one the user meant.
- */
-function startupResumeArg(): string | null {
-  const argv = process.argv.slice(2);
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--resume" || arg === "-r") {
-      const next = argv[i + 1];
-      return next && !next.startsWith("-") ? next : "";
-    }
-    if (arg.startsWith("--resume=")) return arg.slice("--resume=".length) || "";
-    if (arg.startsWith("-r=")) return arg.slice("-r=".length) || "";
-  }
-  return null;
-}
-
-/**
+ *
  * `cucode "fix the build"` seeds the input box at startup. Every argv token
  * that is not a flag — and not consumed as the value of --resume — is joined
  * with spaces and placed in the box, ready for the user to review and press
  * Enter. Nothing is sent automatically.
+ *
+ * Flags cucode does not know about are reported at startup and then ignored,
+ * each with a "did you mean" hint when a known flag is one or two keystrokes
+ * away, so a typo like `--resum` does not silently drop the user into a
+ * fresh session.
  */
-function startupPositionalPrompt(): string | null {
-  const argv = process.argv.slice(2);
+interface StartupArgs {
+  /** null: flag absent; "": flag without an id (opens the picker). */
+  resumeArg: string | null;
+  seedPrompt: string | null;
+  unknownFlags: string[];
+}
+
+function parseStartupArgs(argv: string[]): StartupArgs {
+  let resumeArg: string | null = null;
   const parts: string[] = [];
+  const unknownFlags: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--resume" || arg === "-r") {
       const next = argv[i + 1];
-      if (next && !next.startsWith("-")) i += 1; // consumed as the resume id
+      const hasValue = Boolean(next) && !next.startsWith("-");
+      if (resumeArg === null) resumeArg = hasValue ? next : "";
+      if (hasValue) i += 1; // consumed as the resume id, never a seed prompt
       continue;
     }
-    if (arg.startsWith("--resume=") || arg.startsWith("-r=")) continue;
-    if (!arg.startsWith("-")) parts.push(arg);
+    if (arg.startsWith("--resume=") || arg.startsWith("-r=")) {
+      if (resumeArg === null) resumeArg = arg.slice(arg.indexOf("=") + 1);
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      parts.push(arg);
+      continue;
+    }
+    const name = arg.split("=")[0].toLowerCase();
+    if (KNOWN_FLAGS.includes(name)) continue;
+    const suggestion = KNOWN_FLAGS
+      .map((flag) => ({ flag, distance: flagDistance(name, flag) }))
+      .filter((c) => c.distance <= 2)
+      .sort((a, b) => a.distance - b.distance)[0];
+    unknownFlags.push(suggestion ? `${arg} (did you mean ${suggestion.flag}?)` : arg);
   }
-  return parts.length ? parts.join(" ") : null;
+  return { resumeArg, seedPrompt: parts.length ? parts.join(" ") : null, unknownFlags };
 }
 
 const KNOWN_FLAGS = ["--resume", "-r", "--help", "-h", "--version", "-v", "--no-open"];
@@ -862,27 +921,6 @@ function flagDistance(a: string, b: string): number {
     prev = curr;
   }
   return prev[b.length];
-}
-
-/**
- * Command-line flags cucode does not know about, each annotated with a
- * "did you mean" hint when a known flag is one or two keystrokes away. They
- * are reported at startup and then ignored, so a typo like `--resum` does not
- * silently drop the user into a fresh session.
- */
-function unknownStartupFlags(): string[] {
-  const notes: string[] = [];
-  for (const arg of process.argv.slice(2)) {
-    if (!arg.startsWith("-")) continue;
-    const name = arg.split("=")[0].toLowerCase();
-    if (KNOWN_FLAGS.includes(name)) continue;
-    const suggestion = KNOWN_FLAGS
-      .map((flag) => ({ flag, distance: flagDistance(name, flag) }))
-      .filter((c) => c.distance <= 2)
-      .sort((a, b) => a.distance - b.distance)[0];
-    notes.push(suggestion ? `${arg} (did you mean ${suggestion.flag}?)` : arg);
-  }
-  return notes;
 }
 
 export function start(): void {
@@ -951,8 +989,8 @@ export function start(): void {
   // directory, unless an explicit --resume picks the starting session (that
   // flag is a deliberate choice, so it wins and the saved strip stays put
   // until this run's own tabs are written on exit).
-  const resumeArg = startupResumeArg();
-  if (resumeArg === null) restoreTabLayout();
+  const startup = parseStartupArgs(process.argv.slice(2));
+  if (startup.resumeArg === null) restoreTabLayout();
 
   logAction("session_start", {
     id: state.session.id,
@@ -961,18 +999,16 @@ export function start(): void {
 
   if (useAltScreen) process.stdout.write("\x1b[?1049h\x1b[?25h");
   applyMouseCapture();
-  const unknownFlags = unknownStartupFlags();
-  if (unknownFlags.length) {
+  if (startup.unknownFlags.length) {
     info(
-      `Ignoring unknown flag${unknownFlags.length > 1 ? "s" : ""}: ` +
-        `${unknownFlags.join(", ")}. Known: --resume [id], -r, --help, -h, --version, -v.`,
+      `Ignoring unknown flag${startup.unknownFlags.length > 1 ? "s" : ""}: ` +
+        `${startup.unknownFlags.join(", ")}. Known: --resume [id], -r, --help, -h, --version, -v.`,
     );
   }
-  if (resumeArg !== null) resumeSession(resumeArg);
-  const seedPrompt = startupPositionalPrompt();
-  if (seedPrompt !== null) {
-    state.input = seedPrompt;
-    state.cursor = seedPrompt.length;
+  if (startup.resumeArg !== null) resumeSession(startup.resumeArg);
+  if (startup.seedPrompt !== null) {
+    state.input = startup.seedPrompt;
+    state.cursor = startup.seedPrompt.length;
   }
   attachInput();
   startGraphicsProbe();
