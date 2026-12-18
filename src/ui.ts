@@ -2706,7 +2706,40 @@ function normalizedCursor(input: string, cursor: number): number {
   return count;
 }
 
+/**
+ * Single-slot memo for the input box. A frame renders it up to three times
+ * (transcriptForScreen, maxScrollOffset, renderScreen) with identical
+ * arguments, and the wrap pass is grapheme-by-grapheme. Typing changes the
+ * key, so the cache costs one extra comparison per keystroke and saves the
+ * duplicate wraps on every redraw that does not touch the input.
+ */
+interface InputBoxCache {
+  key: string;
+  lines: string[];
+  cursorRow: number;
+  cursorCol: number;
+}
+let inputBoxCache: InputBoxCache | null = null;
+
 export function renderInputBox(
+  input: string,
+  cursor: number,
+  cols: number,
+  rows: number,
+  prompt = "❯ ",
+  overwriteCursor = false,
+): { lines: string[]; cursorRow: number; cursorCol: number } {
+  const key =
+    `${overwriteCursor ? 1 : 0}\x00${rows}\x00${cols}\x00${prompt.length}\x00${prompt}` +
+    `\x00${cursor}\x00${input}`;
+  const hit = inputBoxCache;
+  if (hit && hit.key === key) return hit;
+  const box = computeInputBox(input, cursor, cols, rows, prompt, overwriteCursor);
+  inputBoxCache = { key, lines: box.lines, cursorRow: box.cursorRow, cursorCol: box.cursorCol };
+  return inputBoxCache;
+}
+
+function computeInputBox(
   input: string,
   cursor: number,
   cols: number,
