@@ -14,11 +14,6 @@
 | `recall` | Search the cross-session memory store |
 | `skill` | Load one installed skill's full instructions by exact name |
 
-There is no dedicated directory-listing tool: `glob` covers finding entries (a
-pattern like `src/*`, with `path` to choose the folder), and `shell` with `ls -la`
-or `Get-ChildItem` covers sizes and types. cucode used to ship a `list_dir` tool;
-it duplicated `glob` and was dropped.
-
 `/tools` lists them inside the TUI, each with its current on/off state. Every
 one of them can be switched off from the config menu's **Tools** tab (or for a
 single run with `CUCODE_DISABLE_TOOLS=grep,shell`): an off tool is left out of
