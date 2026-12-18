@@ -74,6 +74,18 @@ export function appendSessionEntry(id: string, entry: Entry): void {
   }
 }
 
+/** Append a whole batch of entries in one write (step flush at turn end). */
+export function appendSessionEntries(id: string, entries: Entry[]): void {
+  if (!entries.length) return;
+  ensureSessionDir();
+  try {
+    const body = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+    appendFileSync(sessionEntriesPath(id), body, { encoding: "utf8" });
+  } catch {
+    // Same tolerance as the single-entry append.
+  }
+}
+
 export function seedSessionEntries(id: string, entries: Entry[]): void {
   ensureSessionDir();
   const body = entries.map((entry) => JSON.stringify(entry)).join("\n");
@@ -330,11 +342,10 @@ export function writeTabLayout(cwd: string, tabs: string[], active: number): voi
 export function appendSessionLog(id: string, event: string, data?: unknown): void {
   ensureSessionDir();
   const payload = data === undefined ? "" : ` ${JSON.stringify(data)}`;
-  const path = sessionLogPath(id);
   const line = `${new Date().toISOString()} ${event}${payload}\n`;
-  writeFileSync(path, existsSync(path) ? readFileSync(path, "utf8") + line : line, {
-    encoding: "utf8",
-  });
+  // Append-only: appendFileSync creates the file and never re-reads it, so
+  // each action event costs one write instead of a full read-modify-write.
+  appendFileSync(sessionLogPath(id), line, { encoding: "utf8" });
 }
 
 export function sessionLogLines(id: string, limit = 40): string[] {

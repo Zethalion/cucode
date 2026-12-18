@@ -21,7 +21,7 @@ import { appendTurnSample } from "./stats";
 import { detectProviderModel } from "./provider";
 import { redactSecrets } from "./redact";
 import { addEntry, bumpTranscript, drawNow, popupBudget, requestRender } from "./render";
-import { appendSessionEntry, heuristicTitle } from "./session";
+import { appendSessionEntries, appendSessionEntry, heuristicTitle } from "./session";
 import { KILL_VERB_RE, ProtectedTargets, ShellJob, ancestorChain, findListeningPid, isDangerousCommand, isTreeKillCommand } from "./shell";
 import { TOOL_SLOTS } from "./taskpool";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startSpeedWorker, stopSpeedWorker } from "./telemetry";
@@ -526,7 +526,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
   // step log all target THIS tab, even after the user switches away.
   const pendingStepEntries: Entry[] = [];
   const flushStepEntries = (): void => {
-    for (const entry of pendingStepEntries) appendSessionEntry(st.session.id, entry);
+    appendSessionEntries(st.session.id, pendingStepEntries);
     pendingStepEntries.length = 0;
     st.evictFloor = 0;
   };
