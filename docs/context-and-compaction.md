@@ -49,9 +49,14 @@ configured percent; on large windows it saturates along
 tokens for the reply. An absolute `compactTriggerTokens` pin (> 0, e.g. a
 model profile pinning a measured quantization wall) replaces the curve
 entirely. When the fire point is passed, cucode summarizes the older turns
-and keeps the most recent `compactKeepTokens` tokens. The summary is added
-as a system message so the model keeps the current direction, decisions,
-file paths, commands, and important facts.
+and keeps the most recent `compactKeepTokens` tokens. The summary is written
+as handoff notes for the next session of the same work — task, decisions
+(including rejections and why), files changed with commit hashes, current
+state with exact error text, pending work, and traps — dense over brief, with
+paths, identifiers, commands, and numbers kept verbatim. Thinking quoted in
+`[reasoning]` blocks inside the summarized turns is mined for decisions,
+state, and traps rather than dropped as chatter. The notes are added as a
+system message.
 
 With `compactShowSummary` on (the default), the generated summary is also shown
 in the chat as a collapsible **compaction** box (cyan edge bar), click it to

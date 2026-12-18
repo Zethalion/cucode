@@ -80,14 +80,36 @@ export async function compactMessages(
       messages: [
         {
           role: "system",
-          content: "You are compacting a coding-assistant conversation.",
+          content:
+            "You are compacting a coding-assistant conversation into the " +
+            "handoff notes for the next session of the same work. These " +
+            "notes replace the transcript: anything you omit is lost to " +
+            "the agent that continues.",
         },
         {
           role: "user",
           content:
             `${config.compactInstructions}\n\n` +
-            `Conversation to compact:\n\n${transcript}\n\n` +
-            "Write a concise summary. Keep the current direction and important facts.",
+            "Write the handoff notes. Density beats brevity: every detail " +
+            "that could change the next action stays, and file paths, " +
+            "identifiers, commands, commit hashes, version numbers, and " +
+            "error messages are kept verbatim. Cover, in this order, " +
+            "skipping sections that are empty:\n" +
+            "1. Task - what was asked, and how the ask evolved.\n" +
+            "2. Decisions - what was chosen and why, including what was " +
+            "rejected.\n" +
+            "3. Changes - files touched and what changed in each; commits " +
+            "made, with hashes.\n" +
+            "4. State - what works or fails right now; test and build " +
+            "results; exact error text.\n" +
+            "5. Pending - what was in flight when this cut, and the next " +
+            "concrete step.\n" +
+            "6. Traps - environment facts, flaky behavior, and dead ends " +
+            "worth not repeating.\n" +
+            "Turns may quote the assistant's working notes in [reasoning] " +
+            "blocks: mine them for decisions, state, and traps instead of " +
+            "dropping them. No filler prose, no hedging.\n\n" +
+            `Conversation to compact:\n\n${transcript}`,
         },
       ],
       tools: [],
