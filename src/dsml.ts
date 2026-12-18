@@ -75,6 +75,24 @@ export function hasDSML(input: string): boolean {
 }
 
 /**
+ * Remove whole tool-call draft blocks: an opening tool_call tag through
+ * its matching close, whatever children (function=, parameter=) the
+ * dialect spells inside. Only complete, closed blocks are touched - an
+ * unclosed draft might be the tail of a real stream, and unlike the
+ * streaming filter this pass can never swallow what follows. Garbled
+ * closers do not match, so their blocks stay put; that spelling belongs
+ * to engines whose wire filter is deliberately off.
+ */
+export function stripToolCallBlocks(input: string): { text: string; blocks: number } {
+  let blocks = 0;
+  const text = input.replace(TOOL_CALL_BLOCK_PATTERN, () => {
+    blocks += 1;
+    return "";
+  });
+  return { text, blocks };
+}
+
+/**
  * Parse and remove DSML invoke blocks from model content.
  *
  * This handles blocks shaped like:

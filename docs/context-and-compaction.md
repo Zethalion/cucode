@@ -122,6 +122,10 @@ answer and moving when the turn ends; `foldLeakedThinking` then repeats the
 same fold over the whole stream at finalize, so the stored result is correct
 even when the live pass mis-parses a chunk boundary. The markers themselves
 are channel wiring and never survive into either section, in any spelling.
+Complete tool-call draft blocks inside the monologue are stripped at
+finalize too, even for engines whose DSML wire filter is off — whole closed
+blocks only, so none of the tail-swallowing that motivates the opt-in can
+happen — while wire-on engines get the same drafts swallowed live.
 The think box itself follows `/think show|hide`.
 
 ## Retries

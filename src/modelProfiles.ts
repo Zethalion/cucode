@@ -69,6 +69,10 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     // The engine translates tool calls natively; leaked text-channel drafts
     // use <tool_call|>-style closers the DeepSeek filter can never close,
     // so wire scraping is off (measured: it swallowed whole stream tails).
+    // Measured 2026-12-18: a draft with a properly closed <tool_call> sat in
+    // the monologue and rendered in the think box while the native call never
+    // fired; finalizeStream now strips closed draft blocks from thought text
+    // for wire-off engines, covering that without the filter's tail risk.
     dsml: false,
     set: {
       // Measured over 336 served responses: reasoning is usually 2-11k chars

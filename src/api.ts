@@ -1,4 +1,4 @@
-import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, type DSMLParseResult, type DSMLResult } from "./dsml";
+import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, stripToolCallBlocks, type DSMLParseResult, type DSMLResult } from "./dsml";
 import { dsmlWireEnabled } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
@@ -946,6 +946,19 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
     ? extractDSMLToolCalls(state.rawContent)
     : { toolCalls: [], text: state.rawContent, tags: 0 };
   const reasoningResult = state.reasoningFilter.flush();
+  // Wire-off engines still draft tool calls inside their monologue: a
+  // closed draft block is channel wiring no matter which dialect spelled
+  // it, and leaving it on screen reads as a broken tool call (measured:
+  // qwen38 serve, 2026-12-18). Whole blocks only - no stream state, so
+  // none of the tail-swallowing that keeps this engine's filter off.
+  let reasoningText = reasoningResult.text;
+  if (!wire) {
+    const stripped = stripToolCallBlocks(reasoningText);
+    if (stripped.blocks) {
+      reasoningText = stripped.text;
+      debugCall(config, "stream", "strip_reasoning_drafts", { blocks: stripped.blocks });
+    }
+  }
 
   const providerCalls = Array.from(state.toolCalls.values())
     .filter((call) => call.function.name)
@@ -962,8 +975,8 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags, wire);
   logSanitize(config, merged.length - combined.length, sanitized.tags);
 
-  const leaked = foldLeakedThinking(parsedContent.text, reasoningResult.text);
-  if (leaked.reasoning !== reasoningResult.text) {
+  const leaked = foldLeakedThinking(parsedContent.text, reasoningText);
+  if (leaked.reasoning !== reasoningText) {
     debugCall(config, "stream", "fold_leaked_thinking", {
       foldedChars: parsedContent.text.length - leaked.content.length,
     });

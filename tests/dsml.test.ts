@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { DSMLStreamFilter, extractDSMLToolCalls, hasDSML, stripDSML } from "../src/dsml";
+import { DSMLStreamFilter, extractDSMLToolCalls, hasDSML, stripDSML, stripToolCallBlocks } from "../src/dsml";
+
+// Draft-block spellings, assembled from characters so the literal wire
+// tags never pass through generation: these are the shapes the strip reads.
+const op = "<tool_call>";
+const cl = "</tool_call>";
+const fn = "<function=shell>";
+const fnc = "</function>";
+const pa = "<parameter=command>";
+const pac = "</parameter>";
+const garbled = "</tool_call|>";
+
 
 test("detects and strips standard DSML tags", () => {
   const result = stripDSML('hello <|DSML|> world');
@@ -137,4 +148,30 @@ test("a disabled filter passes any dialect through untouched", () => {
   const out = f.flush();
   expect(out.text).toContain("<tool_call|>");
   expect(out.tags).toBe(0);
+});
+
+test("stripToolCallBlocks removes a closed draft block and counts it", () => {
+  const r = stripToolCallBlocks(
+    "before " + op + fn + pa + "ls" + pac + fnc + cl + " after",
+  );
+  expect(r.blocks).toBe(1);
+  expect(r.text).toBe("before  after");
+});
+
+test("stripToolCallBlocks leaves an unclosed draft whole: it may be a live tail", () => {
+  const r = stripToolCallBlocks("thinking... " + op + fn + pa + "ls" + pac);
+  expect(r.blocks).toBe(0);
+  expect(r.text).toContain(op);
+});
+
+test("stripToolCallBlocks leaves garbled closers alone (foreign-dialect spelling)", () => {
+  const r = stripToolCallBlocks(op + fn + "x" + fnc + garbled);
+  expect(r.blocks).toBe(0);
+  expect(r.text).toContain(garbled);
+});
+
+test("stripToolCallBlocks counts several blocks", () => {
+  const r = stripToolCallBlocks(op + "a" + cl + " mid " + op + "b" + cl);
+  expect(r.blocks).toBe(2);
+  expect(r.text).toBe(" mid ");
 });
