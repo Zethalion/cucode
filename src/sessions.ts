@@ -131,29 +131,54 @@ export function logAction(event: string, data?: unknown): void {
  * those ids. Memories created while the tab lives never enter the block —
  * they land at the end of the chat instead (memorySavedThisSession).
  */
-export function systemPromptText(st: AppState): string {
+/**
+ * Expensive prompt inputs (memory store query, skills frontmatter scan, tool
+ * and profile lookups) computed once for a caller that re-applies the system
+ * prompt across many tabs. systemPromptText uses them when supplied, so a
+ * multi-tab config reload pays for each scan once instead of per tab.
+ */
+export interface PromptBlocks {
+  memories?: MemoryRow[];
+  skillsBlock?: string;
+  disabledTools?: string[];
+  profileAddendum?: string;
+}
+
+export function precomputePromptBlocks(): PromptBlocks {
+  return {
+    memories: config.memoryEnabled ? listMemories() : [],
+    skillsBlock: renderSkillIndexBlock(config, process.cwd()),
+    disabledTools: disabledToolNames(config),
+    profileAddendum: profileById(config.modelProfileId)?.addendum ?? "",
+  };
+}
+
+export function systemPromptText(st: AppState, precomputed?: PromptBlocks): string {
   let text = config.systemPrompt;
   if (config.memoryEnabled) {
-    if (!st.memoryBlockIds) st.memoryBlockIds = listMemories().map((row) => row.id);
+    const all = precomputed?.memories ?? listMemories();
+    if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
     const armed = new Set(st.memoryBlockIds);
-    const block = renderMemoryBlock(config.memoryMaxChars, listMemories().filter((row) => armed.has(row.id)));
+    const block = renderMemoryBlock(config.memoryMaxChars, all.filter((row) => armed.has(row.id)));
     if (block) text = `${text}\n\n${block}`;
   }
   // Skills ride as a compact name+description index only (three sections:
   // available, dormant, disabled); bodies stay on disk until the skill tool
   // loads one. The scan reads just each file's frontmatter head.
-  const skillsBlock = renderSkillIndexBlock(config, process.cwd());
+  const skillsBlock = precomputed?.skillsBlock ?? renderSkillIndexBlock(config, process.cwd());
   if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
   // A tool the user switched off is simply absent from the request's tool
   // array, but the base prompt still names tools by name (glob/grep, edit_file,
   // the memory and skill tools). Say which ones are gone so the model does not
   // keep planning around a tool it can no longer call.
-  const toolsOff = disabledToolNames(config);
+  const toolsOff = precomputed?.disabledTools ?? disabledToolNames(config);
   if (toolsOff.length) {
     text = `${text}\n\nSwitched off in settings, unavailable this session: ${toolsOff.join(", ")} — the tool calls do not exist, work without them.`;
   }
-  const activeProfile = profileById(config.modelProfileId);
-  if (activeProfile) text = `${text}\n\n${activeProfile.addendum}`;
+  const profileAddendum = precomputed
+    ? precomputed.profileAddendum ?? ""
+    : profileById(config.modelProfileId)?.addendum ?? "";
+  if (profileAddendum) text = `${text}\n\n${profileAddendum}`;
   return text;
 }
 
@@ -182,9 +207,13 @@ export function memorySavedThisSession(st: AppState, row: MemoryRow, announce = 
  * system message is frozen unless the caller passes `force` (explicit user
  * actions and compaction rebuilds, where a re-prefill happens anyway).
  */
-export function applySystemPrompt(st: AppState = state, force = false): void {
+export function applySystemPrompt(
+  st: AppState = state,
+  force = false,
+  precomputed?: PromptBlocks,
+): void {
   if (!force && st.messages.some((message) => message.role === "user")) return;
-  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.messages[0] = { role: "system", content: systemPromptText(st, precomputed) };
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 

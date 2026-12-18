@@ -50,7 +50,7 @@ import {
 import type { ImageMode, ProbeResult } from "./graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configEquals, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
@@ -111,7 +111,7 @@ import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHisto
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection } from "./input";
 import { handleSlash } from "./commands";
 import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
-import { applySystemPrompt, logAction, memoryReinjectAfterCompact, restoreTabLayout, saveCurrentSession, saveTabLayout, showCompactionSummary, state, tabs } from "./sessions";
+import { applySystemPrompt, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, restoreTabLayout, saveCurrentSession, saveTabLayout, showCompactionSummary, state, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
@@ -360,18 +360,59 @@ export interface AppState {
 // through this setter (ESM imports are read-only across modules).
 
 // Live two-way config sync: cucode web (or a hand edit) writing the same
-// file is adopted here within two seconds, no restart. Comparing serialized
-// values makes the watch a no-op for our own saves, so the transcript only
-// mentions reloads that actually changed something.
+// file is adopted here within two seconds, no restart. Structural comparison
+// makes the watch a no-op for our own saves, so the transcript only mentions
+// reloads that actually changed something.
 let configStamps = new Map<string, number>();
+
+// Watch ticks fire per file; a burst of edits (web save touching several
+// layers, editor save + backup swap) should cost one reload, not one per
+// tick. Coalesce through one short timer.
+let configReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingConfigReload: string | null = null;
+function scheduleConfigReload(file: string): void {
+  pendingConfigReload = file;
+  if (configReloadTimer) return;
+  configReloadTimer = setTimeout(() => {
+    configReloadTimer = null;
+    const target = pendingConfigReload;
+    pendingConfigReload = null;
+    if (target) applyExternalConfigReload(target);
+  }, 250);
+  configReloadTimer.unref?.();
+}
+
+// A reload that lands mid-turn must wait for the prompt snapshot to stop
+// mattering, but the watch already stamped the file, so no further tick will
+// retry it: park the file and keep poking on a timer until the turn settles.
+let pendingReloadWhileStreaming: string | null = null;
+let streamingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleStreamingRetry(file: string): void {
+  pendingReloadWhileStreaming = file;
+  if (streamingRetryTimer) return;
+  streamingRetryTimer = setTimeout(() => {
+    streamingRetryTimer = null;
+    const target = pendingReloadWhileStreaming;
+    if (!target) return;
+    if (state.streaming) {
+      scheduleStreamingRetry(target);
+      return;
+    }
+    applyExternalConfigReload(target);
+  }, 500);
+  streamingRetryTimer.unref?.();
+}
+
 function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   if (state.streaming) {
-    // The prompt snapshot mid-turn is what the provider is answering;
-    // defer the reload to the watch tick after the turn settles.
+    // The prompt snapshot mid-turn is what the provider is answering; defer
+    // the reload until the turn settles, then retry on the streaming timer.
+    scheduleStreamingRetry(changedFile);
     return;
   }
+  pendingReloadWhileStreaming = null;
   const fresh = loadConfig();
-  if (JSON.stringify(fresh) === JSON.stringify(config)) return;
+  if (configEquals(fresh, config)) return;
   setConfig(fresh);
   // A hand edit or web save can set a profile-bearing model while the slot is
   // undecided; the reload is the moment to bind it (autoBindProfile saves,
@@ -379,8 +420,11 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   autoBindProfile();
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
+  // The memory/skill/tool/profile blocks are config-derived and tab-agnostic:
+  // scan once, hand every tab the same precomputed blocks.
+  const blocks = precomputePromptBlocks();
   for (const tab of tabs) {
-    applySystemPrompt(tab, true);
+    applySystemPrompt(tab, true, blocks);
     tab.enginePrompt = undefined;
     tab.tokensUsed = estimateContextTokens(tab.messages);
     saveCurrentSession(tab);

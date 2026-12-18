@@ -524,6 +524,45 @@ function applyConfigFile(config: Config, file: string): void {
   }
 }
 
+/**
+ * Structural equality for configs, so the disk watch can tell "the file was
+ * touched" from "a value actually moved" without two full JSON serializations.
+ * Primitives compare strictly; arrays by length then element-wise; plain
+ * objects by own enumerable key sets then value-wise. undefined and null are
+ * distinct values, matching how loadConfig materializes absent optional keys.
+ */
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object") return false;
+  if (a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    if (a.length !== other.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!valuesEqual(a[i], other[i])) return false;
+    }
+    return true;
+  }
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  // JSON-compatible key semantics: an explicit undefined is the same absent
+  // value as a missing key (JSON.stringify drops both), so the comparison
+  // must not see a difference where serialization does not.
+  const aKeys = Object.keys(ao).filter((key) => ao[key] !== undefined);
+  const bKeys = Object.keys(bo).filter((key) => bo[key] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bo, key)) return false;
+    if (!valuesEqual(ao[key], bo[key])) return false;
+  }
+  return true;
+}
+
+export function configEquals(a: Config, b: Config): boolean {
+  return valuesEqual(a, b);
+}
+
 export function loadConfig(cwd: string = process.cwd()): Config {
   const config: Config = { ...DEFAULTS };
   // Shallow spread shares the map references with DEFAULTS: copy them so one
