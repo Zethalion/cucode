@@ -109,6 +109,21 @@ text instead of structured `tool_calls`. The parser supports the common
 invoke/parameter shape and plain JSON inside invoke blocks, but not every
 possible provider tag variant.
 
+## Leaked thinking channel
+
+Some local templates (measured: Qwen3.8 Flash Next) leak a second thinking
+pass into the visible channel: out-loud prose, a line reading `[reasoning]`,
+then monologue, often closed by a garbled marker, a raw stop token, or
+nothing at all. The monologue is genuine thinking, so it is re-routed, not
+deleted. `ThinkingRouter` in `src/api.ts` switches content deltas to the
+think channel the moment an open-marker line is confirmed, so the monologue
+shows up in the think box as it is generated instead of flashing in the
+answer and moving when the turn ends; `foldLeakedThinking` then repeats the
+same fold over the whole stream at finalize, so the stored result is correct
+even when the live pass mis-parses a chunk boundary. The markers themselves
+are channel wiring and never survive into either section, in any spelling.
+The think box itself follows `/think show|hide`.
+
 ## Retries
 
 HTTP 429 and 5xx responses are retried up to `maxRetries` times with a short

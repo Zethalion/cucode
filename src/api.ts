@@ -448,6 +448,7 @@ interface StreamState {
   toolCalls: Map<number, ToolCall>;
   contentFilter: DSMLStreamFilter;
   reasoningFilter: DSMLStreamFilter;
+  thinkingRouter: ThinkingRouter;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
   onToolCall?: (chunk: string) => void;
@@ -494,8 +495,17 @@ function applyPayload(payload: any, state: StreamState): void {
   if (typeof delta.content === "string" && delta.content.length) {
     state.rawContent += delta.content;
     const clean = state.contentFilter.feed(delta.content);
-    if (clean.length) state.onContent?.(clean);
-    if (clean.length && state.contentSentinel.feed(clean)) state.watchdog ??= "repetition";
+    if (clean.length) {
+      // Live leaked-thinking routing: text past a [reasoning] marker line
+      // reaches the think box as it is generated, not the answer box
+      // (see ThinkingRouter). rawContent above keeps everything, so the
+      // finalize fold still has the last word on the result.
+      const routed = state.thinkingRouter.feed(clean);
+      if (routed.prose.length) state.onContent?.(routed.prose);
+      if (routed.think.length) state.onReasoning?.(routed.think);
+      const shown = routed.prose + routed.think;
+      if (shown.length && state.contentSentinel.feed(shown)) state.watchdog ??= "repetition";
+    }
     // The DSML draft the filter hid is still generated output: report it.
     if (state.contentFilter.lastSwallowed.length) {
       state.onToolCall?.(state.contentFilter.lastSwallowed);
@@ -717,6 +727,157 @@ export function foldLeakedThinking(
   return { content: kept, reasoning: folded.trim() };
 }
 
+/** True while a prose-mode line could still turn into an open-marker line
+ * (REASONING_OPEN_LINE): a prefix of the pattern that has not been
+ * contradicted yet. Contradicted prefixes flush immediately so ordinary
+ * prose keeps streaming token-early. */
+function couldBeOpenLine(partial: string): boolean {
+  let i = 0;
+  while (i < partial.length && (partial[i] === " " || partial[i] === "\t")) i += 1;
+  if (i === partial.length) return true;
+  const c = partial[i];
+  if (c === "[") {
+    i += 1;
+    while (i < partial.length && (partial[i] === " " || partial[i] === "\t")) i += 1;
+    const word = "reasoning";
+    let w = 0;
+    while (i < partial.length && w < word.length) {
+      if (partial[i].toLowerCase() !== word[w]) return false;
+      i += 1;
+      w += 1;
+    }
+    if (w < word.length) return true; // stream ended mid-word: still possible
+    if (i < partial.length && /\w/.test(partial[i])) return false; // \b failed
+    const rest = partial.slice(i);
+    const j = rest.indexOf("]");
+    if (j === -1) return true;
+    return /^[ \t]*$/.test(rest.slice(j + 1));
+  }
+  if (c === "<") return /^<\s*s(\s*>?)?$/.test(partial.slice(i));
+  return false;
+}
+
+/** True while a think-mode line fragment could still grow into a close or
+ * stop token (REASONING_CLOSE_TOKEN); everything before such a fragment is
+ * settled thought and can be displayed. */
+function couldBeginCloseToken(frag: string): boolean {
+  if (frag[0] === "[") {
+    let i = 1;
+    while (i < frag.length && (frag[i] === " " || frag[i] === "\t")) i += 1;
+    if (i === frag.length) return true;
+    if (frag[i] !== "/") return false;
+    i += 1;
+    while (i < frag.length && (frag[i] === " " || frag[i] === "\t")) i += 1;
+    const word = "reasoning";
+    let w = 0;
+    while (i < frag.length && w < word.length) {
+      if (frag[i].toLowerCase() !== word[w]) return false;
+      i += 1;
+      w += 1;
+    }
+    if (w < word.length) return true;
+    return !(i < frag.length && /\w/.test(frag[i]));
+  }
+  if (frag[0] === "<") return /^<\s*\/?(\s*s(\s*)?)?$/.test(frag);
+  return false;
+}
+
+/**
+ * The live sibling of foldLeakedThinking: while a stream is in flight,
+ * content deltas that fall after a `[reasoning]` marker line are dispatched
+ * to the thinking callback instead of the prose callback, so a leaked
+ * monologue shows up in the think box as it is generated rather than
+ * flashing in the answer and being yanked out when the turn finalizes
+ * (what read as the span "disappearing from the chat"). Line handling
+ * mirrors the fold exactly - marker lines are wiring and emit nothing, a
+ * close marker returns prose mid-line - and rawContent still accumulates
+ * every delta, so the finalize fold remains the authority on the result;
+ * for a well-routed stream that fold is a no-op.
+ */
+export class ThinkingRouter {
+  private buf = "";
+  private inThink = false;
+
+  feed(chunk: string): { prose: string; think: string } {
+    return this.drain(chunk, false);
+  }
+
+  flush(): { prose: string; think: string } {
+    return this.drain("", true);
+  }
+
+  private drain(chunk: string, final: boolean): { prose: string; think: string } {
+    let prose = "";
+    let think = "";
+    this.buf += chunk;
+    for (;;) {
+      const nl = this.buf.indexOf("\n");
+      if (nl < 0) break;
+      const line = this.buf.slice(0, nl);
+      this.buf = this.buf.slice(nl + 1);
+      const r = this.classify(line, "\n");
+      prose += r.prose;
+      think += r.think;
+    }
+    if (this.buf) {
+      if (final) {
+        const r = this.classify(this.buf, "");
+        this.buf = "";
+        prose += r.prose;
+        think += r.think;
+      } else {
+        const held = this.holdFrom(this.buf);
+        if (held > 0) {
+          const safe = this.buf.slice(0, held);
+          this.buf = this.buf.slice(held);
+          if (this.inThink) think += safe;
+          else prose += safe;
+        }
+      }
+    }
+    return { prose, think };
+  }
+
+  private classify(line: string, eol: string): { prose: string; think: string } {
+    if (this.inThink) {
+      const close = line.match(REASONING_CLOSE_TOKEN);
+      if (close) {
+        this.inThink = false;
+        const at = close.index ?? 0;
+        const before = line.slice(0, at).trim();
+        const after = line.slice(at + close[0].length).trim();
+        return {
+          prose: after ? after + eol : "",
+          think: before ? before + eol : "",
+        };
+      }
+      return { prose: "", think: line + eol };
+    }
+    if (REASONING_OPEN_LINE.test(line)) {
+      this.inThink = true;
+      return { prose: "", think: "" };
+    }
+    const close = line.match(REASONING_CLOSE_TOKEN);
+    if (close) {
+      const stripped = line
+        .replace(REASONING_CLOSE_TOKEN, " ")
+        .trim()
+        .replace(/ {2,}/g, " ");
+      return { prose: stripped ? stripped + eol : "", think: "" };
+    }
+    return { prose: line + eol, think: "" };
+  }
+
+  private holdFrom(partial: string): number {
+    if (this.inThink) {
+      const i = Math.max(partial.lastIndexOf("<"), partial.lastIndexOf("["));
+      if (i < 0) return partial.length;
+      return couldBeginCloseToken(partial.slice(i)) ? i : partial.length;
+    }
+    return couldBeOpenLine(partial) ? 0 : partial.length;
+  }
+}
+
 /** Nudge appended to the context when a generation guard trips. */
 const LOOP_NUDGE =
   "(cucode watchdog) Your previous generation was stopped: it fell into a repetition loop or ran past the thinking budget. Continue the task now. Do not repeat yourself; keep thinking short and go straight to the next tool call or answer.";
@@ -926,6 +1087,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         toolCalls: new Map<number, ToolCall>(),
         contentFilter: new DSMLStreamFilter(dsml),
         reasoningFilter: new DSMLStreamFilter(dsml),
+        thinkingRouter: new ThinkingRouter(),
         onContent: options.onContent,
         onReasoning: options.onReasoning,
         onToolCall: options.onToolCall,
@@ -1006,6 +1168,9 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         }
       }
 
+      const tail = state.thinkingRouter.flush();
+      if (tail.prose.length) state.onContent?.(tail.prose);
+      if (tail.think.length) state.onReasoning?.(tail.think);
       const result = finalizeStream(state, config);
       result.attempt = attempt;
       if (!state.watchdog && signal?.aborted) result.abortedByUser = true;
