@@ -211,21 +211,47 @@ export function handleSlash(line: string): void {
       return;
 
     case "profile": {
+      const word = rest.toLowerCase();
       if (!rest) {
         for (const line of listProfiles(config.modelProfileId)) info(line);
         const guess = profileForModel(config.model);
-        info(`Active: ${config.modelProfileId || "none"}; current model matches ${guess ? `profile "${guess.id}"` : "no profile"}.`);
+        const active =
+          config.modelProfileId === ""
+            ? 'none (auto-binding armed: a matching model is bound at startup)'
+            : config.modelProfileId === "none"
+              ? `none (opted out${guess ? `; this model would match "${guess.id}"` : ""} - "/profile auto" re-arms)`
+              : config.modelProfileId;
+        info(`Active: ${active}; current model matches ${guess ? `profile "${guess.id}"` : "no profile"}.`);
         return;
       }
-      const next = rest.toLowerCase() === "none" ? null : profileById(rest);
-      if (rest.toLowerCase() !== "none" && !next) {
-        info(`No profile "${rest}". /profile lists the names.`);
+      if (word === "none" || word === "auto") {
+        // Both words record a decision, so startup auto-binding respects it:
+        // "none" opts out (guidance off, knob values kept as the user left
+        // them), "auto" clears back to the open slot.
+        const target = word === "none" ? "none" : "";
+        if (config.modelProfileId === target) {
+          info(word === "none" ? "Auto-binding already opted out. /profile auto re-arms it." : "Auto-binding already armed.");
+          return;
+        }
+        config.modelProfileId = target;
+        saveConfig(config);
+        applySystemPrompt(state, true);
+        info(
+          word === "none"
+            ? 'Profile guidance off (knob values stay as they are); auto-binding stays opted out until "/profile auto".'
+            : "Auto-binding re-armed: a profile matching the model is bound at startup or model change.",
+        );
+        return;
+      }
+      const next = profileById(rest);
+      if (!next) {
+        info(`No profile "${rest}". /profile lists the names; /profile none opts out of auto-binding.`);
         return;
       }
       if (applyProfile(config, next)) {
         saveConfig(config);
         applySystemPrompt(state, true);
-        info(next ? `Model profile "${next.id}" applied: its knobs and prompt guidance are active.` : "Model profile cleared (knob values stay as they are).");
+        info(`Model profile "${next.id}" applied: its knobs and prompt guidance are active.`);
       }
       return;
     }

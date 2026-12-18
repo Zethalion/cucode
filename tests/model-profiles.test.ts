@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { loadConfig, type Config } from "../src/config";
-import { applyProfile, dsmlWireEnabled, listProfiles, profileById, profileForModel } from "../src/modelProfiles";
+import { applyProfile, dsmlWireEnabled, listProfiles, profileById, profileForModel, reconcileProfile } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
 
@@ -36,6 +36,31 @@ test("a later profile change owns its values; clearing keeps them", () => {
   expect(config.modelProfileId).toBe("");
   expect(config.compactTriggerTokens).toBe(48_000);
   expect(applyProfile(config, null)).toBe(false);
+});
+
+test("startup auto-bind fills an undecided slot and respects recorded decisions", () => {
+  // The gap this closes: config already carries a profile-bearing id (set by
+  // hand, or finalized before the profile existed) and never went through
+  // the adopt path, so the profile sat inert while the model matched it.
+  const config = { ...baseConfig(), model: "qwen3.8-flash-next-iq3_s-abliterated-524k" };
+  expect(reconcileProfile(config)?.id).toBe("qwen38-next");
+  expect(config.modelProfileId).toBe("qwen38-next");
+  expect(config.temperature).toBe(0.6);
+  expect(config.topK).toBe(20);
+  // The bound id is now a recorded state: a second reconcile touches nothing.
+  expect(reconcileProfile(config)).toBeNull();
+  // "none" is a recorded opt-out, not an empty slot.
+  const opted = { ...baseConfig(), model: config.model, modelProfileId: "none" };
+  expect(reconcileProfile(opted)).toBeNull();
+  expect(opted.modelProfileId).toBe("none");
+  // A hand-chosen profile on another model is never switched.
+  const other = { ...baseConfig(), model: config.model, modelProfileId: "gemma4-26b" };
+  expect(reconcileProfile(other)).toBeNull();
+  expect(other.modelProfileId).toBe("gemma4-26b");
+  // Undecided slot, unprofiled model: nothing to bind.
+  const bare = { ...baseConfig(), model: "some-random-llama" };
+  expect(reconcileProfile(bare)).toBeNull();
+  expect(bare.modelProfileId).toBe("");
 });
 
 test("the qwen38-next profile matches the served Qwen id and sets a wide trigger", () => {
@@ -82,12 +107,13 @@ test("listProfiles marks the active profile", () => {
   expect(listProfiles("").every((r) => r.startsWith(" "))).toBe(true);
 });
 
-test("DSML wire scraping follows the profile: DS4 on, native engines off", () => {
+test("DSML wire scraping follows the profile: DS4 on, everything else off", () => {
   expect(dsmlWireEnabled(MAYA)).toBe(true);
   expect(dsmlWireEnabled(GSQ)).toBe(true);
   // Profiled engines that translate tool calls natively opt the machinery out.
   expect(dsmlWireEnabled("Qwen3.8-Flash-Next-IQ3_S")).toBe(false);
   expect(dsmlWireEnabled("gemma-4-26b-a4b-it")).toBe(false);
-  // Unknown names keep the leak-hygiene default.
-  expect(dsmlWireEnabled("mixtral-8x7b-instruct")).toBe(true);
+  // Unknown names are left untouched: DSML is a DeepSeek-dialect failure
+  // mode, so scraping is opt-in through a profile, never a default.
+  expect(dsmlWireEnabled("mixtral-8x7b-instruct")).toBe(false);
 });

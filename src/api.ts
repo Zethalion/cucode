@@ -1,4 +1,4 @@
-import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, type DSMLParseResult } from "./dsml";
+import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, type DSMLParseResult, type DSMLResult } from "./dsml";
 import { dsmlWireEnabled } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
@@ -397,11 +397,22 @@ function dedupeToolCalls(calls: ToolCall[]): ToolCall[] {
   return result;
 }
 
-function sanitizeToolCalls(calls: ToolCall[], startTags: number): { toolCalls: ToolCall[]; tags: number } {
+/**
+ * Strip leaked DSML markup from tool-call names and arguments - but only on
+ * wires that speak the DeepSeek dialect (wire = dsmlWireEnabled): a native
+ * engine's structured calls carry its own spellings, and feeding them to the
+ * DSML stripper is how real output used to get eaten.
+ */
+function sanitizeToolCalls(
+  calls: ToolCall[],
+  startTags: number,
+  wire: boolean,
+): { toolCalls: ToolCall[]; tags: number } {
   let tags = startTags;
+  const strip = (s: string): DSMLResult => (wire ? stripDSML(s) : { text: s, tags: 0, detected: false });
   const toolCalls = calls.map((call) => {
-    const name = stripDSML(call.function.name);
-    const args = stripDSML(call.function.arguments);
+    const name = strip(call.function.name);
+    const args = strip(call.function.arguments);
     tags += name.tags + args.tags;
     return {
       ...call,
@@ -530,10 +541,13 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const rawContent = typeof message.content === "string" ? message.content : "";
   const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
 
-  const parsedContent: DSMLParseResult = dsmlWireEnabled(options.config.model)
+  const wire = dsmlWireEnabled(options.config.model);
+  const parsedContent: DSMLParseResult = wire
     ? extractDSMLToolCalls(rawContent)
     : { toolCalls: [], text: rawContent, tags: 0 };
-  const parsedReasoning = stripDSML(rawReasoning);
+  const parsedReasoning: DSMLResult = wire
+    ? stripDSML(rawReasoning)
+    : { text: rawReasoning, tags: 0, detected: false };
 
   if (parsedContent.text) options.onContent?.(parsedContent.text);
   if (parsedReasoning.text) options.onReasoning?.(parsedReasoning.text);
@@ -560,7 +574,7 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
 
   const merged = [...providerCalls, ...dsmlCalls];
   const combined = dedupeToolCalls(merged);
-  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags);
+  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags, wire);
   logSanitize(options.config, merged.length - combined.length, sanitized.tags);
 
   // Non-streaming replies land in one piece: hand the tool-call text to the
@@ -766,7 +780,8 @@ function logSanitize(config: Config, droppedCalls: number, tags: number): void {
 
 /** Fold a finished (or watchdog-truncated) stream into a StreamResult. */
 function finalizeStream(state: StreamState, config: Config): StreamResult {
-  const parsedContent: DSMLParseResult = dsmlWireEnabled(config.model)
+  const wire = dsmlWireEnabled(config.model);
+  const parsedContent: DSMLParseResult = wire
     ? extractDSMLToolCalls(state.rawContent)
     : { toolCalls: [], text: state.rawContent, tags: 0 };
   const reasoningResult = state.reasoningFilter.flush();
@@ -783,7 +798,7 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
 
   const merged = [...providerCalls, ...dsmlCalls];
   const combined = dedupeToolCalls(merged);
-  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags);
+  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags, wire);
   logSanitize(config, merged.length - combined.length, sanitized.tags);
 
   const leaked = foldLeakedThinking(parsedContent.text, reasoningResult.text);

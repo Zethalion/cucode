@@ -1,4 +1,5 @@
 import { stripDSML } from "./dsml";
+import { dsmlWireEnabled } from "./modelProfiles";
 import type { MemoryRow } from "./memory";
 import { redactSecrets } from "./redact";
 import { highlightCodeLine, langForPath } from "./highlight";
@@ -805,6 +806,15 @@ function imageBaseName(path: string): string {
 }
 
 /**
+ * The render-time DSML safety net is scoped to the DeepSeek dialect exactly
+ * like the wire: with a native engine opted out, its own tool-call spellings
+ * reach the screen whole instead of being stripped as foreign markup.
+ */
+function dsmlRenderText(text: string, config: Config): string {
+  return dsmlWireEnabled(config.model) ? stripDSML(text).text : text;
+}
+
+/**
  * Whether a tool box has anything the collapsed view does not show: lines
  * beyond the preview, or lines too wide for the box (clipped collapsed,
  * wrapped when expanded). Images always open a preview, and an expanded box
@@ -812,7 +822,7 @@ function imageBaseName(path: string): string {
  */
 export function boxHasMoreToSee(entry: Entry, width: number, config: Config): boolean {
   if (entry.imagePath || entry.collapsed === false) return true;
-  const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
+  const cleaned = stripControls(redactSecrets(dsmlRenderText(entry.text, config), config));
   const rawLines = cleaned.split(/\r?\n/);
   const diffRows = entry.diff ?? [];
   if (rawLines.length + diffRows.length > FILE_BOX_MAX_LINES) return true;
@@ -980,7 +990,7 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     return lines;
   }
 
-  const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
+  const cleaned = stripControls(redactSecrets(dsmlRenderText(entry.text, config), config));
   const rawLines = cleaned.split(/\r?\n/);
   const collapsed = entry.collapsed ?? true;
   const name = entry.toolName ?? "read_file";
@@ -1228,7 +1238,7 @@ function renderMarkdown(text: string, base: string, width: number): string[] {
 function renderEntry(entry: Entry, width: number, config: Config): string[] {
   if (entry.fileRead) return renderFileReadEntry(entry, width, config);
 
-  const cleaned = stripControls(redactSecrets(stripDSML(entry.text).text, config));
+  const cleaned = stripControls(redactSecrets(dsmlRenderText(entry.text, config), config));
   if (!cleaned.trim()) return [];
   const label = entryLabel(entry.kind, config);
   const clock = CLOCKED_KINDS.has(entry.kind) ? entryClock(entry) : "";

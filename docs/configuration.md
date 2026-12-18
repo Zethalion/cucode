@@ -270,6 +270,26 @@ switch off for this run only, without touching either settings file (see
 `global` or `local` and overrides the save location for this run (see
 [Global and project settings](#global-and-project-settings)).
 
+## Model profiles
+
+A profile is a bundle of measured sampling values, limits, and prompt guidance
+for a specific local engine family (`/profile` lists them; the definitions
+live in `src/modelProfiles.ts`). The profile matching the configured model
+gets bound:
+
+- at **startup**, before the first request, while no profile decision has
+  been recorded (`modelProfileId` empty) - so card sampling is active from
+  turn one even when the model id was set by hand or predates the profile;
+- on **adopt**: when provider detection replaces the built-in default with
+  the served model, or `/model <id>` sets one;
+- on demand: `/profile <id>`.
+
+Binding writes the profile's knobs once; afterwards the values are yours -
+knob edits never re-apply the profile. `/profile none` records an explicit
+opt-out (guidance off, knob values kept, auto-binding silent) until
+`/profile auto` re-arms the open slot. `/profile` with no argument shows the
+list and what is active: bound, armed (undecided), or opted out.
+
 ## Guardrails
 
 | Setting | Default | Purpose |

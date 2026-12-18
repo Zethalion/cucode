@@ -53,7 +53,7 @@ import { Worker } from "node:worker_threads";
 import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
-import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
+import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
   callMcpTool,
@@ -373,6 +373,10 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   const fresh = loadConfig();
   if (JSON.stringify(fresh) === JSON.stringify(config)) return;
   setConfig(fresh);
+  // A hand edit or web save can set a profile-bearing model while the slot is
+  // undecided; the reload is the moment to bind it (autoBindProfile saves,
+  // and the next watch tick sees the files already in agreement).
+  autoBindProfile();
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
   for (const tab of tabs) {
@@ -492,6 +496,26 @@ export function chatNote(text: string, st: AppState = state): void {
  * and adopt it as maxContext. Silent when the server does not expose it
  * (remote APIs, offline): the configured value stays as-is.
  */
+
+/**
+ * Bind the profile matching the configured model, but only while no profile
+ * decision has been recorded (modelProfileId empty). Closes the gap where a
+ * config already carrying a profile-bearing id never passed through the
+ * adopt path, so its card sampling and limits stayed inactive. Called at
+ * startup, on every successful provider probe, and after a settings reload;
+ * announces and saves only when it actually bound something.
+ */
+function autoBindProfile(): void {
+  const profile = reconcileProfile(config);
+  if (!profile) return;
+  saveConfig(config);
+  applySystemPrompt(state, true);
+  info(
+    `Model profile "${profile.id}" auto-bound to model "${config.model}": its ` +
+      "sampling, limits, and guidance are active (edit any knob afterwards - it " +
+      "stays yours; /profile none opts out).",
+  );
+}
 
 /**
  * Ask the provider which model it actually serves and adopt that id, so a
@@ -839,6 +863,12 @@ export function start(): void {
     process.stderr.write(configProblem.report + "\n");
     process.exit(1);
   }
+
+  // Bind a matching profile before the first request whenever no decision has
+  // been recorded: a config that already carries a profile-bearing model id
+  // (hand-set, or finalized before the profile existed) otherwise runs with
+  // generic sampling forever, since the adopt path never fires for it.
+  autoBindProfile();
 
   if (process.argv[2] === "web") {
     const args = process.argv.slice(3);

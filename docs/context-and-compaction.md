@@ -92,6 +92,13 @@ arguments before they are sent back to the model, and the UI also strips them
 during rendering. If any tags are detected, cucode reports the count in the
 transcript.
 
+This machinery is scoped to the DeepSeek dialect: it runs only for engines
+whose model profile opts in with `dsml: true` (currently the DS4 family).
+Native-translation engines and unknown model names keep their streams
+untouched - DSML is a DeepSeek failure mode, and scraping it off foreign
+markup measurably ate real output. A new DeepSeek-dialect serve opts in by
+setting `dsml: true` on its profile.
+
 The same module extracts DSML-shaped tool calls when the provider emits them as
 text instead of structured `tool_calls`. The parser supports the common
 invoke/parameter shape and plain JSON inside invoke blocks, but not every

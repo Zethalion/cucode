@@ -1,3 +1,7 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 const encoder = new TextEncoder();
 const PORT = 43200;
 
@@ -49,7 +53,11 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   env: {
     ...process.env,
     CUCODE_PROVIDER_URL: `http://127.0.0.1:${PORT}/v1`,
-    CUCODE_MODEL: "mock-model",
+    // A DS4 name keeps the DSML guard fixture meaningful: wire scraping is
+    // scoped to the DeepSeek dialect now. The throwaway CUCODE_HOME keeps
+    // startup auto-binding's config write out of the real ~/.cucode.
+    CUCODE_MODEL: "deepseek-v4.1-flash-1214",
+    CUCODE_HOME: mkdtempSync(join(tmpdir(), "cuctui-")),
     CUCODE_MAX_CONTEXT: "4096",
     CUCODE_SHELL: "bash",
   },

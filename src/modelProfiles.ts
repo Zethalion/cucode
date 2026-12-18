@@ -4,8 +4,9 @@ import type { Config } from "./config";
  * Model profiles: named bundles of knobs and system-prompt guidance that a
  * model family needs to work well on local engines, distilled from measured
  * debug.log evidence rather than guesses. A profile applies when a matching
- * model id is adopted (or via /profile); it never rewrites values behind the
- * user's back afterwards - later knob edits belong to the user.
+ * model id is adopted, at startup while no profile decision has been
+ * recorded (reconcileProfile), or via /profile; it never rewrites values
+ * behind the user's back afterwards - later knob edits belong to the user.
  */
 export type ProfileKnob =
   | "maxReasoningChars"
@@ -30,8 +31,11 @@ export interface ModelProfile {
   /**
    * Whether the served engine lets DeepSeek-style DSML tool-call markup leak
    * into content/reasoning text (false when the chat template translates
-   * tool calls natively into provider tool_calls). Absent = true: unknown
-   * models keep the leak-hygiene default. Gates src/dsml.ts only.
+   * tool calls natively into provider tool_calls). Absent = false: wire
+   * scraping is OPT-IN per profile - the DSML dialect is a DeepSeek-family
+   * failure mode, and scraping a native engine's own tool-call spellings
+   * risks eating real output (measured: swallowed whole stream tails).
+   * Gates src/dsml.ts only.
    */
   dsml?: boolean;
 }
@@ -141,13 +145,15 @@ export function profileForModel(
 }
 
 /**
- * Whether the DSML wire machinery may touch this model's stream: false only
- * for profiled engines that translate tool calls natively (see ModelProfile
- * .dsml); unprofiled names keep the default-on leak hygiene.
+ * Whether the DSML wire machinery may touch this model's stream: only
+ * engines whose profile opts in explicitly (ModelProfile.dsml === true -
+ * the DeepSeek DS4 family) get scraping. Native-translation engines and
+ * unknown names alike keep their streams untouched: the DeepSeek dialect
+ * is not theirs, and scraping it off foreign output ate real stream tails
+ * when measured. A new DeepSeek-dialect serve opts in with dsml: true.
  */
 export function dsmlWireEnabled(model: string): boolean {
-  const profile = profileForModel(model);
-  return profile ? profile.dsml !== false : true;
+  return profileForModel(model)?.dsml === true;
 }
 
 export function profileById(
@@ -178,6 +184,26 @@ export function applyProfile(config: Config, profile: ModelProfile | null): bool
     }
   }
   return changed;
+}
+
+/**
+ * Auto-bind policy for startup and detection: while NO profile decision has
+ * been recorded (modelProfileId empty - never adopted, never cleared), bind
+ * the profile matching the configured model, so its card sampling and limits
+ * are active from the first request. This closes a real gap: a config that
+ * already carried a profile-bearing id (set by hand, or finalized before the
+ * profile existed) never passed through the adopt path, so the profile sat
+ * inert while the model string matched it perfectly. Any non-empty id is a
+ * recorded decision and is never touched: an explicit profile stays chosen,
+ * and "none" (the /profile opt-out) keeps auto-binding silent. Returns the
+ * applied profile, or null, so the caller announces and saves exactly once.
+ */
+export function reconcileProfile(config: Config): ModelProfile | null {
+  if ((config.modelProfileId || "").trim()) return null;
+  const profile = profileForModel(config.model);
+  if (!profile) return null;
+  applyProfile(config, profile);
+  return profile;
 }
 
 /** Lines for `/profile`: active marker, id, label, and the knobs it holds. */
