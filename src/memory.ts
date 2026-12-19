@@ -54,7 +54,8 @@ export interface MemoryInput {
   pin?: boolean;
 }
 
-const MEMORY_DIR = process.env.CUCODE_MEMORY_DIR || join(homedir(), ".cucode");
+const MEMORY_DIR =
+  process.env.CUCODE_MEMORY_DIR || join(process.env.CUCODE_HOME || homedir(), ".cucode");
 
 export const MEMORY_DB_PATH = process.env.CUCODE_MEMORY_DB || join(MEMORY_DIR, "memory.db");
 export const MEMORY_MD_PATH = process.env.CUCODE_MEMORY_MD || join(MEMORY_DIR, "MEMORY.md");

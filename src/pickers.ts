@@ -9,7 +9,7 @@ import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import { redactSecrets } from "./redact";
 import { bumpTranscript, drawInputOnly, drawNow } from "./render";
-import { SessionRecord, findSessions, readAllSessions, readSessionEntries, seedSessionEntries } from "./session";
+import { SessionRecord, findSessions, readAllSessions, readSessionEntries, readTabLayout, seedSessionEntries } from "./session";
 import { stripControls } from "./text";
 import { SuggestionItem } from "./ui";
 import { UndoTarget, undoHistory } from "./undo";
@@ -87,6 +87,26 @@ export function applyResumedSession(chosen: SessionRecord): void {
   drawNow();
 }
 
+/**
+ * The session `--resume last` / `/resume last` should land on: the newest one
+ * this folder had open (the tab layout it left behind), falling back to the
+ * globally newest record. The fallback alone is unreliable - the sessions dir
+ * is shared across every folder and every smoke test, so a test run in another
+ * window can write a newer record and "last" resumes a stranger's session.
+ */
+function lastSessionForFolder(sessions: SessionRecord[]): SessionRecord | undefined {
+  const layout = readTabLayout(process.cwd());
+  if (layout) {
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const mine = layout.tabs
+      .map((id) => byId.get(id))
+      .filter((session): session is SessionRecord => session !== undefined)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    if (mine.length) return mine[0];
+  }
+  return sessions[0];
+}
+
 export function resumeSession(arg: string): void {
   const sessions = readAllSessions();
   if (sessions.length === 0) {
@@ -105,7 +125,7 @@ export function resumeSession(arg: string): void {
   let chosen: SessionRecord | undefined;
 
   if (arg.toLowerCase() === "last") {
-    chosen = sessions[0];
+    chosen = lastSessionForFolder(sessions);
   } else {
     const matches = findSessions(arg, sessions);
     if (matches.length === 0) {

@@ -41,7 +41,7 @@ export interface SkillInfo {
 
 export function skillRoots(cwd: string): SkillRoots {
   return {
-    global: join(homedir(), ".cucode", "skills"),
+    global: join(process.env.CUCODE_HOME || homedir(), ".cucode", "skills"),
     workspace: join(cwd, ".cucode", "skills"),
   };
 }

@@ -357,6 +357,14 @@ export interface AppState {
   pagedBase: number;
   /** A manual /compact is rewriting this tab's messages. */
   compacting: boolean;
+  /**
+   * When the last compaction of this tab could not get notes (0 = the last
+   * one worked or there was none). While it is set, the turn loop does not
+   * ask the summarizer again: a dead or overflowing summarizer turned every
+   * step of a long session into another doomed summary call plus a cut.
+   * Cleared at the start of the next turn and by a successful compaction.
+   */
+  compactFailedAt: number;
   /** First ESC of a double-ESC interrupt pressed in this tab. */
   escPending: boolean;
   /** Background shell results that landed mid-turn; injected at the next

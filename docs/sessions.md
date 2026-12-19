@@ -91,6 +91,14 @@ picker filtered to the matches. Unrecognized flags are reported at startup,
 with a *did you mean* hint when a known flag is one or two keystrokes away,
 and then ignored.
 
+`/resume last` and `cucode --resume last` name the last session *this folder*
+was working on: the newest record among the tabs this directory left open in
+`tabs.json`, and only when this folder has no layout of its own does it fall
+back to the globally newest snapshot. The global newest used to be the whole
+rule, and since the sessions dir is shared across every project and every
+smoke test, "last" then often meant whatever mock session had written itself
+most recently in someone else's window.
+
 The restored system message is **replaced** with a freshly built one, so a
 resumed session sees the current [cross-session memory](memory.md) store rather
 than the snapshot from when it was saved.

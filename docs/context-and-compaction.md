@@ -47,7 +47,11 @@ so on a window where the percent would leave less than that, the reserve sets
 the edge instead. An absolute `compactTriggerTokens` pin (> 0, e.g. a model
 profile pinning a measured quantization wall) replaces the percent rule
 entirely. When the fire point is passed, cucode summarizes the older turns
-and keeps the most recent `compactKeepTokens` tokens. The summary is written
+and keeps the most recent `compactKeepTokens` tokens. The transcript the
+summarizer is sent is capped so that request fits the very window being
+compacted for (the trigger in tokens, at roughly four characters each): its
+newest turns are kept, each message clipped if it is a huge tool dump, and the
+model is told how many older turns were elided. The summary is written
 as handoff notes for the next session of the same work — task, decisions
 (including rejections and why), files changed with commit hashes, current
 state with exact error text, pending work, and traps — dense over brief, with
@@ -61,8 +65,10 @@ in the chat as a collapsible **compaction** box (cyan edge bar), click it to
 read the full recap and audit what the model now remembers. With it off, only
 the token-count notice appears; the model receives the summary either way.
 
-Use `/compact` to compact immediately. The settings are edited in the `ESC`
-config menu, and `/compactcfg` accesses them directly:
+Use `/compact` to compact immediately, and `/compact restore` to put the
+conversation back the way it was before the last compaction cut it. The
+settings are edited in the `ESC` config menu, and `/compactcfg` accesses them
+directly:
 
 ```text
 /compactcfg show
@@ -72,8 +78,22 @@ config menu, and `/compactcfg` accesses them directly:
 /compactcfg summary on|off
 ```
 
-If the summarization call fails, compaction falls back to dropping the oldest
-turns. `ESC` does nothing during a manual compaction except report the state.
+Before a compaction cuts, the session is copied to
+`~/.cucode/sessions/<id>.precompact.json`; that copy is what `/compact restore`
+reads back, because the transcript log keeps the visible rows of a compacted
+conversation while the model's own history is gone, and a resume would
+otherwise write the shrunken window as the permanent session.
+
+If the summarization call fails, compaction no longer deletes on its own
+authority. The cut is bounded by the larger of the trigger and
+`compactKeepTokens` — a keep request bigger than the trigger is honored rather
+than shaved to the trigger and re-compacted one step later — and every turn it
+does remove is replaced by a system note naming how many turns went and why the
+model can no longer see them. When the window already fits that budget, a failed
+summary changes nothing at all. The notice in chat says which of these happened
+and names the failure, and a dead summarizer is asked once per turn instead of
+once per step. `ESC` does nothing during a manual compaction except report the
+state.
 
 Token accounting comes from the provider's `usage.total_tokens` when available,
 otherwise from a local estimate.

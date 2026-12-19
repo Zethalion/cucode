@@ -5,6 +5,25 @@
 // ConPTY consumes the APC-based kitty escapes, so the raw stream is only
 // observable through a redirected handle (real Windows Terminal relays them).
 import { writeFileSync } from "node:fs";
+// Isolated settings home. A smoke that starts cucode in this folder without it
+// restores the developer's own tab strip and session records from ~/.cucode,
+// streams mock replies through them, and writes the result back over their
+// history. CUCODE_HOME moves config, sessions, tabs, logs, memory and the PID
+// registry together, so nothing the run does can touch a real session.
+import { mkdtempSync as __mkHome, rmSync as __rmHome } from "node:fs";
+import { tmpdir as __homeTmp } from "node:os";
+import { join as __homeJoin } from "node:path";
+const __SMOKE_HOME = __mkHome(__homeJoin(__homeTmp(), "cucode-smoke-home-"));
+process.env.CUCODE_HOME = __SMOKE_HOME;
+process.env.USERPROFILE = __SMOKE_HOME;
+process.on("exit", () => {
+  try {
+    __rmHome(__SMOKE_HOME, { recursive: true, force: true });
+  } catch {
+    // A leftover temp home is the temp cleaner's problem, never the test's.
+  }
+});
+
 
 const encoder = new TextEncoder();
 const PORT = 43252;

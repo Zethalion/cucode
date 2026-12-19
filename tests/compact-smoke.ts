@@ -1,3 +1,22 @@
+// Isolated settings home. A smoke that starts cucode in this folder without it
+// restores the developer's own tab strip and session records from ~/.cucode,
+// streams mock replies through them, and writes the result back over their
+// history. CUCODE_HOME moves config, sessions, tabs, logs, memory and the PID
+// registry together, so nothing the run does can touch a real session.
+import { mkdtempSync as __mkHome, rmSync as __rmHome } from "node:fs";
+import { tmpdir as __homeTmp } from "node:os";
+import { join as __homeJoin } from "node:path";
+const __SMOKE_HOME = __mkHome(__homeJoin(__homeTmp(), "cucode-smoke-home-"));
+process.env.CUCODE_HOME = __SMOKE_HOME;
+process.env.USERPROFILE = __SMOKE_HOME;
+process.on("exit", () => {
+  try {
+    __rmHome(__SMOKE_HOME, { recursive: true, force: true });
+  } catch {
+    // A leftover temp home is the temp cleaner's problem, never the test's.
+  }
+});
+
 const encoder = new TextEncoder();
 const PORT = 43208;
 const requests: any[] = [];
@@ -76,18 +95,27 @@ const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const compactionRequest = requests.some((body) =>
   body.messages.some((m: any) => String(m.content ?? "").includes("Conversation to compact")),
 );
-const lastBody = requests[requests.length - 1];
+// The auto-titler fires at turn end, so the most recent request in the log is
+// usually the titler's, not the conversation's: inspect the last CHAT request,
+// or these two checks read a request that never carried the summary at all.
+const isTitler = (body: any) =>
+  body.messages.some((m: any) => String(m.content ?? "").includes("title coding-agent sessions"));
+const lastBody = [...requests].reverse().find((body) => !isTitler(body));
 const hasSummarySystem = (lastBody?.messages ?? []).some(
   (m: any) => m.role === "system" && String(m.content).includes("Earlier conversation summary"),
 );
 const hasAfterPrompt = (lastBody?.messages ?? []).some(
   (m: any) => m.role === "user" && String(m.content) === "after compact",
 );
+const noticeShown = clean.includes("Compaction complete");
 
 console.log("--- checks ---");
 console.log("compaction request sent:", compactionRequest);
 console.log("summary system message present:", hasSummarySystem);
 console.log("after-compact prompt present:", hasAfterPrompt);
-console.log("compaction message shown:", clean.includes("Compaction complete"));
+console.log("compaction message shown:", noticeShown);
 
 export {};
+process.exit(
+  compactionRequest && hasSummarySystem && hasAfterPrompt && noticeShown ? 0 : 1,
+);

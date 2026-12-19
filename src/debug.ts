@@ -17,7 +17,11 @@ export const DEBUG_CHANNELS = [
 
 export type DebugChannel = (typeof DEBUG_CHANNELS)[number];
 
-const DEBUG_DIR = join(homedir(), ".cucode");
+// The settings home is one knob: CUCODE_HOME moves config, sessions, tabs,
+// logs, memory and the PID registry together, so an isolated instance (or a
+// smoke test) really is isolated instead of appending to the developer's own
+// 11 MB actions.log.
+const DEBUG_DIR = join(process.env.CUCODE_HOME || homedir(), ".cucode");
 export const DEBUG_FILE = join(DEBUG_DIR, "debug.log");
 export const ACTION_LOG_FILE = join(DEBUG_DIR, "actions.log");
 

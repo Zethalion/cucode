@@ -191,6 +191,43 @@ export function saveSession(record: SessionRecord): void {
   );
 }
 
+/**
+ * The last pre-compaction copy of a session. Compaction rewrites
+ * `messages` in place and saves immediately, so a compaction that cut too
+ * deep (or lost its summary) otherwise destroys the conversation for good:
+ * the transcript log keeps the visible rows, but no wire history survives.
+ * This side copy is what `/compact restore` reads back.
+ */
+export function sessionSnapshotPath(id: string): string {
+  return join(SESSION_DIR, `${id}.precompact.json`);
+}
+
+export function saveSessionSnapshot(record: SessionRecord): void {
+  ensureSessionDir();
+  try {
+    writeFileSync(
+      sessionSnapshotPath(record.id),
+      JSON.stringify(record, null, 2) + "\n",
+      { encoding: "utf8" },
+    );
+  } catch {
+    // A snapshot is a safety net: failing to write one must never stop the
+    // compaction it protects against.
+  }
+}
+
+export function readSessionSnapshot(id: string): SessionRecord | null {
+  if (!id) return null;
+  try {
+    const parsed = JSON.parse(
+      readFileSync(sessionSnapshotPath(id), "utf8"),
+    ) as Partial<SessionRecord>;
+    return parseSessionRecord(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export function readAllSessions(): SessionRecord[] {
   ensureSessionDir();
 
@@ -308,7 +345,7 @@ export interface TabLayout {
   updatedAt: string;
 }
 
-const TABS_FILE = join(homedir(), ".cucode", "tabs.json");
+const TABS_FILE = join(process.env.CUCODE_HOME || homedir(), ".cucode", "tabs.json");
 
 /** A folder's key in tabs.json: resolved, and case-folded on Windows. */
 export function tabLayoutKey(cwd: string): string {
@@ -354,7 +391,7 @@ export function writeTabLayout(cwd: string, tabs: string[], active: number): voi
   if (tabs.length === 0) delete all[key];
   else all[key] = { tabs, active, updatedAt: new Date().toISOString() };
   try {
-    mkdirSync(join(homedir(), ".cucode"), { recursive: true });
+    mkdirSync(join(process.env.CUCODE_HOME || homedir(), ".cucode"), { recursive: true });
     writeFileSync(TABS_FILE, JSON.stringify(all, null, 2) + "\n", { encoding: "utf8" });
   } catch {
     // Layout persistence is a convenience: a failed write only loses the tab

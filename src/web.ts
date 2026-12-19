@@ -35,6 +35,12 @@ const DEFAULT_PORT = 13370;
 interface WebTurn {
   controller: AbortController;
   steps: number;
+  /**
+   * The summarizer failed during this turn. While set, the step loop stops
+   * asking it again: without this, every step of an over-budget turn paid for
+   * another doomed summary call and another cut.
+   */
+  compactFailed: boolean;
 }
 
 const sessions = new Map<string, SessionRecord>();
@@ -165,27 +171,74 @@ const COMPACT_INSTRUCTION =
   "commands and their outcomes, unresolved questions and the immediate next step. " +
   "Reply with the summary text only, no preamble.";
 
+/**
+ * The transcript the summarizer is sent, capped: the request that asks for
+ * notes has to fit the very window the conversation is being compacted for,
+ * or every large-session compaction ends in the failure path below. Oldest
+ * turns go first, and the model is told where the history was cut.
+ */
+function summarizableHistory(
+  history: ChatMessage[],
+  budgetChars: number,
+): { messages: ChatMessage[]; elided: number } {
+  let from = 0;
+  let chars = history.reduce((n, m) => n + String(m.content ?? "").length, 0);
+  while (chars > budgetChars && from < history.length - 1) {
+    chars -= String(history[from].content ?? "").length;
+    from += 1;
+  }
+  const kept = history.slice(from);
+  if (!from) return { messages: kept, elided: 0 };
+  return {
+    messages: [
+      {
+        role: "system",
+        content:
+          `[${from} older turns elided: the transcript exceeded the summarizer ` +
+          "budget, so the notes start where the history was cut]",
+      } as ChatMessage,
+      ...kept,
+    ],
+    elided: from,
+  };
+}
+
+/** One-line, length-clipped form of a provider error: an HTTP body would
+ *  otherwise bury the chat entry this text lands in. */
+function briefWebReason(reason: string): string {
+  const oneLine = reason.replace(/\s+/g, " ").trim();
+  return oneLine.length > 200 ? `${oneLine.slice(0, 200)}…` : oneLine;
+}
+
 async function compactContext(st: SessionRecord): Promise<void> {
   const before = contextTokensNow(st);
   const head = st.messages[0]?.role === "system" ? [st.messages[0]] : [];
   const history = st.messages.slice(head.length);
+  const trigger = Math.max(1, compactTriggerTokensFor(config));
 
-  // The summarization request carries the whole history, so it can hit the
+  // The summarization request carries the history, so it can hit the
   // provider's context ceiling too. On any failure fall back to dropping
-  // older turns raw: the session must recover rather than stay bricked.
+  // older turns raw: the session must recover rather than stay bricked - but
+  // the drop gets announced inside the conversation, because a cut the model
+  // cannot see is how a session resumes mid-thought with no clue its past is
+  // gone, and then writes that empty state back as the saved session.
   let summary = "";
-  let failed = false;
+  let failure = "";
   try {
+    const transcript = summarizableHistory(
+      history,
+      Math.max(4_000, Math.min(trigger * 4, 200_000)),
+    );
     const res = await streamChat({
       config,
-      messages: [...history, { role: "user", content: COMPACT_INSTRUCTION }],
+      messages: [...transcript.messages, { role: "user", content: COMPACT_INSTRUCTION }],
       tools: [],
       signal: turn?.controller.signal,
     });
     summary = (res.content || res.reasoning).trim();
-  } catch {
+  } catch (error) {
     summary = "";
-    failed = true;
+    failure = (error as Error)?.message || String(error);
   }
 
   // Keep the tail from a user-message boundary so no assistant tool_calls
@@ -193,18 +246,30 @@ async function compactContext(st: SessionRecord): Promise<void> {
   let keepFrom = Math.max(0, history.length - 6);
   while (keepFrom > 0 && history[keepFrom].role !== "user") keepFrom -= 1;
 
-  st.messages = [
-    ...head,
-    ...(summary ? [{ role: "system", content: `[compacting older context]\n${summary}` } as ChatMessage] : []),
-    ...history.slice(keepFrom),
-  ];
+  const marker: ChatMessage[] = summary
+    ? ([{ role: "system", content: `[compacting older context]\n${summary}` }] as ChatMessage[])
+    : keepFrom > 0
+      ? ([{
+          role: "system",
+          content:
+            `[compaction: ${keepFrom} earlier turns were cut from this ` +
+            `conversation without notes (summarizer unavailable: ` +
+            `${briefWebReason(failure)}). The transcript still holds them; ` +
+            "the model no longer sees them. Do not assume the surviving turns " +
+            "are the start of the work.",
+        }] as ChatMessage[])
+      : [];
+
+  st.messages = [...head, ...marker, ...history.slice(keepFrom)];
   enginePrompt.delete(st.id);
   st.tokensUsed = contextTokensNow(st);
+  if (turn && failure) turn.compactFailed = true;
   addEntry(st, {
     kind: "info",
     text:
-      `Context compaction: ${before.toLocaleString("en-US")} -> ${st.tokensUsed.toLocaleString("en-US")} tokens.` +
-      (failed ? " (summary request failed; older turns dropped instead)" : ""),
+      `Context compaction: ${before.toLocaleString("en-US")} request tokens -> ` +
+      `~${st.tokensUsed.toLocaleString("en-US")} estimated tokens kept.` +
+      (failure ? ` Summary request failed: ${briefWebReason(failure)}.` : ""),
   });
 }
 
@@ -216,7 +281,7 @@ async function executeTurn(prompt: string): Promise<void> {
   persist(st);
 
   const controller = new AbortController();
-  turn = { controller, steps: 0 };
+  turn = { controller, steps: 0, compactFailed: false };
   // Same guardrails the TUI loop enforces: the provider here is prone to
   // echoing phantom tool calls after a finished answer, and without these
   // a single reply can burn the whole step budget re-running itself.
@@ -229,7 +294,7 @@ async function executeTurn(prompt: string): Promise<void> {
   try {
     while (turn.steps < limit) {
       turn.steps += 1;
-      if (contextTokensNow(st) > compactTriggerTokensFor(config)) {
+      if (contextTokensNow(st) > compactTriggerTokensFor(config) && !turn.compactFailed) {
         await compactContext(st);
       }
       const requestLength = st.messages.length;

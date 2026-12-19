@@ -3,9 +3,9 @@
 // from main.ts in phase 9 of the main-split refactor, verbatim; every
 // write lands on AppState or moves with the zone, so there are no seams.
 
-import { compactMessages, compactionTriggerTokens, contextTokensGuard } from "./compact";
+import { compactMessages, compactionReport, compactionTriggerTokens, contextTokensGuard } from "./compact";
 import { isShellNotice, parseFileReferences } from "./dispatch";
-import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
+import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import { Config, DEFAULT_MODEL, saveConfig } from "./config";
 import { debugCall } from "./debug";
@@ -553,6 +553,9 @@ export async function runTurn(st: AppState = state): Promise<void> {
   st.prefillSpeed = null;
   st.stepIndex = 0;
   st.requestStartAt = null;
+  // A summarizer that failed last turn gets another chance this turn (and only
+  // one: the guard inside the step loop stops it being retried per step).
+  st.compactFailedAt = 0;
   armSpeedTargets(st);
 
   startSpeedWorker();
@@ -580,28 +583,30 @@ export async function runTurn(st: AppState = state): Promise<void> {
     // calling tools, the context guardrails bite, or the user interrupts.
     while (config.maxSteps <= 0 || steps < config.maxSteps) {
       const triggerTokens = compactionTriggerTokens(config);
-      if (contextTokensGuard(st) > triggerTokens) {
+      if (contextTokensGuard(st) > triggerTokens && !st.compactFailedAt) {
         const before = contextTokensGuard(st);
-        const compacted = await compactMessages(st.messages, config);
-        st.messages = compacted.messages;
+        saveCompactSnapshot(st);
+        const outcome = await compactMessages(st.messages, config);
+        st.messages = outcome.messages;
         st.enginePrompt = undefined;
+        if (outcome.failure) st.compactFailedAt = Date.now();
         memoryReinjectAfterCompact(st);
         st.tokensUsed = estimateContextTokens(st.messages);
         logAction("compact_triggered", {
           before,
           after: st.tokensUsed,
           triggerTokens,
+          dropped: outcome.dropped,
+          failure: outcome.failure || undefined,
         });
         debugCall(config, "compaction", "triggered", {
           before,
           after: st.tokensUsed,
           triggerTokens,
+          dropped: outcome.dropped,
         });
-        showCompactionSummary(st, compacted.summary);
-        chatNote(
-          `Context compaction: ${before.toLocaleString("en-US")} -> ` +
-            `${st.tokensUsed.toLocaleString("en-US")} tokens.`,
-        );
+        showCompactionSummary(st, outcome.summary);
+        chatNote(compactionReport(before, st.tokensUsed, outcome));
       }
 
       const reasoningEntry: Entry = { kind: "reasoning", text: "", t: Date.now() };

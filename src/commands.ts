@@ -5,7 +5,7 @@
 
 import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, logAction, memoryChanged, memorySavedThisSession, saveCurrentSession, startNewSession, state, systemPromptText } from "./sessions";
+import { applySystemPrompt, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, systemPromptText } from "./sessions";
 import { estimateContextTokens } from "./api";
 import { existsSync } from "node:fs";
 import { CONFIG_FILE, configFileProblem, loadConfig, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
@@ -61,6 +61,7 @@ export function handleSlash(line: string): void {
           "  /outside strict|allow  allow or reject paths outside workspace",
           "  /retries <n>       provider retry count",
           "  /compact           compact the conversation now",
+          "  /compact restore   put back the history the last compaction cut",
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
           "  /undo [n]        no n: pick a point to rewind to (f forks there); n: roll back n turns",
@@ -559,9 +560,29 @@ export function handleSlash(line: string): void {
       }
       return;
 
-    case "compact":
+    case "compact": {
+      // `/compact restore` puts the wire history back from the copy taken
+      // just before the last compaction cut it: a compaction whose summarizer
+      // failed used to delete turns with nothing written down, and the cut
+      // became the saved session (the transcript log keeps the visible rows,
+      // the model context did not).
+      if (rest.trim() === "restore") {
+        if (state.streaming || state.compacting) {
+          info("Cannot restore the conversation mid-turn; press Esc first.");
+        } else if (restoreCompactSnapshot()) {
+          info("Conversation restored from the pre-compaction snapshot.");
+          drawNow();
+        } else {
+          info(
+            "No pre-compaction snapshot for this session: no compaction has " +
+              "cut it yet.",
+          );
+        }
+        return;
+      }
       void compactNow();
       return;
+    }
 
     case "compactcfg": {
       const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();

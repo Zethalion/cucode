@@ -46,7 +46,10 @@ const ownSpawns = new Set<number>();
 let ownLineage: number[] = [];
 
 function pidDir(): string {
-  return process.env.CUCODE_PID_DIR || join(homedir(), ".cucode", "pids");
+  return (
+    process.env.CUCODE_PID_DIR ||
+    join(process.env.CUCODE_HOME || homedir(), ".cucode", "pids")
+  );
 }
 
 function recordPath(pid: number): string {

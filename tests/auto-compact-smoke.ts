@@ -1,3 +1,22 @@
+// Isolated settings home. A smoke that starts cucode in this folder without it
+// restores the developer's own tab strip and session records from ~/.cucode,
+// streams mock replies through them, and writes the result back over their
+// history. CUCODE_HOME moves config, sessions, tabs, logs, memory and the PID
+// registry together, so nothing the run does can touch a real session.
+import { mkdtempSync as __mkHome, rmSync as __rmHome } from "node:fs";
+import { tmpdir as __homeTmp } from "node:os";
+import { join as __homeJoin } from "node:path";
+const __SMOKE_HOME = __mkHome(__homeJoin(__homeTmp(), "cucode-smoke-home-"));
+process.env.CUCODE_HOME = __SMOKE_HOME;
+process.env.USERPROFILE = __SMOKE_HOME;
+process.on("exit", () => {
+  try {
+    __rmHome(__SMOKE_HOME, { recursive: true, force: true });
+  } catch {
+    // A leftover temp home is the temp cleaner's problem, never the test's.
+  }
+});
+
 const encoder = new TextEncoder();
 const PORT = 43209;
 const requests: any[] = [];
@@ -43,7 +62,12 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
     ...process.env,
     CUCODE_PROVIDER_URL: `http://127.0.0.1:${PORT}/v1`,
     CUCODE_MODEL: "mock-model",
-    CUCODE_MAX_CONTEXT: "4096",
+    // A window small enough that the trigger is real rather than nominal:
+    // at 2% of 4,096 the edge sits at 81 tokens, above what two short prompts
+    // estimate in a clean settings home, so the auto path used to never fire
+    // and every check below printed "false" without failing anything.
+    CUCODE_MAX_CONTEXT: "512",
+    CUCODE_CONTEXT_RESERVE: "64",
     CUCODE_COMPACT_TRIGGER_PERCENT: "2",
     CUCODE_COMPACT_KEEP_TOKENS: "5",
   },
@@ -71,14 +95,20 @@ const compactionRequests = requests.filter((body) =>
   body.messages.some((m: any) => String(m.content ?? "").includes("Conversation to compact")),
 ).length;
 
-const lastBody = requests[requests.length - 1];
+// Same trap as compact-smoke: the auto-titler's request is the newest one in
+// the log, and it never carries the summary system message.
+const isTitler = (body: any) =>
+  body.messages.some((m: any) => String(m.content ?? "").includes("title coding-agent sessions"));
+const lastBody = [...requests].reverse().find((body) => !isTitler(body));
 const hasSummarySystem = (lastBody?.messages ?? []).some(
   (m: any) => m.role === "system" && String(m.content).includes("Earlier conversation summary"),
 );
+const noticeShown = clean.includes("Context compaction");
 
 console.log("--- checks ---");
 console.log("automatic compaction requests:", compactionRequests > 0);
 console.log("summary system in next request:", hasSummarySystem);
-console.log("compaction message shown:", clean.includes("Context compaction"));
+console.log("compaction message shown:", noticeShown);
 
 export {};
+process.exit(compactionRequests > 0 && hasSummarySystem && noticeShown ? 0 : 1);

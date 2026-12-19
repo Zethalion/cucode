@@ -11,7 +11,7 @@ import { setPendingClick, setSelection } from "./input";
 import { MemoryRow, getMemory, listMemories, renderMemoryBlock, setMemorySource } from "./memory";
 import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
-import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readTabLayout, saveSession, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
+import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
@@ -69,6 +69,7 @@ export function createState(name?: string): AppState {
     entriesRev: 0,
     pagedBase: 0,
     compacting: false,
+    compactFailedAt: 0,
     escPending: false,
     pendingShell: [],
     jobView: null,
@@ -317,6 +318,11 @@ export function memoryChanged(summary: string, detail?: unknown): void {
 }
 
 export function saveCurrentSession(st: AppState = state): void {
+  saveSession(sessionRecordFor(st));
+}
+
+/** The session record exactly as it would be written now, without writing it. */
+export function sessionRecordFor(st: AppState = state): SessionRecord {
   const updatedAt = new Date().toISOString();
   const record: SessionRecord = {
     id: st.session.id,
@@ -338,7 +344,39 @@ export function saveCurrentSession(st: AppState = state): void {
   };
 
   st.session.updatedAt = updatedAt;
-  saveSession(record);
+  return record;
+}
+
+/**
+ * Copy the live record to the pre-compaction snapshot path (see
+ * session.sessionSnapshotPath) just before a compaction rewrites the message
+ * window. Compaction saves immediately, so without this the cut becomes the
+ * durable session and the deleted wire history is unrecoverable.
+ */
+export function saveCompactSnapshot(st: AppState = state): void {
+  saveSessionSnapshot(sessionRecordFor(st));
+}
+
+/**
+ * `/compact restore`: put the wire history back from the pre-compaction copy.
+ * Only `messages` rewinds: the transcript window and its paging offsets keep
+ * running forward, because the append-only entry log was never trimmed by the
+ * compaction, so rewinding those rows too would print them twice.
+ */
+export function restoreCompactSnapshot(st: AppState = state): boolean {
+  if (st.streaming || st.compacting) return false;
+  const snapshot = readSessionSnapshot(st.session.id);
+  if (!snapshot) return false;
+  st.messages = snapshot.messages.length
+    ? snapshot.messages
+    : [{ role: "system", content: config.systemPrompt }];
+  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.tokensUsed = estimateContextTokens(st.messages);
+  st.enginePrompt = undefined;
+  st.compactFailedAt = 0;
+  saveCurrentSession(st);
+  logAction("compact_restore", { id: st.session.id, messages: st.messages.length });
+  return true;
 }
 
 // Debounced session saves. Turn boundaries, memory changes, and config

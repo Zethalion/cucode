@@ -1,6 +1,25 @@
 // Paste smoke: a bracketed multi-line paste must land in the input box as a
 // single block (no per-line submit), and Enter then sends it as ONE message
 // with the newlines preserved.
+// Isolated settings home. A smoke that starts cucode in this folder without it
+// restores the developer's own tab strip and session records from ~/.cucode,
+// streams mock replies through them, and writes the result back over their
+// history. CUCODE_HOME moves config, sessions, tabs, logs, memory and the PID
+// registry together, so nothing the run does can touch a real session.
+import { mkdtempSync as __mkHome, rmSync as __rmHome } from "node:fs";
+import { tmpdir as __homeTmp } from "node:os";
+import { join as __homeJoin } from "node:path";
+const __SMOKE_HOME = __mkHome(__homeJoin(__homeTmp(), "cucode-smoke-home-"));
+process.env.CUCODE_HOME = __SMOKE_HOME;
+process.env.USERPROFILE = __SMOKE_HOME;
+process.on("exit", () => {
+  try {
+    __rmHome(__SMOKE_HOME, { recursive: true, force: true });
+  } catch {
+    // A leftover temp home is the temp cleaner's problem, never the test's.
+  }
+});
+
 const encoder = new TextEncoder();
 const PORT = 43255;
 let lastBody: any = null;
