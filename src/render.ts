@@ -63,6 +63,8 @@ export function clearStatusNote(): void {
 // Last cursor style written to the terminal, so drawNow only re-emits the
 // DECSCUSR/OSC sequences when the mode actually flips.
 export let lastCursorStyle = "";
+/** Re-emit the terminal cursor shape after a screen switch resets it. */
+export function resetCursorStyle(): void { lastCursorStyle = ""; }
 export let renderTimer: ReturnType<typeof setTimeout> | null = null;
 export let lastLines: string[] = [];
 export let lastRows = 0;
@@ -236,9 +238,14 @@ export function maybeEvict(): void {
 
 /**
  * Page older history back into memory from the append-only entry log.
- * Returns the number of lines added above the current window.
+ * `linesNeeded` sizes the read to what the scroll asks for: the in-memory
+ * window is a sliding buffer, it grows only as far as the view moves, so
+ * newly paged rows land exactly where the user is scrolling instead of
+ * shoving the visible content around in a 500-line batch. The default keeps
+ * the whole-batch behavior for callers that want it. Returns the number of
+ * lines added above the current window.
  */
-export function loadOlderEntries(): number {
+export function loadOlderEntries(linesNeeded: number = PAGING_BATCH_LINES): number {
   if (state.pagedBase <= 0) return 0;
   const log = readSessionEntries(state.session.id);
   const to = Math.min(state.pagedBase, log.length);
@@ -250,7 +257,7 @@ export function loadOlderEntries(): number {
   let from = to;
   let addedLines = 0;
   const batch: Entry[] = [];
-  while (from > 0 && addedLines < PAGING_BATCH_LINES) {
+  while (from > 0 && addedLines < linesNeeded) {
     const entry = log[from - 1];
     if (!entry) break;
     batch.unshift(entry);
@@ -278,7 +285,11 @@ export function scrollUp(delta: number): void {
     return;
   }
   if (state.scrollOffset + delta > max && state.pagedBase > 0) {
-    const added = loadOlderEntries();
+    // Sliding window: read exactly the lines the scroll needs beyond the
+    // current top, so the buffer's edge slides by the same amount the view
+    // moves and the visible rows never jump. A ctrl-home press (delta
+    // MAX_SAFE_INTEGER) slides straight to the oldest entry.
+    const added = loadOlderEntries(state.scrollOffset + delta - max);
     if (added > 0) {
       state.scrollOffset = Math.min(maxScrollOffset(), max + delta);
       drawNow();
@@ -480,6 +491,7 @@ export function drawNow(): void {
     cols: c,
     rows: r,
     config,
+    mode: state.mode,
     entries: pane ? pane.entries : state.entries,
     input: state.input,
     cursor: state.cursor,
@@ -512,6 +524,7 @@ export function drawNow(): void {
     queueCount: state.queue.length,
     queued: state.queue.length ? state.queue.join("\n") : null,
     confirm: state.confirm?.prompt ?? null,
+    confirmChoices: state.confirm?.choices ?? null,
     filePopup: state.filePopup,
     suggestions: state.filePopup ? null : state.suggestions,
     transcript: screenTranscript.render,

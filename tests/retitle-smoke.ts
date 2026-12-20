@@ -30,12 +30,16 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("x", { status: 404 });
     const body = await req.json();
-    const isTitle = String(body.messages?.[0]?.content ?? "").startsWith(
+    const isTitle = String(body.messages?.at(-1)?.content ?? "").startsWith(
       "You title coding-agent sessions",
     );
     if (isTitle) {
       titleCount += 1;
-      titleRequests.push(String(body.messages?.[1]?.content ?? ""));
+      titleRequests.push(
+        String(
+          (body.messages ?? []).map((m: any) => String(m.content ?? "")).join("\n"),
+        ),
+      );
       const title = titleCount === 1 ? TITLE1 : TITLE2;
       return sse([
         `data: {"choices":[{"index":0,"delta":{"content":"${title}"}}]}`,

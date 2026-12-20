@@ -13,6 +13,7 @@ import {
   previewScale,
 } from "./graphics";
 import type { Config, DiffMode } from "./config";
+import { modeIndicator, type AgentMode } from "./mode";
 import type { DiffRow } from "./diff";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -47,6 +48,8 @@ export interface ClickRegion {
   entryIndex: number;
   /** Set on the status row's tok/s segment: clicking toggles live/avg. */
   speedToggle?: boolean;
+  /** Set on the status row's mode segment: clicking toggles plan/build. */
+  modeToggle?: boolean;
   /** Set on the status row's ctx segment: clicking opens the stats window. */
   ctxStats?: boolean;
   /** True on the stats window's own rows: clicks inside stay inert. */
@@ -259,6 +262,8 @@ export interface ScreenState {
   cols: number;
   rows: number;
   config: Config;
+  /** Agent mode shown in the status bar: plan (read-only) or build. */
+  mode?: AgentMode;
   entries: Entry[];
   input: string;
   cursor: number;
@@ -284,6 +289,9 @@ export interface ScreenState {
    * ones stay listed (tab open) until the user closes their tab. */
   jobs?: { id: number; command: string; tail: string; elapsedS: number; done?: boolean; queued?: boolean }[];
   confirm: string | null;
+  /** Answer suffix for the confirm box; defaults to " [y/N] ". Prompts with a
+   *  third answer (a workspace-boundary write) carry their own. */
+  confirmChoices?: string | null;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
   /**
@@ -1688,11 +1696,13 @@ export function statusSegments(state: ScreenState): {
   speed: string;
   ctx: string;
   shell: string;
+  mode: string;
 } {
   return {
     speed: speedSegmentText(state),
     ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
     shell: state.config.shell === "bash" ? "bash (git)" : "pwsh",
+    mode: modeIndicator(state.mode ?? "build"),
   };
 }
 
@@ -1819,25 +1829,33 @@ function paintRange(base: string, start: number, width: number, cells: string): 
 function renderStatus(
   state: ScreenState,
   cols: number,
-  segs?: { speed: string; ctx: string; shell: string },
+  segs?: { speed: string; ctx: string; shell: string; mode: string },
 ): string {
-  const { speed, ctx, shell } = segs ?? statusSegments(state);
+  const { speed, ctx, shell, mode: modeText } = segs ?? statusSegments(state);
+  const agentMode = state.mode ?? "build";
+  // Distinct indicator per mode: cyan bold for plan (read-only), green bold
+  // for build (read-write). The trailing 90m keeps the separators dim after
+  // the colored text resets.
+  const modeStyled =
+    agentMode === "plan"
+      ? `\x1b[36;1m${modeText}${RESET}\x1b[90m`
+      : `\x1b[32;1m${modeText}${RESET}\x1b[90m`;
   // While a turn is streaming or background shell jobs are still running, the
-  // mode slot shows an animated spinner (yellow) so activity is visible at a
-  // glance even when the transcript is quiet.
+  // activity slot shows an animated spinner (yellow) so activity is visible at
+  // a glance even when the transcript is quiet.
   const jobs = state.activeJobs ?? 0;
   const busy = state.streaming || jobs > 0;
   const frame = spinnerFrame();
   const label = state.streaming ? "streaming" : jobs > 0 ? "working" : "idle";
   const bgSuffix = jobs > 0 ? ` · ${jobs} bg` : "";
-  const mode = busy ? `${frame} ${label}${bgSuffix}` : "idle";
-  const modeStyled = busy
+  const activity = busy ? `${frame} ${label}${bgSuffix}` : "idle";
+  const activityStyled = busy
     ? `\x1b[33m${frame}${RESET}\x1b[90m ${label}${bgSuffix}`
     : "idle";
   const scroll = state.scrollOffset > 0 ? `  ·  ↑${state.scrollOffset}` : "";
   const queue = state.queueCount > 0 ? `  ·  queue ${state.queueCount}` : "";
-  const base = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${mode}${scroll}${queue}`;
-  const baseStyled = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${modeStyled}${scroll}${queue}`;
+  const base = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${modeText}  ·  ${activity}${scroll}${queue}`;
+  const baseStyled = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${modeStyled}  ·  ${activityStyled}${scroll}${queue}`;
   const note = state.statusNote?.trim();
   if (!note) {
     return displayWidth(base) > cols
@@ -3226,14 +3244,11 @@ export function renderScreen(state: ScreenState): {
   const popupLines = state.filePopup
     ? renderFilePopup(state.filePopup, cols, rows)
     : (suggestionPopup?.lines ?? []);
+  const confirmAsk = state.confirm
+    ? `? ${state.confirm}${state.confirmChoices ?? " [y/N] "} `
+    : "";
   const inputBox = state.confirm
-    ? renderInputBox(
-        `? ${state.confirm} [y/N] `,
-        `? ${state.confirm} [y/N] `.length,
-        cols,
-        rows,
-        "",
-      )
+    ? renderInputBox(confirmAsk, confirmAsk.length, cols, rows, "")
     : renderInputBox(
         state.input,
         state.cursor,
@@ -3410,6 +3425,16 @@ export function renderScreen(state: ScreenState): {
       xEnd: shellStart + displayWidth(segs.shell),
       entryIndex: -1,
       shellPick: true,
+    });
+    // The mode indicator is a toggle button: clicking flips plan/build.
+    const modeStart = shellStart + displayWidth(segs.shell) + sep;
+    clickRegions.push({
+      start: row,
+      end: row,
+      xStart: modeStart,
+      xEnd: modeStart + displayWidth(segs.mode),
+      entryIndex: -1,
+      modeToggle: true,
     });
   }
 

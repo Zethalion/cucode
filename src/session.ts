@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./api";
+import type { AgentMode } from "./mode";
 import type { Entry, SuggestionItem, SuggestionPopupState } from "./ui";
 
 export type { Entry };
@@ -31,6 +32,8 @@ export interface SessionRecord extends SessionMeta {
   queue: string[];
   /** Auto-naming state, persisted so resumed sessions keep titling. */
   titleState?: TitleState;
+  /** Agent mode persisted with the session: plan (read-only) or build. */
+  mode?: AgentMode;
   /**
    * The next-steps popup as it stood when the session was last saved: a box
    * that was still open at close reappears under the restored last response;

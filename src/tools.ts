@@ -1,8 +1,17 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { toolEnabled, type Config, type ShellChoice } from "./config";
+import { AgentMode, isWriteTool, modeAllowsTool, modeDisabledMessage } from "./mode";
 import { startShell, type ShellJob } from "./shell";
 import { MAX_PARALLEL_TASKS } from "./taskpool";
+import {
+  displayPath,
+  grantDirFor,
+  isGranted,
+  isOutside,
+  shellOutsideTargets,
+  type OutsideTarget,
+} from "./workspace";
 
 // How long a shell command may run in the foreground before it is moved to
 // the background so the model keeps working; the output is injected into the
@@ -249,8 +258,10 @@ export const BUILTIN_TOOL_NAMES: string[] = TOOL_DEFINITIONS.map((tool) => tool.
  * settings (config menu, Tools tab). MCP servers bring their own enabled flag,
  * handled where their tools are collected.
  */
-export function enabledToolDefinitions(config: Config) {
-  return TOOL_DEFINITIONS.filter((tool) => toolEnabled(config, tool.function.name));
+export function enabledToolDefinitions(config: Config, mode: AgentMode = "build") {
+  return TOOL_DEFINITIONS.filter(
+    (tool) => toolEnabled(config, tool.function.name) && modeAllowsTool(mode, tool.function.name),
+  );
 }
 
 /** The built-ins a config switches off, in registry order. */
@@ -291,15 +302,75 @@ function parseArguments(raw: string): Record<string, unknown> {
   }
 }
 
-function resolvePath(cwd: string, path: string, config: Config): string {
-  const abs = resolve(cwd, path);
-  if (!config.allowOutsideWorkspace) {
-    const rel = relative(cwd, abs);
-    if (rel.startsWith("..") || isAbsolute(rel)) {
-      throw new Error(`Path is outside the workspace: ${abs} (set /outside allow to permit it)`);
-    }
+function resolvePath(cwd: string, path: string): string {
+  // Reads are not gated: the model may look anywhere on this machine (the turn
+  // loop notes a new outside directory once). Writes go through
+  // authorizeOutside, which asks the user before anything lands outside.
+  return resolve(cwd, path);
+}
+
+/** What the user answers when a write would lands outside the workspace. */
+export type OutsideAnswer = "once" | "always" | "deny";
+
+/**
+ * How a session supplies permission. The TUI wires this to its confirm prompt
+ * and keeps "always" grants on the tab, so they die with it; the web surface
+ * has no approver and leaves `ask` unset, which turns an outside write into a
+ * refusal the model can read.
+ */
+export interface OutsidePolicy {
+  /** Directories the user has already approved for this tab. */
+  grants: readonly string[];
+  /** The prompt itself. `others` counts further outside paths in the same call. */
+  ask?: (req: { tool: string; path: string; how: string; others: number }) => Promise<OutsideAnswer>;
+  /** Records an "always" answer for the target's directory. */
+  grant?: (dir: string) => void;
+}
+
+/**
+ * The workspace gate for one call: inside paths and already-approved
+ * directories pass silently, a new outside directory is asked about once, and a
+ * refusal comes back as words the model can act on rather than a stack trace.
+ */
+export async function authorizeOutside(
+  tool: string,
+  cwd: string,
+  targets: OutsideTarget[],
+  config: Config,
+  outside?: OutsidePolicy,
+): Promise<void> {
+  if (config.allowOutsideWorkspace || targets.length === 0) return;
+  // Inside paths are the whole point of the workspace: they never ask, however
+  // many of them one call names.
+  const fresh = targets.filter(
+    (target) => isOutside(cwd, target.path) && !isGranted(outside?.grants ?? [], target.path),
+  );
+  if (!fresh.length) return;
+  const first = fresh[0];
+  if (!outside?.ask) {
+    throw new Error(
+      `${tool} would touch ${displayPath(cwd, first.path)}, outside the workspace ` +
+        `(${cwd}), and this surface cannot ask the user. Work inside the ` +
+        "workspace, or have the user run /outside allow.",
+    );
   }
-  return abs;
+  const answer = await outside.ask({
+    tool,
+    path: first.path,
+    how: first.how,
+    others: fresh.length - 1,
+  });
+  if (answer === "always") {
+    outside.grant?.(grantDirFor(first.path));
+    return;
+  }
+  if (answer === "deny") {
+    throw new Error(
+      `The user declined this write outside the workspace: ${displayPath(cwd, first.path)} ` +
+        `(${first.how}). Keep the change inside the workspace (${cwd}), or ask the ` +
+        "user to approve that path or run /outside allow.",
+    );
+  }
 }
 
 /**
@@ -307,7 +378,7 @@ function resolvePath(cwd: string, path: string, config: Config): string {
  * Keeps the injected content bounded by the configured tool-output limit.
  */
 export function readFileForPrompt(path: string, config: Config, cwd: string): string {
-  const abs = resolvePath(cwd, path, config);
+  const abs = resolvePath(cwd, path);
   if (isImagePath(abs)) {
     return `[image: ${abs} — shown to the user as a thumbnail in the chat. ${IMAGE_READ_NOTE}]`;
   }
@@ -327,12 +398,20 @@ export async function runTool(
   config: Config,
   cwd: string,
   onShellBackground?: (job: ShellJob) => void,
+  outside?: OutsidePolicy,
+  mode: AgentMode = "build",
 ): Promise<string> {
   // The settings' tool switches apply here too, not just to the tool list: a
   // model that calls a switched-off tool anyway gets words it can act on
   // instead of the tool's real work.
   if (!toolEnabled(config, name)) {
     throw new Error(toolDisabledMessage(name));
+  }
+  // Plan mode is read-only: write tools are refused the same way, so a call
+  // that arrives anyway (a hallucinated name, or a turn built before the
+  // switch) answers in words instead of writing.
+  if (mode === "plan" && isWriteTool(name)) {
+    throw new Error(modeDisabledMessage(name, mode));
   }
   const args = parseArguments(rawArguments);
   const outputLimit = Math.max(200, config.maxToolOutputChars);
@@ -341,7 +420,7 @@ export async function runTool(
     case "read_file": {
       const path = String(args.path ?? "");
       if (!path) throw new Error("read_file requires a path");
-      const abs = resolvePath(cwd, path, config);
+      const abs = resolvePath(cwd, path);
       if (isImagePath(abs)) {
         return await imageReadResult(abs, config, parseImageCrop(args.crop));
       }
@@ -366,7 +445,8 @@ export async function runTool(
       const path = String(args.path ?? "");
       if (!path) throw new Error("write_file requires a path");
       const content = String(args.content ?? "");
-      const abs = resolvePath(cwd, path, config);
+      const abs = resolvePath(cwd, path);
+      await authorizeOutside("write_file", cwd, [{ path: abs, how: "new file" }], config, outside);
       // Snapshot the old version before overwriting: an overwrite is a file
       // edit too, so its diff lands in the result (a brand-new file has no
       // diff — the call box already shows the whole content).
@@ -383,7 +463,8 @@ export async function runTool(
       const replaceAll = Boolean(args.replace_all ?? false);
       if (!path) throw new Error("edit_file requires a path");
       if (!oldString) throw new Error("edit_file requires old_string");
-      const abs = resolvePath(cwd, path, config);
+      const abs = resolvePath(cwd, path);
+      await authorizeOutside("edit_file", cwd, [{ path: abs, how: "edit" }], config, outside);
       const original = await Bun.file(abs).text();
 
       if (!original.includes(oldString)) {
@@ -410,7 +491,7 @@ export async function runTool(
       const pattern = String(args.pattern ?? "**/*");
       const path = String(args.path ?? ".");
       const maxResults = Math.min(Math.max(1, Number(args.max_results ?? 200)), 1_000);
-      const abs = resolvePath(cwd, path, config);
+      const abs = resolvePath(cwd, path);
       const matches = [...new Bun.Glob(pattern).scanSync({ cwd: abs, onlyFiles: true })].slice(0, maxResults);
       return truncate(
         `path: ${abs}\npattern: ${pattern}\n${matches.join("\n") || "(no matches)"}`,
@@ -425,7 +506,7 @@ export async function runTool(
       const fileGlob = String(args.glob ?? "**/*");
       const caseSensitive = args.case_sensitive !== false;
       const maxResults = Math.min(Math.max(1, Number(args.max_results ?? 100)), 500);
-      const abs = resolvePath(cwd, path, config);
+      const abs = resolvePath(cwd, path);
 
       let regex: RegExp;
       try {
@@ -465,6 +546,10 @@ export async function runTool(
       if (!command) throw new Error("shell requires a command");
       const shell: ShellChoice = args.shell === "pwsh" ? "pwsh" : args.shell === "bash" ? "bash" : config.shell;
       const timeout = Number(args.timeout ?? 30_000);
+      // A command that redirects, mutates or moves outside the project needs
+      // the same permission as write_file: the shell is how most accidental
+      // damage leaves the folder the session was called for.
+      await authorizeOutside("shell", cwd, shellOutsideTargets(command, cwd), config, outside);
       const job = startShell(command, shell, cwd, timeout, outputLimit);
       // Fast commands answer inline; anything slower keeps running in the
       // background so the turn never blocks on a build or a watcher.

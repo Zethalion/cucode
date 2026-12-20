@@ -122,9 +122,14 @@ async function runScenario(vision: boolean, imgPath: string) {
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const body = await req.json();
       // Only real agent turns send the tool definitions; the context probe
-      // (GET) and the title/compaction calls (empty tools) must not count.
+      // (GET) must not count. The titler now rides on the full prompt (same
+      // tools), so it is recognised by its tail instruction and answered as
+      // a title, not fed into the tool-call chain.
       if (!Array.isArray(body.tools) || body.tools.length === 0) {
         return new Response("{}", { status: 404 });
+      }
+      if (String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+        return plain();
       }
       chatRequests.push(body);
       const toolMsgs = (body.messages ?? []).filter((m: any) => m.role === "tool").length;

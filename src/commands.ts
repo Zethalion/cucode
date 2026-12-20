@@ -5,7 +5,7 @@
 
 import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, systemPromptText } from "./sessions";
+import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchMode, systemPromptText } from "./sessions";
 import { estimateContextTokens } from "./api";
 import { existsSync } from "node:fs";
 import { CONFIG_FILE, configFileProblem, loadConfig, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
@@ -53,12 +53,14 @@ export function handleSlash(line: string): void {
           "  /think show|hide    show or hide reasoning in the transcript",
           "  /nick <name|reset>  label for your messages in the chat",
           "  /shellmode auto|confirm  shell confirmation mode",
+          "  /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default)",
           "  /maxsteps <n>      max assistant steps per turn",
           "  /maxtoolcalls <n>  max tool calls per turn",
           "  /maxrepeat <n>     max repeated identical tool calls",
           "  /reserve <n>       context reserve tokens",
           "  /toolchars <n>     max tool output characters",
-          "  /outside strict|allow  allow or reject paths outside workspace",
+          "  /outside [status|strict|allow|forget]",
+          "                    writes outside the workspace ask; show or change that",
           "  /retries <n>       provider retry count",
           "  /compact           compact the conversation now",
           "  /compact restore   put back the history the last compaction cut",
@@ -102,6 +104,7 @@ export function handleSlash(line: string): void {
       state.memoryBlockIds = null;
       state.sessionMemoryIds = [];
       state.messages = [{ role: "system", content: systemPromptText(state) }];
+      ensureModeNote(state);
       state.entries = [];
       state.pagedBase = 0;
       clearSessionEntries(state.session.id);
@@ -452,6 +455,20 @@ export function handleSlash(line: string): void {
       return;
     }
 
+    case "mode": {
+      const word = rest.toLowerCase();
+      if (!word) {
+        info(`Current mode: ${state.mode} (${state.mode === "plan" ? "read-only" : "read-write"}).`);
+        return;
+      }
+      if (word !== "plan" && word !== "build") {
+        info("Usage: /mode plan | build");
+        return;
+      }
+      switchMode(state, word === "plan" ? "plan" : "build");
+      return;
+    }
+
     case "shellmode":
       if (!rest) {
         info(`Current shell mode: ${config.shellMode}`);
@@ -534,17 +551,45 @@ export function handleSlash(line: string): void {
       }
       return;
 
-    case "outside":
-      if (!rest) {
-        info(`Current workspace mode: ${config.allowOutsideWorkspace ? "allow" : "strict"}`);
-      } else if (rest === "strict" || rest === "allow") {
-        config.allowOutsideWorkspace = rest === "allow";
+    case "outside": {
+      // The workspace boundary: inside the folder cucode was called for the
+      // model acts freely, and a write outside it asks first. `allow` is the
+      // standing override (no asks at all); `forget` drops the "always" answers
+      // this tab has collected without touching the saved setting.
+      const sub = rest.trim().toLowerCase();
+      if (!sub || sub === "status") {
+        const grants = state.outsideGrants;
+        info(
+          [
+            `workspace mode:  ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
+            `workspace root:  ${process.cwd()}`,
+            `reads outside:   free (each new directory gets one line in the chat)`,
+            `writes outside:  ${config.allowOutsideWorkspace ? "free" : "ask every time"}`,
+            `approved here:   ${grants.length ? grants.join("\n               ") : "none"}`,
+            grants.length
+              ? ""
+              : "answer `a` at a boundary prompt to approve a folder for this tab",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
+      } else if (sub === "strict" || sub === "allow") {
+        config.allowOutsideWorkspace = sub === "allow";
         saveConfig(config);
-        info(`Workspace mode set to ${rest}.`);
+        info(`Workspace mode set to ${sub}.`);
+      } else if (sub === "forget") {
+        const cleared = state.outsideGrants.length;
+        state.outsideGrants.length = 0;
+        info(
+          cleared
+            ? `Forgot ${cleared} approved director${cleared === 1 ? "y" : "ies"} for this tab.`
+            : "This tab has no approved outside folders.",
+        );
       } else {
-        info("Usage: /outside strict | allow");
+        info("Usage: /outside [status | strict | allow | forget]");
       }
       return;
+    }
 
     case "retries":
       if (!rest) {
@@ -1254,6 +1299,7 @@ export function handleSlash(line: string): void {
           `reasoning ctx: ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display: ${config.showReasoning ? "show" : "hide"}`,
           `shell mode: ${config.shellMode}`,
+          `agent mode: ${state.mode} (${state.mode === "plan" ? "read-only" : "read-write"})`,
           `max steps: ${config.maxSteps > 0 ? config.maxSteps : "unlimited"}`,
           `max tool calls: ${config.maxToolCalls > 0 ? config.maxToolCalls : "unlimited"}`,
           `max repeats: ${config.maxRepeatedCalls}`,
@@ -1273,7 +1319,7 @@ export function handleSlash(line: string): void {
       return;
 
     case "tools":
-      info(allToolDefinitions().map((tool) => `  ${tool.function.name} — ${tool.function.description}`).join("\n"));
+      info(allToolDefinitions(state.mode).map((tool) => `  ${tool.function.name} — ${tool.function.description}`).join("\n"));
       return;
 
     default:

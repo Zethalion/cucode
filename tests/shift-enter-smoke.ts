@@ -17,7 +17,7 @@ const server = Bun.serve({
     const msgs = body.messages ?? [];
     // The auto-titler fires its own small call after the turn; it is not a
     // prompt send, so the smoke only counts conversation requests.
-    if (String(msgs[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+    if (String(msgs.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
       const tlines = [
         'data: {"choices":[{"index":0,"delta":{"content":"draft titles"}}]}',
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}',

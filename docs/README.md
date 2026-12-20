@@ -14,7 +14,7 @@ the quick start and this index.
 | [Cross-session memory](memory.md) | The sqlite memory store, the generated `MEMORY.md`, prompt injection, the CLI |
 | [Skills](skills.md) | On-demand instruction packs: the three-state index, folders, file format, the `skill` tool |
 | [MCP tool servers](mcp.md) | Connecting external MCP servers over stdio or HTTP(S), `/mcp`, the MCP menu tab |
-| [Tools and files](tools-and-files.md) | Tool schemas, workspace confinement, `@` file attachments and the match popup |
+| [Tools and files](tools-and-files.md) | Tool schemas, the workspace boundary and its permission prompt, `@` file attachments and the match popup |
 | [Configuration](configuration.md) | Config menu, `config.json`, environment overrides, guardrail defaults |
 | [Context and compaction](context-and-compaction.md) | How a turn runs, reasoning policy, automatic compaction, the DSML leak guard |
 | [Logging](logging.md) | The always-on action log and the debug channels |

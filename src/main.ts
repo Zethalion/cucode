@@ -54,6 +54,7 @@ import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, 
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
+import type { AgentMode } from "./mode";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
   callMcpTool,
@@ -114,7 +115,7 @@ import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runnin
 import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, restoreTabLayout, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
-import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
+import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
 import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpAll, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startContextDetection, startSpeedWorker, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
 import { undoHistory, type UndoTarget } from "./undo";
@@ -253,6 +254,13 @@ interface ConfirmState {
   resolve: (approved: boolean) => void;
   /** Bare Enter counts as approval (n/Y prompts); default is y/N. */
   enterYes?: boolean;
+  /**
+   * Answer suffix shown instead of the default `[y/N]`, for prompts with more
+   * than two answers (a workspace write ask offers once / always / deny).
+   */
+  choices?: string;
+  /** Pressing `a` runs this before approving: the "always" half of an ask. */
+  onAlways?: () => void;
 }
 
 // Session auto-naming state (TitleState, from session.ts): "default" = still
@@ -263,6 +271,8 @@ interface ConfirmState {
 export interface AppState {
   /** Unique id; keys the transcript render cache so tabs never collide. */
   uid: number;
+  /** Agent mode: plan (read-only) or build (read-write); persisted per session. */
+  mode: AgentMode;
   entries: Entry[];
   messages: ChatMessage[];
   tokensUsed: number;
@@ -394,6 +404,15 @@ export interface AppState {
   memoryBlockIds: number[] | null;
   /** Memory ids created during this tab's lifetime, kept out of the block. */
   sessionMemoryIds: number[];
+  /**
+   * Directories the user answered "always" for on this tab, after a write
+   * outside the workspace folder. Tab-scoped on purpose: nothing is written to
+   * config.json, so closing the tab forgets the grant instead of quietly
+   * following the project into the next session.
+   */
+  outsideGrants: string[];
+  /** Outside directories already announced in the chat (reads are free). */
+  outsideNoticed: string[];
 }
 
 // Seam for moved-out code: reassignment of main's live config binding goes

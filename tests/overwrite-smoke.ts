@@ -37,6 +37,14 @@ const plain = () => output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 await wait(1200);
 
 check("insert mode sets bright white block cursor", output.includes("\x1b[1 q") && output.includes("\x1b]12;#FFFFFF"));
+// The alt-screen switch resets terminal cursor style/color, and startup
+// notices (autoBindProfile) drew a frame on the main screen before it; the
+// first alt-screen frame must re-emit the block cursor, not trust the memo.
+const afterAlt = output.slice(output.lastIndexOf("\x1b[?1049h"));
+check(
+  "initial cursor after alt-screen switch is the bright white block",
+  afterAlt.includes("\x1b[1 q") && afterAlt.includes("\x1b]12;#FFFFFF"),
+);
 
 proc.terminal!.write("abc");
 await wait(300);

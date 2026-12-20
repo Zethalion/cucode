@@ -43,7 +43,8 @@ const server = Bun.serve({
     if (req.method !== "POST") return new Response("no", { status: 404 });
     const body = await req.json();
     const first = String(body.messages?.[0]?.content ?? "");
-    if (first.startsWith("You title coding-agent sessions")) {
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("You title coding-agent sessions")) {
       return new Response(
         encoder.encode(
           'data: {"choices":[{"index":0,"delta":{"content":"skill talk"}}]}\n' +

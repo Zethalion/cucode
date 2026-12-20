@@ -4,7 +4,7 @@
 // the three setters are the seams for writes whose owners stay in main.ts
 // (the tab strip clears selections; the scroll offset stays main-side).
 
-import { activeTab, closeTab, logAction, setTabScroll, startNewSession, state, switchTab, tabScroll, tabs } from "./sessions";
+import { activeTab, closeTab, logAction, setTabScroll, startNewSession, state, switchMode, switchTab, tabScroll, tabs } from "./sessions";
 import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
@@ -504,6 +504,12 @@ export function handleTranscriptClick(x: number, y: number): void {
     speedMode = speedMode === "avg" ? "live" : "avg";
     info(speedMode === "live" ? "Speed readout: live (last 2s window)." : "Speed readout: average (whole session).");
     drawNow();
+    return;
+  }
+
+  // The mode indicator is a button: clicking flips plan/build.
+  if (region.modeToggle) {
+    switchMode(state, state.mode === "plan" ? "build" : "plan");
     return;
   }
 

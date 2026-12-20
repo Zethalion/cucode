@@ -40,7 +40,7 @@ const server = Bun.serve({
     const messages = body.messages ?? [];
     // The session titler side-call fires after the first turn; it must not
     // count as a conversation request here.
-    if (String(messages[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+    if (String(messages.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
       return sse([
         'data: {"choices":[{"index":0,"delta":{"content":"titled"}}]}',
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}',

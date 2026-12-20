@@ -29,9 +29,61 @@ Tool calls run in the current workspace. The harness sends tool results back as
 capped by `maxToolOutputChars`, and the turn stops on repeated identical calls or
 too many steps/tool calls, see [Guardrails](configuration.md#guardrails).
 
-Paths outside the workspace are rejected unless `/outside allow` is set. The
-memory tools are the exception: they address the sqlite store in `~/.cucode`, not
-a workspace path.
+### The workspace boundary
+
+cucode was called for one folder, and inside it the model acts freely: no
+prompts, no confirmations, whatever the task needs. Anything it would **write**
+outside that folder stops first and asks:
+
+```text
+? write_file wants to write OUTSIDE the workspace: C:\Users\you\notes\x.md [new file]  [y] once · [a] always this folder · [N] deny
+```
+
+- `y` allows that one call.
+- `a` allows it and every later write into the same folder, for as long as the
+  tab lives. The approval is held on the tab and never written to
+  `config.json`, so closing the tab forgets it instead of quietly following the
+  project into the next session. `/outside forget` drops the list early.
+- `n` or `Esc` refuses: nothing is written, and the model gets a refusal it can
+  act on ("keep the change inside the workspace, or ask the user to approve
+  that path") rather than a stack trace.
+
+**Reads stay free everywhere.** `read_file`, `glob` and `grep` may look anywhere
+on the machine — a session legitimately needs its own `~/.cucode` or a sibling
+checkout — but the first read in a new outside directory prints one line in the
+chat, so outside browsing is never invisible.
+
+The **shell is not a side door**: a command is treated as a write when it
+redirects to a file (`>`, `>>`, `2>`), names a mutating verb (`cp`, `mv`, `rm`,
+`mkdir`, `tee`, `sed -i`, `git worktree add`, …) or an unknown verb plus an
+outside path, or moves the working directory (`cd ..\other`, `git -C ..\other`,
+`tar -C`, `unzip -d`) — after which every relative path in that line lands
+outside too. A command that stays inside runs without a word.
+
+Set `/outside allow` (or `CUCODE_ALLOW_OUTSIDE_WORKSPACE=1`) to switch the
+boundary off for a session; the setting is `allowOutsideWorkspace` on the
+config menu's Behaviour tab. In `cucode web` there is no approver to answer the
+prompt, so an outside write there is refused with the reason and the model
+retries inside the workspace.
+
+The memory tools are exempt from the boundary either way: `remember` and
+`recall` address the sqlite store in `~/.cucode`, not a workspace path, and
+cucode's own session, settings and log files move with it.
+
+## Agent modes
+
+Each tab carries an agent mode (`plan` or `build`, default `build`) shown in the
+status bar in two distinct colours: `PLAN read-only` cyan, `BUILD read-write`
+green. Click the indicator or `/mode plan|build` to switch. In **plan** mode the
+write tools (`write_file`, `edit_file`, `shell`) are neither offered to the model
+nor accepted if a call arrives anyway; read tools and MCP tools stay available.
+**build** mode offers everything.
+
+Switching the mode never rewrites the head system prompt: the KV prefix stays
+byte-identical. Instead a system note at the *tail* of the conversation
+(`Mode changed this session: ...`) is appended or replaced, and re-armed after
+compaction, `/clear`, undo, fork, restore and resume. The mode is saved with the
+session, so a resumed tab comes back in the mode it was left in.
 
 ## Shell
 

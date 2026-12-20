@@ -50,6 +50,11 @@ surfaces at the same instant.
 
 - The server binds `127.0.0.1` only: it is a local tool, not a hosted page.
 - Aborting a turn keeps the partial output, same as `Esc` in the TUI.
-- Tool calls run under the same approval gates the terminal enforces.
+- Tool calls run under the same guardrails the terminal enforces, with one
+  difference: the browser has nobody at a keyboard to answer the workspace
+  boundary prompt, so a write outside the folder cucode was called for is
+  refused there with the reason (the model retries inside the workspace). Run
+  `/outside allow` in the TUI, or set it in `config.json`, when the web session
+  should write outside.
 - The web session is a normal saved session (named `web <timestamp>`): it
   shows up in `/resume` on both surfaces and survives restarts.

@@ -58,6 +58,15 @@ export function handleKey(key: Key): void {
         drawNow();
         return;
       }
+      if (ch === "a" && pending.onAlways) {
+        // "always" on a workspace-boundary ask: record the grant, then allow
+        // this call. The grant lives on the tab, so it is gone when it closes.
+        state.confirm = null;
+        pending.onAlways();
+        pending.resolve(true);
+        drawNow();
+        return;
+      }
       if (ch === "n") {
         state.confirm = null;
         pending.resolve(false);

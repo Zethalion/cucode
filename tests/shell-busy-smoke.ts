@@ -109,8 +109,11 @@ try {
   check("shell result injected at boundary", finalClean.includes("late-output"));
   check("model saw the injected result", finalClean.includes("saw=late"));
 } finally {
-  proc.terminal!.write("/quit\r");
-  try { await proc.exited; } catch {}
+  // Shift+Up above filled the input box with the previous prompt, so "/quit"
+  // typed on top of it would submit "run the slow thing/quit" as a chat prompt
+  // and hang this test. Clear the input first (17 backspaces), then quit.
+  proc.terminal!.write("\x7f".repeat(17) + "/quit\r");
+  await Promise.race([proc.exited, wait(5000).then(() => proc.kill())]);
   server.stop(true);
 }
 

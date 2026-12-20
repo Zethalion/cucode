@@ -48,7 +48,7 @@ const server = Bun.serve({
     const body = await req.json();
     requests.push(body);
 
-    const isTitle = String(body.messages?.[0]?.content ?? "").startsWith(
+    const isTitle = String(body.messages?.at(-1)?.content ?? "").startsWith(
       "You title coding-agent sessions",
     );
     // The titler gets a leading quote + trailing period to prove sanitization.
@@ -95,11 +95,13 @@ server.stop();
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
 const titleRequest = requests.find((body) =>
-  String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions"),
+  String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions"),
 );
 const titleSawFirstPrompt = Boolean(
   titleRequest &&
-    String(titleRequest.messages?.[1]?.content ?? "").includes("please fix the animated spinner"),
+    (titleRequest.messages ?? []).some((m: any) =>
+      String(m.content ?? "").includes("please fix the animated spinner"),
+    ),
 );
 
 // The saved session record on disk must carry the refined title.

@@ -207,10 +207,13 @@ Sessions **auto-name themselves**: the moment the first prompt is submitted,
 the timestamp name is replaced by a short title cut from the prompt (whitespace
 and code fences collapsed, trimmed to a word boundary at 48 characters), so the
 resume picker shows something meaningful right away. After each reply
-completes, a small background model call regenerates the title from the most
-recent conversation, the last 20 exchanges, newest kept when the excerpt is
-capped, into a 2–6 word title (quotes and trailing punctuation stripped,
-capped at 60 characters), so the tab keeps tracking what the session is about.
+completes, a small background model call regenerates the title from the live
+conversation: the request carries the complete prompt - the frozen system head,
+the whole history and the same tool array - with a title instruction appended
+as the last user turn, so the engine continues the conversation and reads only
+that short tail instead of resetting its KV state. The answer becomes a 2–6
+word title (quotes and trailing punctuation stripped, capped at 60 characters),
+so the tab keeps tracking what the session is about.
 A manual
 `/session name <name>`, or an explicit `/new <name>`, wins permanently: it
 stops further renaming, and a rename that lands while the model title is in

@@ -22,8 +22,8 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
-    const first = String(body.messages?.[0]?.content ?? "");
-    if (first.startsWith("You title coding-agent sessions")) {
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("You title coding-agent sessions")) {
       return sse([
         'data: {"choices":[{"index":0,"delta":{"content":"slow ticks"}}]}',
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',

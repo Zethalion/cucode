@@ -4,7 +4,7 @@
 // is the single seam for the two config-invalidation writes left in main.ts.
 
 import { entryClockStamp, submit } from "./dispatch";
-import { createState, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, tabIsEmpty } from "./sessions";
+import { createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, tabIsEmpty } from "./sessions";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import { redactSecrets } from "./redact";
@@ -327,6 +327,7 @@ export function performUndo(target: UndoTarget, turns: number): void {
   const dropped = state.entries.length - target.entryIndex;
   state.entries = state.entries.slice(0, target.entryIndex);
   state.messages = state.messages.slice(0, target.messageIndex);
+  ensureModeNote(state);
   seedSessionEntries(
     state.session.id,
     readSessionEntries(state.session.id).slice(0, -dropped),
@@ -409,6 +410,8 @@ export function forkUndoPopup(): void {
   const fork = createState(`${stripControls(state.session.name)} (fork)`);
   fork.entries = state.entries.slice(0, picked.entryIndex);
   fork.messages = state.messages.slice(0, picked.messageIndex);
+  fork.mode = state.mode;
+  ensureModeNote(fork);
   seedSessionEntries(fork.session.id, fork.entries);
   fork.tokensUsed = estimateContextTokens(fork.messages);
   fork.input = picked.prompt;

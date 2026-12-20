@@ -41,7 +41,7 @@ const server = Bun.serve({
     const body = await req.json();
     // Session auto-naming fires a small titler call after the first turn;
     // it must not masquerade as the prompt request under test.
-    if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+    if (!String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
       lastBody = body;
     }
     return sse([

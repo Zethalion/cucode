@@ -309,7 +309,7 @@ list and what is active: bound, armed (undecided), or opted out.
 | `/retries` | 2 | Retry HTTP 429/5xx provider responses |
 | Compact trigger | 80 | Automatic compaction trigger, as a percentage of max context |
 | Compact keep | 8192 | Tokens of recent conversation to keep after compaction |
-| `/outside` | strict | Reject paths outside the workspace |
+| `/outside` | strict | Writes outside the workspace ask first (`allow` turns the boundary off; reads stay free) |
 | `/shellmode` | auto | `confirm` asks before every shell command |
 | Memory inject | on | Put cross-session memory into the system prompt |
 | Memory chars | 4000 | Character budget for the injected memory block |

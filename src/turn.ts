@@ -26,8 +26,9 @@ import { KILL_VERB_RE, ProtectedTargets, ShellJob, ancestorChain, findListeningP
 import { TOOL_SLOTS } from "./taskpool";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startSpeedWorker, stopSpeedWorker } from "./telemetry";
 import { stripControls, trimReasoningForContext } from "./text";
-import { readFileForPrompt, runTool } from "./tools";
+import { readFileForPrompt, runTool, type OutsideAnswer, type OutsidePolicy } from "./tools";
 import { Entry, formatToolCall } from "./ui";
+import { displayPath, grantDirFor, isOutside } from "./workspace";
 import type { AppState } from "./main";
 import { chatNote, config, info, start, startModelDetection } from "./main";
 import { resolve as resolvePath } from "node:path";
@@ -48,6 +49,11 @@ export function submitPrompt(text: string, st: AppState = state): void {
   st.suggestions = null;
 
   for (const ref of refs) {
+    // An `@` reference reads wherever the user pointed it: free, but said out
+    // loud the first time it lands in a directory outside the workspace, so an
+    // attachment from someone else's folder is never a silent act.
+    const attachNote = outsideReadNotice(st, process.cwd(), ref.path);
+    if (attachNote) addEntry({ kind: "info", text: attachNote }, st);
     try {
       if (isImagePath(ref.path)) {
         const abs = resolvePath(process.cwd(), ref.path);
@@ -461,6 +467,97 @@ export function askConfirmation(
 }
 
 /**
+ * The workspace boundary ask. cucode was called for one folder, and inside it
+ * the model acts freely; a write that would land outside that folder stops
+ * here until the user says otherwise. `y` allows this call, `a` allows it and
+ * every later write into the same directory for as long as the tab lives, and
+ * `n`/Esc refuses, which hands the model a refusal it can act on.
+ */
+export function askOutsideWrite(
+  st: AppState,
+  cwd: string,
+  req: { tool: string; path: string; how: string; others: number },
+): Promise<OutsideAnswer> {
+  const where = displayPath(cwd, req.path);
+  const more = req.others > 0 ? ` (+${req.others} more outside)` : "";
+  return new Promise((resolveAnswer) => {
+    let always = false;
+    st.confirm = {
+      prompt:
+        `${req.tool} wants to write OUTSIDE the workspace: ${where} ` +
+        `[${req.how}]${more}`,
+      choices: " [y] once · [a] always this folder · [N] deny ",
+      onAlways: () => {
+        always = true;
+      },
+      resolve: (approved) =>
+        resolveAnswer(approved ? (always ? "always" : "once") : "deny"),
+    };
+    drawNow();
+  });
+}
+
+/**
+ * A tool round runs its calls in parallel, but the confirm surface holds one
+ * question at a time: two boundary asks at once would overwrite each other and
+ * strand a promise. Boundary questions therefore queue behind each other.
+ */
+let outsideAskQueue: Promise<unknown> = Promise.resolve();
+function queueOutsideAsk<T>(ask: () => Promise<T>): Promise<T> {
+  const running = outsideAskQueue.then(ask, ask);
+  outsideAskQueue = running.then(
+    () => undefined,
+    () => undefined,
+  );
+  return running;
+}
+
+/** The permission source runTool uses for this tab. */
+export function outsidePolicyFor(st: AppState): OutsidePolicy {
+  const cwd = process.cwd();
+  return {
+    // Same array reference throughout the tab's life, so an "always" answer is
+    // visible to the calls that follow it in the same tool round.
+    grants: st.outsideGrants,
+    ask: (req) => queueOutsideAsk(() => askOutsideWrite(st, cwd, req)),
+    grant: (dir) => {
+      if (st.outsideGrants.includes(dir)) return;
+      st.outsideGrants.push(dir);
+      logAction("outside_grant", { dir: displayPath(cwd, dir) });
+      // Say why the next writes there arrive without a question: an
+      // unannounced approval reads like the boundary quietly stopped working.
+      chatNote(
+        `writes to ${displayPath(cwd, dir)} approved for this tab ` +
+          "(/outside forget takes it back)",
+        st,
+      );
+    },
+  };
+}
+
+/**
+ * Reads outside the folder are free but not invisible: the first time a tab
+ * reads in a new outside directory, one chat line says so. Null when there is
+ * nothing to report (inside path, already announced, or /outside allow).
+ */
+export function outsideReadNotice(
+  st: AppState,
+  cwd: string,
+  rawPath: string,
+): string | null {
+  if (config.allowOutsideWorkspace) return null;
+  const abs = resolvePath(cwd, rawPath);
+  if (!isOutside(cwd, abs)) return null;
+  const dir = grantDirFor(abs);
+  if (st.outsideNoticed.includes(dir)) return null;
+  st.outsideNoticed.push(dir);
+  return (
+    `reading outside the workspace: ${displayPath(cwd, abs)} ` +
+    "(reads are free; writes there still ask)"
+  );
+}
+
+/**
  * Ask which model the provider actually serves and, when it disagrees with
  * the configured id, block the turn on that fact. A local engine behind the
  * same URL can be swapped between turns (a strata/llama-server restart
@@ -626,7 +723,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
         provider: config.providerUrl,
         model: config.model,
         messages: st.messages.length,
-        tools: allToolDefinitions().length,
+        tools: allToolDefinitions(st.mode).length,
       });
 
       // Snapshot the request size so the status bar's ctx readout can grow
@@ -657,7 +754,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
       result = await streamChat({
         config,
         messages: st.messages,
-        tools: allToolDefinitions(),
+        tools: allToolDefinitions(st.mode),
         signal: controller.signal,
         onNotice: (message) => info(message),
         onContent: (chunk) => {
@@ -900,6 +997,14 @@ export async function runTurn(st: AppState = state): Promise<void> {
         }
         const callPath = parseToolArguments(args).path;
         const callFilePath = typeof callPath === "string" ? callPath : undefined;
+        // Reads outside the folder are free, but the user sees them once per new
+        // directory: silent wandering into other projects is its own surprise.
+        const outsideNote =
+          call.function.name === "read_file" ||
+          call.function.name === "glob" ||
+          call.function.name === "grep"
+            ? outsideReadNotice(st, process.cwd(), callFilePath ?? ".")
+            : null;
         // Every tool result renders as a collapsed box (like read_file) that
         // the user expands/collapses with a left click.
         const resultImage =
@@ -919,6 +1024,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
           call.function.name === "edit_file" || call.function.name === "write_file"
             ? splitDiffBlock(output)
             : null;
+        if (outsideNote) addEntry({ kind: "info", text: outsideNote });
         addEntry({
           kind: "tool",
           text: diffSplit ? diffSplit.head : output,
@@ -1045,6 +1151,8 @@ export async function runTurn(st: AppState = state): Promise<void> {
                     config,
                     process.cwd(),
                     (job) => onShellBackgrounded(job, st),
+                    outsidePolicyFor(st),
+                    st.mode,
                   );
             } catch (error) {
               return `Tool error: ${(error as Error).message}`;

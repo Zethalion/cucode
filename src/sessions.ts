@@ -13,8 +13,10 @@ import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
 import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
+import { AgentMode, ensureModeNoteMessages, normalizeMode } from "./mode";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
+import { allToolDefinitions } from "./menu";
 import { killShellJob, shellJobs } from "./turn";
 import { TabInfo, shellJobLabel, tabWindow } from "./ui";
 import type { AppState } from "./main";
@@ -27,6 +29,7 @@ export let nextTabUid = 1;
 export function createState(name?: string): AppState {
   const st: AppState = {
     uid: nextTabUid++,
+    mode: "build",
     entries: [],
     messages: [{ role: "system", content: config.systemPrompt }],
     tokensUsed: 0,
@@ -79,6 +82,8 @@ export function createState(name?: string): AppState {
     titleAtExchanges: 0,
     memoryBlockIds: null,
     sessionMemoryIds: [],
+    outsideGrants: [],
+    outsideNoticed: [],
   };
   st.tokensUsed = estimateContextTokens(st.messages);
   return st;
@@ -271,6 +276,39 @@ export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 
+/**
+ * Keep the tail mode note in sync with the tab's mode without touching the
+ * head system prompt. Build mode with no note ever appended is the default
+ * state and needs nothing; plan mode always carries a note, and a stale note
+ * from an earlier mode is replaced by the current one (a repeated switch
+ * replaces the tail note instead of stacking another).
+ */
+export function ensureModeNote(st: AppState = state): void {
+  if (ensureModeNoteMessages(st.messages, st.mode)) {
+    st.tokensUsed = estimateContextTokens(st.messages);
+  }
+}
+
+/**
+ * Switch this tab between plan (read-only) and build (read-write). The head
+ * system prompt is never rewritten — the provider's cached prefix stays
+ * byte-identical — and the model learns of the mode from a system message
+ * appended at the end of the conversation instead. The mode is saved with the
+ * session so a resume keeps it.
+ */
+export function switchMode(st: AppState = state, mode: AgentMode): void {
+  if (st.mode === mode) {
+    info(`Mode already ${mode} (${mode === "plan" ? "read-only" : "read-write"}).`);
+    return;
+  }
+  st.mode = mode;
+  ensureModeNote(st);
+  logAction("mode_switch", { mode });
+  saveCurrentSession(st);
+  info(`Mode switched to ${mode} (${mode === "plan" ? "read-only" : "read-write"}).`);
+  drawNow();
+}
+
 /** Re-arm the memory injection after a compaction (manual or automatic). */
 export function memoryReinjectAfterCompact(st: AppState): void {
   // The conversation was just rewritten, so the prefix cache is gone
@@ -280,6 +318,7 @@ export function memoryReinjectAfterCompact(st: AppState): void {
   // conversation, where the summary rewrite would otherwise have eaten
   // them.
   applySystemPrompt(st, true);
+  ensureModeNote(st);
   const notes = st.sessionMemoryIds
     .map((id) => getMemory(id))
     .filter((row): row is MemoryRow => row !== null)
@@ -340,6 +379,7 @@ export function sessionRecordFor(st: AppState = state): SessionRecord {
     history: st.history,
     queue: st.queue,
     titleState: st.titleState,
+    mode: st.mode,
     suggestions: st.suggestions,
   };
 
@@ -371,6 +411,7 @@ export function restoreCompactSnapshot(st: AppState = state): boolean {
     ? snapshot.messages
     : [{ role: "system", content: config.systemPrompt }];
   st.messages[0] = { role: "system", content: systemPromptText(st) };
+  ensureModeNote(st);
   st.tokensUsed = estimateContextTokens(st.messages);
   st.enginePrompt = undefined;
   st.compactFailedAt = 0;
@@ -433,6 +474,8 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
   st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.mode = normalizeMode(record.mode);
+  ensureModeNote(st);
   if (st === state) setMemorySource(record.name);
   st.entries = record.entries;
   st.pagedBase = record.pagedBase ?? 0;
@@ -494,25 +537,29 @@ export function refineSessionTitle(st: AppState = state): void {
 
   const sessionId = st.session.id;
   const expectedName = st.session.name;
-  const excerpt = titleExcerpt(st.messages, 20);
+  // The titler rides on top of the complete live prompt instead of opening a
+  // conversation of its own. Tools render into a DeepSeek system-prompt head,
+  // so a separate titler prompt (own system text, empty tools) changed the
+  // head and dropped the engine's conversation state - the next turn then
+  // re-read the whole prompt. Same frozen head, same messages, same tools,
+  // and the title instruction appended as the last user turn: the engine
+  // continues the conversation and reads only that small tail.
+  const live = st.messages.slice();
+  const tools = allToolDefinitions(st.mode);
   void (async () => {
     try {
       const result = await streamChat({
         config,
         messages: [
-          {
-            role: "system",
-            content:
-              "You title coding-agent sessions. Reply with ONLY a short title: " +
-              "2-6 words, lowercase, no quotes, no trailing punctuation.",
-          },
+          ...live,
           {
             role: "user",
             content:
-              `Recent conversation (oldest first, newest last):\n${excerpt}`,
+              "You title coding-agent sessions. The conversation above is this session. " +
+              "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation.",
           },
         ],
-        tools: [],
+        tools,
       });
       const raw = stripControls(result.content || result.reasoning || "").trim();
       const title = raw

@@ -96,26 +96,27 @@ await wait(1200);
 checks["resumed: newest reply visible at bottom"] = strip(output).includes("recent reply 150");
 fresh();
 
-// Home jumps to the top of the in-memory window, paging older entries in
-// from the log one batch per press until the very first entry is reached.
-proc.terminal!.write("\x1b[1~");
-await wait(300);
-proc.terminal!.write("\x1b[1~");
-await wait(300);
-proc.terminal!.write("\x1b[1~");
-await wait(300);
+// Ctrl+Home jumps the chat to the top, paging older entries in from the log
+// (plain Home belongs to the input caret; see dispatch.ts). The window
+// slides by the scroll amount, so each press moves the view without jumps.
+proc.terminal!.write("\x1b[1;5~");
+await wait(500);
+proc.terminal!.write("\x1b[1;5~");
+await wait(500);
+proc.terminal!.write("\x1b[1;5~");
+await wait(500);
 checks["scroll-up pages OLD entries from the log"] = strip(output).includes("OLD MARKER");
 
-proc.terminal!.write("\x1b[1~");
-await wait(300);
-proc.terminal!.write("\x1b[1~");
-await wait(300);
+proc.terminal!.write("\x1b[1;5~");
+await wait(500);
+proc.terminal!.write("\x1b[1;5~");
+await wait(500);
 checks["keeps paging to the oldest entry"] = strip(output).includes("OLD MARKER 0001");
 fresh();
 
-// End returns to the live bottom: the redrawn rows must show the newest.
-proc.terminal!.write("\x1b[4~");
-await wait(300);
+// Ctrl+End returns to the live bottom: the redrawn rows must show the newest.
+proc.terminal!.write("\x1b[4;5~");
+await wait(500);
 checks["End returns to the newest reply"] = strip(fresh()).includes("recent reply 150");
 
 proc.terminal!.write("/quit\r");

@@ -22,7 +22,7 @@ const server = Bun.serve({
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
     // The session titler side-call must not masquerade as the prompt request.
-    if (!String(body.messages?.[0]?.content ?? "").startsWith("You title coding-agent sessions")) {
+    if (!String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
       lastBody = body;
     }
   const lastUser = (body.messages ?? [])

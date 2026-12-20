@@ -150,7 +150,7 @@ All documentation chapters live in [`docs/`](docs/README.md).
 | Model | the model exposed by your local llama.cpp-compatible server |
 | Max context | 262,144 tokens |
 | Shell | `bash` (Git Bash) |
-| Workspace confinement | strict (paths outside are rejected) |
+| Workspace boundary | strict (writes outside the launch folder ask; reads stay free) |
 | Compaction trigger | 80% of max context, keeping 8,192 recent tokens |
 | Cross-session memory | injected, 4,000-character budget |
 | Skills | index injected (name + description only), bodies loaded on demand |

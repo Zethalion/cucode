@@ -36,6 +36,7 @@ import { discoverSkills, skillRoots } from "./skills";
 import { startContextDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
 import { setAmbiguousWide } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
+import type { AgentMode } from "./mode";
 import { MemoryManagerState, MenuField, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
@@ -60,8 +61,8 @@ export function mcpToolDefs(): ToolDefinition[] {
 /** The full tool list for a request: the built-ins that are switched on, plus
  * whatever the connected MCP servers offer. A tool switched off in the config
  * menu's Tools tab never reaches the model at all. */
-export function allToolDefinitions(): ToolDefinition[] {
-  return [...enabledToolDefinitions(config), ...mcpToolDefs()];
+export function allToolDefinitions(mode: AgentMode = "build"): ToolDefinition[] {
+  return [...enabledToolDefinitions(config, mode), ...mcpToolDefs()];
 }
 
 /**
@@ -623,7 +624,11 @@ export function openMenu(): void {
             label: "Outside ws",
             value: config.allowOutsideWorkspace ? "on" : "off",
             cycle: ["on", "off"],
-            hint: "on: file tools may read and write paths outside the workspace folder. off: they stay confined to it (each outside access still asks).",
+            hint:
+              "off (default): inside the folder cucode was called for, everything runs free; " +
+              "a write outside it stops and asks ([y] once / [a] always this folder / [N] deny), " +
+              "and reads outside stay allowed with one notice per new directory. " +
+              "on: no boundary prompts at all.",
           },
         ],
       },

@@ -15,6 +15,7 @@ import {
 } from "./session";
 import { streamChat, estimateContextTokens, parseContextOverflow, fitMessagesToWindow } from "./api";
 import { enabledToolDefinitions, runTool } from "./tools";
+import { AgentMode, ensureModeNoteMessages, modeIndicator, normalizeMode } from "./mode";
 import { transcriptToHtml } from "./html";
 import { undoHistory } from "./undo";
 import type { Config } from "./config";
@@ -88,6 +89,7 @@ function startSessionInternal(): SessionRecord {
     entries: [],
     history: [],
     queue: [],
+    mode: "build",
   };
   sessions.set(record.id, record);
   activeId = record.id;
@@ -307,7 +309,7 @@ async function executeTurn(prompt: string): Promise<void> {
           res = await streamChat({
             config,
             messages: st.messages,
-            tools: enabledToolDefinitions(config),
+            tools: enabledToolDefinitions(config, normalizeMode(st.mode)),
             signal: controller.signal,
             onReasoning: (chunk) => broadcast("delta", { kind: "reasoning", text: chunk }),
             onContent: (chunk) => broadcast("delta", { kind: "content", text: chunk }),
@@ -375,6 +377,11 @@ async function executeTurn(prompt: string): Promise<void> {
             call.function.arguments,
             config,
             process.cwd(),
+            undefined,
+            // No approver in this surface: a write outside the workspace is
+            // refused with the reason, and the user flips /outside allow in the
+            // TUI (or the settings file) when they want it to go ahead.
+            { grants: [] },
           );
         } catch (error) {
           output = `tool error: ${(error as Error).message}`;
