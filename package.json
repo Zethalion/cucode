@@ -1,6 +1,6 @@
 {
   "name": "cucode",
-  "version": "0.1.2d",
+  "version": "0.1.2e",
   "private": true,
   "type": "module",
   "description": "A Bun + native TypeScript CLI coding harness for DeepSeek 4.1 Flash",
