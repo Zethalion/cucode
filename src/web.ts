@@ -359,10 +359,17 @@ async function executeTurn(prompt: string): Promise<void> {
         const signature = call.function.name + String.fromCharCode(0) + (call.function.arguments || "{}");
         const repeats = repeatCounts.get(signature) ?? 0;
         if (repeats >= config.maxRepeatedCalls) {
-          stopReason =
-            "Stopped after repeated tool call: " + call.function.name + "(...).";
-          addEntry(st, { kind: "info", text: stopReason });
-          break;
+          const notice =
+            "Repeated tool call " + call.function.name + " already ran " + repeats +
+            " times. Do not repeat it; continue the task with a different approach or final answer.";
+          addEntry(st, { kind: "info", text: notice });
+          st.messages.push({
+            role: "tool",
+            content: notice,
+            tool_call_id: call.id,
+            name: call.function.name,
+          } as ChatMessage);
+          continue;
         }
         repeatCounts.set(signature, repeats + 1);
         toolCallCount += 1;

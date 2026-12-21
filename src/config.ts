@@ -181,7 +181,7 @@ const DEFAULT_URL = "http://127.0.0.1:8080/v1";
 const DEFAULT_MAX_CONTEXT = 262_144;
 // Agent-round defaults, also the values a menu "unlimited" toggle falls back
 // to when switched back to a number while the saved config is unlimited.
-export const DEFAULT_MAX_STEPS = 12;
+export const DEFAULT_MAX_STEPS = 150;
 export const DEFAULT_MAX_TOOL_CALLS = 24;
 
 const DEFAULT_SYSTEM_PROMPT = [

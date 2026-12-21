@@ -64,7 +64,7 @@ See [MCP tool servers](mcp.md).
 /maxctx <n>        set the maximum context size
 /maxsteps <n|unlimited>  max assistant steps per turn (unlimited = no cap)
 /maxtoolcalls <n|unlimited>  max tool calls per turn (unlimited = no cap)
-/maxrepeat <n>     max repeated identical tool calls
+/maxrepeat <n>     max repeated identical tool calls before a nudge
 /reserve <n>       context reserve tokens
 /toolchars <n>     max tool output characters
 /retries <n>       provider retry count

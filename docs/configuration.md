@@ -206,7 +206,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `showReasoning` | true |
 | `shellMode` | auto |
 | `allowOutsideWorkspace` | false |
-| `maxSteps` | 12 |
+| `maxSteps` | 150 |
 | `maxToolCalls` | 24 |
 | `maxRepeatedCalls` | 3 |
 | `contextReserve` | 2,048 |
@@ -301,9 +301,9 @@ list and what is active: bound, armed (undecided), or opted out.
 
 | Setting | Default | Purpose |
 | ------- | ------- | ------- |
-| `/maxsteps` | 12 | Stop a turn after this many assistant steps |
-| `/maxtoolcalls` | 24 | Stop after this many tool calls |
-| `/maxrepeat` | 3 | Stop repeated identical tool calls |
+| `/maxsteps` | 150 | Stop a turn after this many assistant steps (or `unlimited`) |
+| `/maxtoolcalls` | 24 | Stop after this many tool calls (or `unlimited`) |
+| `/maxrepeat` | 3 | Nudge the model after repeated identical tool calls |
 | `/reserve` | 2048 | Headroom before context compaction |
 | `/toolchars` | 6000 | Cap tool output characters |
 | `/retries` | 2 | Retry HTTP 429/5xx provider responses |

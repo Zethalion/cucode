@@ -73,7 +73,7 @@ server.stop();
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 console.log(clean.split("\n").slice(-25).join("\n"));
 console.log("--- checks ---");
-console.log("repeated-call guard:", clean.includes("Stopped after repeated tool call"));
+console.log("repeated-call notice:", clean.includes("Repeated tool call"));
 console.log("tool ran at least twice:", (clean.match(/tool     › glob/g) || []).length >= 2);
 
 export {};

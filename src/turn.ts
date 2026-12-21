@@ -1076,9 +1076,23 @@ export async function runTurn(st: AppState = state): Promise<void> {
         const currentRepeats = repeatCounts.get(signature) ?? 0;
 
         if (currentRepeats >= config.maxRepeatedCalls) {
-          stopReason = `Stopped after repeated tool call: ${call.function.name}(${args}).`;
-          broke = true;
-          break;
+          const shownArgs = redactSecrets(args, config);
+          const notice = `Repeated tool call ${call.function.name}(${shownArgs}) already ran ${currentRepeats} times. Do not repeat it; continue the task with a different approach or final answer.`;
+          addEntry({ kind: "info", text: notice });
+          logAction("tool_repeat_notice", { name: call.function.name, repeats: currentRepeats });
+          debugCall(config, "tool", "repeat_notice", {
+            name: call.function.name,
+            repeats: currentRepeats,
+          });
+          st.messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            name: call.function.name,
+            content: notice,
+          });
+          st.tokensUsed = estimateContextTokens(st.messages);
+          drawNow();
+          continue;
         }
 
         repeatCounts.set(signature, currentRepeats + 1);
