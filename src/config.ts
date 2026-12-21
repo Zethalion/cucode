@@ -44,6 +44,12 @@ export interface Config {
   systemPrompt: string;
   reasoningInContext: boolean;
   showReasoning: boolean;
+  /**
+   * Provider thinking level. "auto" omits thinking kwargs, "none" disables
+   * thinking, and named/numeric values are forwarded as reasoning_effort.
+   * Detected from provider /props chat_template at startup and model change.
+   */
+  thinkingLevel: string;
   shellMode: ShellMode;
   allowOutsideWorkspace: boolean;
   maxSteps: number;
@@ -275,6 +281,7 @@ const DEFAULTS: Config = {
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   reasoningInContext: false,
   showReasoning: true,
+  thinkingLevel: "auto",
   shellMode: "auto",
   allowOutsideWorkspace: false,
   maxSteps: DEFAULT_MAX_STEPS,
@@ -397,6 +404,9 @@ function applyConfigFile(config: Config, file: string): void {
   }
   if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
   if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
+  if (typeof saved.thinkingLevel === "string" && saved.thinkingLevel.trim()) {
+    config.thinkingLevel = saved.thinkingLevel.trim().toLowerCase();
+  }
   if (saved.shellMode === "auto" || saved.shellMode === "confirm") config.shellMode = saved.shellMode;
   if (typeof saved.allowOutsideWorkspace === "boolean") config.allowOutsideWorkspace = saved.allowOutsideWorkspace;
   if (typeof saved.maxSteps === "number" && saved.maxSteps >= 0) config.maxSteps = Math.floor(saved.maxSteps);
@@ -594,6 +604,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   }
   if (process.env.CUCODE_SHOW_REASONING !== undefined) {
     config.showReasoning = envBool("CUCODE_SHOW_REASONING", config.showReasoning);
+  }
+  if (process.env.CUCODE_THINKING_LEVEL !== undefined) {
+    config.thinkingLevel = process.env.CUCODE_THINKING_LEVEL.trim().toLowerCase();
   }
   if (process.env.CUCODE_SHELL_MODE === "auto" || process.env.CUCODE_SHELL_MODE === "confirm") {
     config.shellMode = process.env.CUCODE_SHELL_MODE;

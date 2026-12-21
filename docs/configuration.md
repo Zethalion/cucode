@@ -45,7 +45,8 @@ text. Submenus and their fields:
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Top-k (`0` = omit, engine
   default applies), Min-p (`0` = omit), Show thinking
-  (`show` / `hide`), Outside ws (files outside the workspace, `on` / `off`).
+  (`show` / `hide`), Thinking level (`auto` / `none` / detected levels),
+  Outside ws (files outside the workspace, `on` / `off`).
   Max steps and Max tool calls additionally offer **`unlimited`**: Space
   toggles the number against the word `unlimited` (saved as 0 = no cap at
   all), typing a digit sets a limit again; `/maxsteps unlimited` and
@@ -204,6 +205,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `shell` | `bash` |
 | `reasoningInContext` | false |
 | `showReasoning` | true |
+| `thinkingLevel` | auto |
 | `shellMode` | auto |
 | `allowOutsideWorkspace` | false |
 | `maxSteps` | 150 |

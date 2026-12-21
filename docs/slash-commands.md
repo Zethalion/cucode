@@ -53,6 +53,7 @@ See [MCP tool servers](mcp.md).
 /shellmode auto|confirm  confirm every shell command (dangerous ones always confirm)
 /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default); no argument shows the current mode
 /think show|hide   show or hide reasoning in the transcript
+/thinking [level]  show or set provider thinking level (auto, none, detected levels; numeric 1-100 when supported)
 /nick <name|reset>  display name for your messages in the chat (default "user"; shown in a fixed 8-cell column)
 /reasoning include|exclude  include or exclude reasoning in context
 /outside [status|strict|allow|forget]  writes outside the workspace ask first; show, change or forget that

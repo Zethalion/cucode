@@ -117,7 +117,7 @@ import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
 import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpAll, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
-import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startContextDetection, startSpeedWorker, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
+import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startContextDetection, startSpeedWorker, startThinkingDetection, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -479,6 +479,7 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   autoBindProfile();
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
+  startThinkingDetection();
   // The memory/skill/tool/profile blocks are config-derived and tab-agnostic:
   // scan once, hand every tab the same precomputed blocks.
   const blocks = precomputePromptBlocks();
@@ -657,6 +658,7 @@ export function startModelDetection(force = false): Promise<string | null> {
     if (field) field.value = name;
     info(`Model detected from provider: ${name}.`);
     drawNow();
+    startThinkingDetection();
     return name;
   });
 }
@@ -1041,6 +1043,7 @@ export function start(): void {
   startGraphicsProbe();
   startUpdateCheck();
   startContextDetection();
+  startThinkingDetection();
   // Enabled MCP servers connect in the background: their tools join the
   // model's list as soon as the handshake lands, never blocking startup.
   connectMcpAll();

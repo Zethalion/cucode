@@ -620,6 +620,13 @@ export function openMenu(): void {
             hint: "show: the model's thinking appears as collapsible blocks in the transcript. hide: only the answer is shown.",
           },
           {
+            key: "thinkingLevel",
+            label: "Thinking level",
+            value: config.thinkingLevel,
+            cycle: ["auto", "none", "low", "medium", "high", "xhigh", "max"],
+            hint: "Provider thinking level. auto omits thinking kwargs; none disables thinking; named levels are forwarded as reasoning_effort (detected from provider /props at startup and model change).",
+          },
+          {
             key: "allowOutsideWorkspace",
             label: "Outside ws",
             value: config.allowOutsideWorkspace ? "on" : "off",
@@ -1213,6 +1220,17 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
+  const thinkingValue = get("thinkingLevel").trim().toLowerCase();
+  const thinkingOk =
+    thinkingValue === "auto" ||
+    thinkingValue === "none" ||
+    ["low", "medium", "high", "xhigh", "max"].includes(thinkingValue) ||
+    (/^\d+$/.test(thinkingValue) && Number(thinkingValue) >= 1 && Number(thinkingValue) <= 100);
+  if (!thinkingOk) {
+    menu.notice = "Thinking level must be auto, none, a detected level, or numeric 1-100.";
+    drawNow();
+    return;
+  }
   const outsideValue = get("allowOutsideWorkspace").trim().toLowerCase();
   if (outsideValue !== "on" && outsideValue !== "off") {
     menu.notice = "Outside ws must be 'on' or 'off'.";
@@ -1317,6 +1335,7 @@ export function saveMenu(): void {
   config.topK = topKValue;
   config.minP = Math.round(minPValue * 1000) / 1000;
   config.showReasoning = thinkValue === "show";
+  config.thinkingLevel = thinkingValue;
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
   config.skillStates = skillStates;

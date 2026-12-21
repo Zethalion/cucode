@@ -124,6 +124,7 @@ export type MenuFieldKey =
   | "maxReasoningChars"
   | "reasoningContextChars"
   | "showReasoning"
+  | "thinkingLevel"
   | "allowOutsideWorkspace"
   | "memoryManage"
   | "wheelScrollLines"

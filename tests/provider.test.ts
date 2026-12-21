@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   contextProbeUrls,
   detectContextSize,
+  detectThinkingCapabilities,
   extractContextSize,
   extractModelName,
+  extractThinkingCapabilities,
   modelProbeUrls,
 } from "../src/provider";
 
@@ -117,5 +119,70 @@ describe("detectContextSize", () => {
 
   test("null for an unreachable provider", async () => {
     expect(await detectContextSize("http://127.0.0.1:43274/v1", 500)).toBeNull();
+  });
+});
+
+describe("extractThinkingCapabilities", () => {
+  const template = `
+{%- set thinking = enable_thinking is not defined or enable_thinking -%}
+{%- set efforts = {'low': 50, 'medium': 75, 'high': 75, 'xhigh': 100, 'max': 100} -%}
+{%- if reasoning_effort is defined and reasoning_effort is number -%}
+{%- set budget = reasoning_effort -%}
+{%- else -%}
+{%- set budget = 75 -%}
+{%- endif -%}
+`;
+
+  test("reads named levels, budgets, toggle and numeric support", () => {
+    const caps = extractThinkingCapabilities({ chat_template: template, model_alias: "m" });
+    expect(caps).not.toBeNull();
+    expect(caps!.levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(caps!.budgets).toEqual({ low: 50, medium: 75, high: 75, xhigh: 100, max: 100 });
+    expect(caps!.defaultBudget).toBe(75);
+    expect(caps!.supportsThinkingToggle).toBe(true);
+    expect(caps!.supportsNumericBudget).toBe(true);
+    expect(caps!.model).toBe("m");
+  });
+
+  test("returns null without a chat_template or controls", () => {
+    expect(extractThinkingCapabilities({})).toBeNull();
+    expect(extractThinkingCapabilities({ chat_template: "plain" })).toBeNull();
+    expect(extractThinkingCapabilities(null)).toBeNull();
+  });
+});
+
+describe("detectThinkingCapabilities", () => {
+  test("probes /props on a live server", async () => {
+    const server = Bun.serve({
+      port: 43275,
+      fetch(req) {
+        if (req.url.endsWith("/props")) {
+          return Response.json({
+            model_alias: "thinking-model",
+            chat_template: "{%- set efforts = {'low': 50, 'max': 100} -%}{%- set budget = 75 -%} enable_thinking",
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const caps = await detectThinkingCapabilities("http://127.0.0.1:43275/v1");
+      expect(caps?.levels).toEqual(["low", "max"]);
+      expect(caps?.model).toBe("thinking-model");
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("null when no /props thinking controls answer", async () => {
+    const server = Bun.serve({
+      port: 43276,
+      fetch: () => Response.json({ chat_template: "plain" }),
+    });
+    try {
+      expect(await detectThinkingCapabilities("http://127.0.0.1:43276/v1")).toBeNull();
+    } finally {
+      server.stop();
+    }
   });
 });

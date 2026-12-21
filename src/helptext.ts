@@ -52,6 +52,7 @@ export const SLASH_COMMANDS = [
   "stats",
   "reasoning",
   "think",
+  "thinking",
   "shellmode",
   "maxsteps",
   "maxtoolcalls",

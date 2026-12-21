@@ -12,7 +12,8 @@ import { drawNow, requestRender } from "./render";
 import { appVersion, fetchLatestRelease, isNewer } from "./about";
 import { estimateContextTokens, type ProviderTimings } from "./api";
 import { saveConfig } from "./config";
-import { detectContextSize } from "./provider";
+import { detectContextSize, detectThinkingCapabilities, type ThinkingCapabilities } from "./provider";
+import { debugCall } from "./debug";
 import { sessionAverage } from "./speedworker";
 import { Worker } from "node:worker_threads";
 
@@ -246,6 +247,44 @@ export function startContextDetection(): void {
     drawNow();
   });
   startModelDetection();
+}
+
+/** Thinking capabilities detected from the provider at startup/model change. */
+export let thinkingCapabilities: ThinkingCapabilities | null = null;
+
+export function thinkingAllowedValues(caps: ThinkingCapabilities | null): string[] {
+  if (!caps) return ["auto", "none", "low", "medium", "high", "max"];
+  const values = ["auto"];
+  if (caps.supportsThinkingToggle) values.push("none");
+  for (const level of caps.levels) values.push(level);
+  return [...new Set(values)];
+}
+
+export function startThinkingDetection(): void {
+  const probedUrl = config.providerUrl;
+  const probedModel = config.model.trim();
+  void detectThinkingCapabilities(probedUrl).then((caps) => {
+    if (!caps || config.providerUrl !== probedUrl) return;
+    const served = caps.model?.trim();
+    if (served && served !== probedModel) return;
+    thinkingCapabilities = caps;
+    const allowed = thinkingAllowedValues(caps);
+    if (config.thinkingLevel !== "auto" && !allowed.includes(config.thinkingLevel)) {
+      config.thinkingLevel = "auto";
+      saveConfig(config);
+      info(`Thinking level reset to auto: "${allowed.join(", ")}" are available on this provider.`);
+    }
+    debugCall(config, "config", "thinking_detected", {
+      model: served ?? probedModel,
+      levels: caps.levels,
+      budgets: caps.budgets,
+      defaultBudget: caps.defaultBudget,
+      thinkingToggle: caps.supportsThinkingToggle,
+      numericBudget: caps.supportsNumericBudget,
+    });
+    info(`Thinking levels detected for ${served ?? probedModel}: ${caps.levels.join(", ") || "none"}.`);
+    drawNow();
+  });
 }
 export function startUpdateCheck(): void {
   updateCheck = { status: "checking" };

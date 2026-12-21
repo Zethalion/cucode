@@ -163,6 +163,87 @@ export async function detectProviderModel(
 }
 
 /**
+ * Thinking capabilities detected from a provider /props chat_template.
+ * Named levels come from the template's `efforts` mapping; numeric budgets
+ * are accepted when the template tests `reasoning_effort is number`.
+ */
+export interface ThinkingCapabilities {
+  levels: string[];
+  budgets: Record<string, number>;
+  defaultBudget: number | null;
+  supportsThinkingToggle: boolean;
+  supportsNumericBudget: boolean;
+  model: string | null;
+}
+
+function parseEffortsMapping(template: string): Record<string, number> {
+  const budgets: Record<string, number> = {};
+  const match = template.match(/efforts\s*=\s*\{([^}]*)\}/);
+  if (!match) return budgets;
+  const body = match[1];
+  const pair = /['"]?([A-Za-z0-9_-]+)['"]?\s*:\s*(\d+)/g;
+  for (const m of body.matchAll(pair)) {
+    const name = m[1].toLowerCase();
+    const budget = Number(m[2]);
+    if (Number.isFinite(budget) && budget > 0) budgets[name] = budget;
+  }
+  return budgets;
+}
+
+function parseDefaultBudget(template: string): number | null {
+  const matches = [...template.matchAll(/set\s+budget\s*=\s*(\d+)/g)];
+  if (!matches.length) return null;
+  const budget = Number(matches[matches.length - 1][1]);
+  return Number.isFinite(budget) && budget > 0 ? budget : null;
+}
+
+/**
+ * Pull thinking capabilities out of a /props payload. Null when the server
+ * exposes no chat_template or no thinking controls at all.
+ */
+export function extractThinkingCapabilities(json: unknown): ThinkingCapabilities | null {
+  if (!json || typeof json !== "object") return null;
+  const record = json as Record<string, unknown>;
+  const template = typeof record.chat_template === "string" ? record.chat_template : "";
+  if (!template) return null;
+  const budgets = parseEffortsMapping(template);
+  const levels = Object.keys(budgets);
+  const supportsThinkingToggle = /\benable_thinking\b/.test(template);
+  const supportsNumericBudget = /reasoning_effort\s+is\s+number/.test(template);
+  if (!levels.length && !supportsThinkingToggle && !supportsNumericBudget) return null;
+  return {
+    levels,
+    budgets,
+    defaultBudget: parseDefaultBudget(template),
+    supportsThinkingToggle,
+    supportsNumericBudget,
+    model: extractModelName(json),
+  };
+}
+
+/**
+ * Ask the provider for thinking capabilities exposed in /props. Null when
+ * no server answers with a chat_template carrying thinking controls.
+ */
+export async function detectThinkingCapabilities(
+  providerUrl: string,
+  timeoutMs = 4000,
+): Promise<ThinkingCapabilities | null> {
+  for (const url of contextProbeUrls(providerUrl)) {
+    if (!url.endsWith("/props")) continue;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) continue;
+      const caps = extractThinkingCapabilities(await res.json());
+      if (caps) return caps;
+    } catch {
+      // Try the next candidate URL.
+    }
+  }
+  return null;
+}
+
+/**
  * Every model id the provider lists (for /models). Null when the model
  * list endpoint is unreachable; an empty array means it answered with
  * nothing listed.

@@ -237,6 +237,6 @@ test("a thinking-budget retry disables thinking via chat_template_kwargs", async
   expect(result.attempt).toBe(2);
   expect(result.content).toBe("direct answer");
   expect(bodies[0].chat_template_kwargs).toBeUndefined();
-  expect(bodies[1].chat_template_kwargs).toEqual({ thinking_mode: "chat" });
+  expect(bodies[1].chat_template_kwargs).toEqual({ enable_thinking: false });
   server.stop();
 });

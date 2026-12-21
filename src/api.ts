@@ -3,6 +3,27 @@ import { dsmlWireEnabled } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
 
+/**
+ * Build the provider thinking kwargs from the configured level:
+ * - auto: omit them, letting the provider template default apply
+ * - none: disable thinking via enable_thinking (verified on the local server)
+ * - named level: enable thinking and forward reasoning_effort
+ * - numeric 1-100: enable thinking and forward the numeric budget
+ */
+function thinkingTemplateKwargs(config: Config): Record<string, unknown> | undefined {
+  const level = config.thinkingLevel.trim().toLowerCase();
+  if (!level || level === "auto") return undefined;
+  if (level === "none") return { enable_thinking: false };
+  if (/^\d+$/.test(level)) {
+    const budget = Number(level);
+    if (budget >= 1 && budget <= 100) {
+      return { enable_thinking: true, reasoning_effort: budget };
+    }
+    return undefined;
+  }
+  return { enable_thinking: true, reasoning_effort: level };
+}
+
 export interface Usage {
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -1059,12 +1080,11 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   // answer; its loopAborted flag tells the caller the guard stayed tripped.
   let messages = options.messages;
   let repeatPenalty = config.repeatPenalty > 0 ? config.repeatPenalty : 0;
-  // Set when a thinking-budget bust retries: the DeepSeek V4.1 template (and
-  // llama.cpp's OpenAI shim) take chat_template_kwargs.thinking_mode "chat"
-  // to skip thinking entirely. A nudge alone does not reliably stop the
-  // model from re-inflating its thinking, and one reinflated run costs
-  // minutes on slow local engines.
-  let templateKwargs: Record<string, unknown> | undefined;
+  // Set when a thinking-budget bust retries: this provider's chat template
+  // uses enable_thinking, so a false value skips thinking entirely. A nudge
+  // alone does not reliably stop the model from re-inflating its thinking,
+  // and one reinflated run costs minutes on slow local engines.
+  let templateKwargs: Record<string, unknown> | undefined = thinkingTemplateKwargs(config);
 
   // Generation-guard retries never re-walk the replay-degrade ladder.
   let degrade = stickyReplayDegrade.get(config) ?? 0;
@@ -1127,7 +1147,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
           });
           messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
           repeatPenalty = Math.max(repeatPenalty, 1.1);
-          if (result.loopAborted === "reasoning_cap") templateKwargs = { thinking_mode: "chat" };
+          if (result.loopAborted === "reasoning_cap") templateKwargs = { enable_thinking: false };
           debugCall(config, "stream", "retry", {
             attempt: attempt + 1,
             repeatPenalty,
@@ -1248,7 +1268,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         });
         messages = [...options.messages, { role: "user", content: LOOP_NUDGE }];
         repeatPenalty = Math.max(repeatPenalty, 1.1);
-        if (result.loopAborted === "reasoning_cap") templateKwargs = { thinking_mode: "chat" };
+        if (result.loopAborted === "reasoning_cap") templateKwargs = { enable_thinking: false };
         debugCall(config, "stream", "retry", {
           attempt: attempt + 1,
           repeatPenalty,

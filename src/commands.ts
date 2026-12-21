@@ -19,7 +19,7 @@ import { openUndoPopup, performUndo, resumeSession, setFileIndex } from "./picke
 import { listProviderModels } from "./provider";
 import { bumpTranscript, drawNow, rows } from "./render";
 import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines, sessionLogPath } from "./session";
-import { startContextDetection } from "./telemetry";
+import { startContextDetection, startThinkingDetection, thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 import { displayWidth, setAmbiguousWide, stripControls } from "./text";
 import { undoHistory } from "./undo";
 import { applyMouseCapture, config, info, quit, setConfig, startModelDetection } from "./main";
@@ -51,6 +51,7 @@ export function handleSlash(line: string): void {
           "  /stats             session stats popup (speed, cache hits)",
           "  /reasoning include|exclude  include or exclude reasoning in context",
           "  /think show|hide    show or hide reasoning in the transcript",
+          "  /thinking [level]  show or set provider thinking level (auto, none, detected levels)",
           "  /nick <name|reset>  label for your messages in the chat",
           "  /shellmode auto|confirm  shell confirmation mode",
           "  /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default)",
@@ -182,6 +183,7 @@ export function handleSlash(line: string): void {
       setAmbiguousWide(config.ambiguousWide);
       applyMouseCapture();
       applySystemPrompt(state, true);
+      startThinkingDetection();
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
       state.filePopup = null;
@@ -202,6 +204,7 @@ export function handleSlash(line: string): void {
         void startModelDetection(true).then((name) => {
           if (!name) info("Provider did not report a model; keeping the current one.");
         });
+        startThinkingDetection();
       } else {
         config.model = rest;
         const profile = profileForModel(rest);
@@ -211,6 +214,7 @@ export function handleSlash(line: string): void {
         }
         saveConfig(config);
         info(`Model set to ${config.model}`);
+        startThinkingDetection();
       }
       return;
 
@@ -429,6 +433,49 @@ export function handleSlash(line: string): void {
         info("Usage: /think show | hide");
       }
       return;
+
+    case "thinking": {
+      const caps = thinkingCapabilities;
+      const allowed = thinkingAllowedValues(caps);
+      if (!rest) {
+        const budgets = caps
+          ? Object.entries(caps.budgets)
+              .map(([name, budget]) => `${name}=${budget}`)
+              .join(", ")
+          : "";
+        info(
+          [
+            `Current thinking level: ${config.thinkingLevel}`,
+            `Available: ${allowed.join(", ")}${caps?.supportsNumericBudget ? " or numeric 1-100" : ""}`,
+            caps
+              ? `Provider budgets: ${budgets || "none"}${caps.defaultBudget !== null ? `; default=${caps.defaultBudget}` : ""}`
+              : "Provider thinking capabilities not detected yet.",
+          ].join("\n"),
+        );
+        return;
+      }
+      const level = rest.trim().toLowerCase();
+      if (allowed.includes(level)) {
+        config.thinkingLevel = level;
+        saveConfig(config);
+        info(`Thinking level set to ${level}. Applies to the next request.`);
+        return;
+      }
+      if (/^\d+$/.test(level) && caps?.supportsNumericBudget) {
+        const budget = Number(level);
+        if (budget >= 1 && budget <= 100) {
+          config.thinkingLevel = String(budget);
+          saveConfig(config);
+          info(`Thinking budget set to ${budget}. Applies to the next request.`);
+          return;
+        }
+      }
+      info(
+        `Unknown thinking level "${rest}". Available: ${allowed.join(", ")}` +
+          `${caps?.supportsNumericBudget ? " or numeric 1-100" : ""}.`,
+      );
+      return;
+    }
 
     case "nick": {
       // The transcript's user label. Displayed in a fixed 8-cell column,
@@ -1298,6 +1345,7 @@ export function handleSlash(line: string): void {
           `prefill:    ${state.prefillSpeed === null ? "—" : `${state.prefillSpeed.toFixed(0)} tok/s`}`,
           `reasoning ctx: ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display: ${config.showReasoning ? "show" : "hide"}`,
+          `thinking level: ${config.thinkingLevel}`,
           `shell mode: ${config.shellMode}`,
           `agent mode: ${state.mode} (${state.mode === "plan" ? "read-only" : "read-write"})`,
           `max steps: ${config.maxSteps > 0 ? config.maxSteps : "unlimited"}`,
