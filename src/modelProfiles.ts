@@ -45,6 +45,14 @@ export interface ModelProfile {
    * when dsml is true.
    */
   dsmlDialect?: "1017" | "1214";
+  /**
+   * Text-channel tool-call dialect for engines whose serve writes calls
+   * into prose instead of provider tool_calls. "mistral5" is the
+   * [TOOL_CALLS]name[ARGS]{json} spelling the Mistral 5 family (NemoChonk)
+   * leaks on the Strata serve; it is parsed by src/mistral.ts, never by
+   * the DS4-only DSML machinery. Absent = no text-channel scraping.
+   */
+  toolParser?: "mistral5";
 }
 
 export const BUILTIN_PROFILES: ModelProfile[] = [
@@ -89,6 +97,35 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     },
     addendum:
       'Model profile "ds4-1017": this local DeepSeek V4.1 Flash 1017 engine uses the 1017 DSML tool-call dialect (DSML invoke/parameter blocks). Work inside that: (1) prefer one tool call per turn when the engine is slow; (2) build large files through successive small edit_file appends (~100 lines each); (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
+  },
+  {
+    id: "mistral5-nemochonk",
+    label: "Mistral 5 family (NemoChonk Ultra), local Strata engine (524k window)",
+    patterns: ["nemochonk"],
+    // NemoChonk is the Mistral 5 family on the Strata serve. Its chat
+    // template translates tool calls natively most of the time, but under
+    // load it writes them into the visible text as
+    // [TOOL_CALLS]name[ARGS]{"json": ...} blocks instead of provider
+    // tool_calls (measured: session f0490756, nemochonk-ultra-uncensored,
+    // 2026-12-22 - eight such turns, each ending in "tool call format
+    // failed, retry"). src/mistral.ts scrapes that dialect from both
+    // channels. This is NOT the DeepSeek DSML dialect: dsml stays false so
+    // src/dsml.ts never touches this engine's stream.
+    dsml: false,
+    toolParser: "mistral5",
+    set: {
+      // Measured: NemoChonk reasons 250-5200 chars per turn on ordinary
+      // work with no runaway loops; the generic 24k cap is dead weight and
+      // only risks cutting a legitimate long plan. Keep the repetition
+      // sentinel, drop the length cap.
+      maxReasoningChars: 0,
+      // The Strata serve boots the Ultra pack at --ctx 524288 (pinned
+      // setup record). Compact near the ceiling of the window it actually
+      // serves, with headroom, instead of inheriting a small engine's pin.
+      compactTriggerTokens: 400_000,
+    },
+    addendum:
+      'Model profile "mistral5-nemochonk": this local Mistral 5 family engine (NemoChonk Ultra, Strata serve) streams with native function calling and a 524k window. Measured on the 2026-12-22 serve: when the template falls back to text, it writes calls as [TOOL_CALLS]name[ARGS]{"arg": "value"} blocks in prose - cucode scrapes those into real tool calls, but the cleanest path is to let the engine emit native tool_calls: end every turn with a real tool call or a finished answer, never a bare plan. Work to its strengths: (1) batch independent tool calls in one turn; (2) a single write_file up to ~15k characters is safe; use edit_file for follow-ups; (3) reasoning runs 250-5000 chars per turn and is healthy - keep it single-pass and decision-oriented; (4) context stays usable until it nears ~400k prompt tokens, where you close the current stage cleanly and state progress in a few lines. Never type literal channel markers ([reasoning], [TOOL_CALLS], [ARGS]) in visible prose: they are engine wiring, not style.',
   },
   {
     id: "qwen38-next",
@@ -192,6 +229,17 @@ export function dsmlWireEnabled(model: string): boolean {
 export function dsmlDialectFor(model: string): "1017" | "1214" {
   const profile = profileForModel(model);
   return profile?.dsmlDialect ?? "1017";
+}
+
+/**
+ * Text-channel tool-call parser for the model's family, if any. Only
+ * engines whose profile names one (toolParser) get prose scraping, and the
+ * parser lives beside its family: "mistral5" is served by src/mistral.ts,
+ * never by the DS4-only DSML machinery. Unknown names get null - no
+ * scraping, streams stay verbatim.
+ */
+export function toolParserFor(model: string): "mistral5" | null {
+  return profileForModel(model)?.toolParser ?? null;
 }
 
 export function profileById(

@@ -1,5 +1,6 @@
 import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, stripToolCallBlocks, type DSMLDialect, type DSMLParseResult, type DSMLResult } from "./dsml";
-import { dsmlDialectFor, dsmlWireEnabled } from "./modelProfiles";
+import { MistralStreamFilter, extractMistralToolCalls, type MistralToolCall } from "./mistral";
+import { dsmlDialectFor, dsmlWireEnabled, toolParserFor } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
 
@@ -476,6 +477,15 @@ function dedupeToolCalls(calls: ToolCall[]): ToolCall[] {
   return result;
 }
 
+/** Lift text-channel scraper calls (Mistral 5 shape) into wire ToolCalls. */
+function toToolCalls(calls: MistralToolCall[]): ToolCall[] {
+  return calls.map((call) => ({
+    id: call.id,
+    type: "function" as const,
+    function: { name: call.name, arguments: call.arguments },
+  }));
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -586,6 +596,18 @@ function mergeToolCall(acc: Map<number, ToolCall>, call: any, fallbackIndex: num
   if (typeof call.function?.arguments === "string") existing.function.arguments += call.function.arguments;
 }
 
+/**
+ * Both text-channel scrapers (the DS4 DSML filter and the Mistral 5
+ * bracket-dialect filter) speak this shape: feed streamed chunks, flush
+ * the tail, and report what the filter swallowed so the caller can count
+ * it as generated output.
+ */
+interface TextStreamFilter {
+  feed(chunk: string): string;
+  flush(): { text: string; tags: number };
+  lastSwallowed: string;
+}
+
 interface StreamState {
   rawContent: string;
   rawReasoning: string;
@@ -594,8 +616,8 @@ interface StreamState {
   firstDeltaAt?: number;
   toolCalls: Map<number, ToolCall>;
   tools: readonly unknown[];
-  contentFilter: DSMLStreamFilter;
-  reasoningFilter: DSMLStreamFilter;
+  contentFilter: TextStreamFilter;
+  reasoningFilter: TextStreamFilter;
   thinkingRouter: ThinkingRouter;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
@@ -702,12 +724,24 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const wire = dsmlWireEnabled(options.config.model);
   const dialect = dsmlDialectFor(options.config.model);
   const knownNames = toolNamesFromDefinitions(options.tools);
-  const parsedContent: DSMLParseResult = wire
-    ? extractDSMLToolCalls(rawContent, dialect)
-    : { toolCalls: [], text: rawContent, tags: 0 };
-  const parsedReasoning: DSMLResult = wire
-    ? stripDSML(rawReasoning, dialect)
-    : { text: rawReasoning, tags: 0, detected: false };
+  // Family-scoped text-channel scraping: DS4 speaks the DeepSeek DSML
+  // dialect (src/dsml.ts), the Mistral 5 family writes
+  // [TOOL_CALLS]name[ARGS]{json} blocks (src/mistral.ts), and every other
+  // engine's text stays exactly as served. Mistral blocks land in either
+  // channel, so both get parsed.
+  const mistral = toolParserFor(options.config.model) === "mistral5";
+  const mistralContent = mistral ? extractMistralToolCalls(rawContent) : null;
+  const mistralReasoning = mistral ? extractMistralToolCalls(rawReasoning) : null;
+  const parsedContent: DSMLParseResult = mistralContent
+    ? { toolCalls: [], text: mistralContent.text, tags: mistralContent.tags }
+    : wire
+      ? extractDSMLToolCalls(rawContent, dialect)
+      : { toolCalls: [], text: rawContent, tags: 0 };
+  const parsedReasoning: DSMLResult = mistralReasoning
+    ? { text: mistralReasoning.text, tags: mistralReasoning.tags, detected: mistralReasoning.tags > 0 }
+    : wire
+      ? stripDSML(rawReasoning, dialect)
+      : { text: rawReasoning, tags: 0, detected: false };
 
   if (parsedContent.text) options.onContent?.(parsedContent.text);
   if (parsedReasoning.text) options.onReasoning?.(parsedReasoning.text);
@@ -732,7 +766,11 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     function: { name: call.name, arguments: call.arguments },
   }));
 
-  const merged = [...providerCalls, ...dsmlCalls];
+  const textCalls: ToolCall[] = mistral
+    ? [...toToolCalls(mistralContent?.toolCalls ?? []), ...toToolCalls(mistralReasoning?.toolCalls ?? [])]
+    : [];
+
+  const merged = [...providerCalls, ...dsmlCalls, ...textCalls];
   const combined = dedupeToolCalls(merged);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags, wire, knownNames, dialect);
   logSanitize(options.config, merged.length - combined.length, sanitized.dropped, sanitized.tags);
@@ -1128,18 +1166,29 @@ function logSanitize(config: Config, droppedDuplicateCalls: number, droppedMalfo
 function finalizeStream(state: StreamState, config: Config): StreamResult {
   const wire = dsmlWireEnabled(config.model);
   const dialect = dsmlDialectFor(config.model);
+  // Family-scoped text-channel scraping; see parseJsonResponse. Mistral 5
+  // blocks land in either channel, so both raw strings get parsed.
+  const mistral = toolParserFor(config.model) === "mistral5";
+  const mistralContent = mistral ? extractMistralToolCalls(state.rawContent) : null;
+  const mistralReasoning = mistral ? extractMistralToolCalls(state.rawReasoning) : null;
   const knownNames = toolNamesFromDefinitions(state.tools);
-  const parsedContent: DSMLParseResult = wire
-    ? extractDSMLToolCalls(state.rawContent, dialect)
-    : { toolCalls: [], text: state.rawContent, tags: 0 };
+  const parsedContent: DSMLParseResult = mistralContent
+    ? { toolCalls: [], text: mistralContent.text, tags: mistralContent.tags }
+    : wire
+      ? extractDSMLToolCalls(state.rawContent, dialect)
+      : { toolCalls: [], text: state.rawContent, tags: 0 };
   const reasoningResult = state.reasoningFilter.flush();
   // Wire-off engines still draft tool calls inside their monologue: a
   // closed draft block is channel wiring no matter which dialect spelled
   // it, and leaving it on screen reads as a broken tool call (measured:
   // qwen38 serve, 2026-12-18). Whole blocks only - no stream state, so
-  // none of the tail-swallowing that keeps this engine's filter off.
+  // none of the tail-swallowing that keeps this engine's filter off. The
+  // Mistral 5 scraper already handles its own dialect, so it skips this.
   let reasoningText = reasoningResult.text;
-  if (!wire) {
+  if (mistralReasoning && mistralReasoning.toolCalls.length) {
+    reasoningText = mistralReasoning.text;
+  }
+  if (!wire && !mistral) {
     const stripped = stripToolCallBlocks(reasoningText, dialect);
     if (stripped.blocks) {
       reasoningText = stripped.text;
@@ -1157,7 +1206,14 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
     function: { name: call.name, arguments: call.arguments },
   }));
 
-  const merged = [...providerCalls, ...dsmlCalls];
+  const textCalls: ToolCall[] = mistral
+    ? [
+        ...toToolCalls(mistralContent?.toolCalls ?? []),
+        ...toToolCalls(mistralReasoning?.toolCalls ?? []),
+      ]
+    : [];
+
+  const merged = [...providerCalls, ...dsmlCalls, ...textCalls];
   const combined = dedupeToolCalls(merged);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags, wire, knownNames, dialect);
   logSanitize(config, merged.length - combined.length, sanitized.dropped, sanitized.tags);
@@ -1280,14 +1336,21 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       const decoder = new TextDecoder();
       const dsml = dsmlWireEnabled(config.model);
       const dialect = dsmlDialectFor(config.model);
+      // The live stream filter follows the model's family: DS4 gets the
+      // DSML scraper, the Mistral 5 family its own bracket-dialect filter,
+      // and every other engine a disabled pass-through.
+      const makeFilter = (): TextStreamFilter =>
+        toolParserFor(config.model) === "mistral5"
+          ? new MistralStreamFilter()
+          : new DSMLStreamFilter(dsml, dialect);
       const state: StreamState = {
         rawContent: "",
         rawReasoning: "",
         usage: undefined,
         toolCalls: new Map<number, ToolCall>(),
         tools: options.tools,
-        contentFilter: new DSMLStreamFilter(dsml, dialect),
-        reasoningFilter: new DSMLStreamFilter(dsml, dialect),
+        contentFilter: makeFilter(),
+        reasoningFilter: makeFilter(),
         thinkingRouter: new ThinkingRouter(),
         onContent: options.onContent,
         onReasoning: options.onReasoning,

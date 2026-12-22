@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { compactTriggerTokensFor, loadConfig, type Config } from "../src/config";
-import { applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, reconcileProfile } from "../src/modelProfiles";
+import { applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, reconcileProfile, toolParserFor } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
 
@@ -104,6 +104,22 @@ test("the gemma4-26b profile matches 26B ids and applies card sampling", () => {
   expect(config.topP).toBe(0.95);
 });
 
+test("the mistral5-nemochonk profile matches NemoChonk ids and arms the parser", () => {
+  const p = profileForModel("nemochonk-ultra-uncensored");
+  expect(p?.id).toBe("mistral5-nemochonk");
+  expect(profileForModel("nemochonk-ultra")?.id).toBe("mistral5-nemochonk");
+  // The parser is family-scoped: NemoChonk gets the Mistral 5 scraper and
+  // explicitly NOT the DS4-only DSML machinery.
+  expect(dsmlWireEnabled("nemochonk-ultra-uncensored")).toBe(false);
+  expect(toolParserFor("nemochonk-ultra-uncensored")).toBe("mistral5");
+  expect(toolParserFor(MAYA)).toBeNull();
+  expect(toolParserFor("some-random-llama")).toBeNull();
+  const config = baseConfig();
+  expect(applyProfile(config, p)).toBe(true);
+  expect(config.maxReasoningChars).toBe(0);
+  expect(config.compactTriggerTokens).toBe(400_000);
+});
+
 test("profileById resolves by id and tolerates 'none'", () => {
   expect(profileById("ds4-1214")?.label).toContain("Maya");
   expect(profileById("none")).toBeNull();
@@ -121,6 +137,9 @@ test("DSML wire scraping follows the profile: DS4 on, everything else off", () =
   // Profiled engines that translate tool calls natively opt the machinery out.
   expect(dsmlWireEnabled("Qwen3.8-Flash-Next-IQ3_S")).toBe(false);
   expect(dsmlWireEnabled("gemma-4-26b-a4b-it")).toBe(false);
+  // The Mistral 5 family has its own parser (src/mistral.ts): the DS4-only
+  // DSML machinery must never touch its stream.
+  expect(dsmlWireEnabled("nemochonk-ultra-uncensored")).toBe(false);
   // Unknown names are left untouched: DSML is a DeepSeek-dialect failure
   // mode, so scraping is opt-in through a profile, never a default.
   expect(dsmlWireEnabled("mixtral-8x7b-instruct")).toBe(false);

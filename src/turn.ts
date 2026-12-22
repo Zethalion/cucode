@@ -843,7 +843,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
       flushStepEntries();
 
       if (result.dsmlTags > 0) {
-        info(`DSML tag detected in model output; stripped ${result.dsmlTags} tag(s).`);
+        info(`Tool-call markup leaked into model text; stripped ${result.dsmlTags} fragment(s).`);
       }
 
       if (result.loopAborted === "repetition") {
