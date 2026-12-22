@@ -83,4 +83,22 @@ describe("ThinkingRouter", () => {
     expect(r.prose).toBe("use [reasoning] sparingly\n");
     expect(r.think).toBe("");
   });
+
+  test("[analysis] markers route to think", () => {
+    const r = collect(["visible\n[analysis]\npondering\n[/analysis]\nanswer\n"]);
+    expect(r.prose).toBe("visible\nanswer\n");
+    expect(r.think).toBe("pondering\n");
+  });
+
+  test("<think>/</think> markers route to think", () => {
+    const r = collect(["visible\n<think>\npondering\n</think>\nanswer\n"]);
+    expect(r.prose).toBe("visible\nanswer\n");
+    expect(r.think).toBe("pondering\n");
+  });
+
+  test("truncated </think routes back to prose", () => {
+    const r = collect(["visible\n<think>\npondering\n</think The answer\n"]);
+    expect(r.prose).toBe("visible\nThe answer\n");
+    expect(r.think).toBe("pondering\n");
+  });
 });

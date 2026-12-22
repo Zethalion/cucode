@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { loadConfig, type Config } from "../src/config";
-import { applyProfile, dsmlWireEnabled, listProfiles, profileById, profileForModel, reconcileProfile } from "../src/modelProfiles";
+import { compactTriggerTokensFor, loadConfig, type Config } from "../src/config";
+import { applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, reconcileProfile } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
 
@@ -27,6 +27,13 @@ test("apply writes evidence-backed knobs and stamps the id", () => {
   expect(config.compactTriggerTokens).toBe(0);
   // Applying twice changes nothing: no needless saves or announcements.
   expect(applyProfile(config, profileForModel(MAYA))).toBe(false);
+});
+
+test("ds4-1214 compaction follows the configured percent rule, not an absolute pin", () => {
+  const config = { ...baseConfig(), maxContext: 262_144, contextReserve: 2048, compactTriggerPercent: 90 };
+  expect(applyProfile(config, profileForModel(MAYA))).toBe(true);
+  expect(config.compactTriggerTokens).toBe(0);
+  expect(compactTriggerTokensFor(config)).toBe(Math.min(Math.floor((262_144 * 90) / 100), 262_144 - 2048));
 });
 
 test("a later profile change owns its values; clearing keeps them", () => {
@@ -72,8 +79,8 @@ test("the qwen38-next profile matches the served Qwen id and sets a wide trigger
   expect(config.temperature).toBe(0.6);
   expect(config.topP).toBe(0.95);
   expect(config.compactTriggerTokens).toBe(400_000);
-  // Maya owns no absolute trigger: switching back drops the pin to 0 and the
-  // configured percent rule governs again.
+  // Switching back to Maya clears the absolute pin so the configured percent
+  // window rule governs the compaction trigger.
   expect(applyProfile(config, profileForModel(MAYA))).toBe(true);
   expect(config.compactTriggerTokens).toBe(0);
 });

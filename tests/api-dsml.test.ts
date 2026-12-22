@@ -133,3 +133,155 @@ test("streamChat keeps text-channel mark-up when the engine opts out", async () 
 
   server.stop();
 });
+
+test("DS4 1214 folds [analysis], <think> and truncated </think markers into reasoning", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"content":"visible\\n<think>\\ninner thought\\n</think The answer\\n"}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    },
+  });
+
+  const config: Config = {
+    ...loadConfig(),
+    providerUrl: `http://127.0.0.1:${server.port}/v1`,
+    apiKey: "",
+    model: "deepseek-v4.1-flash-1214",
+    maxContext: 4096,
+    shell: "bash",
+    systemPrompt: "test",
+  };
+
+  const result = await streamChat({
+    config,
+    messages: [{ role: "user", content: "hi" }],
+    tools: [],
+  });
+
+  expect(result.content).toBe("visible\nThe answer");
+  expect(result.reasoning).toBe("inner thought");
+  server.stop();
+});
+
+test("streamChat drops malformed reasoning] tool-call names and keeps valid calls", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"reasoning]","arguments":"{}"}}]}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"c2","type":"function","function":{"name":"shell","arguments":"{\\"command\\":\\"ls\\"}"}}]}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    },
+  });
+
+  const config: Config = {
+    ...loadConfig(),
+    providerUrl: `http://127.0.0.1:${server.port}/v1`,
+    apiKey: "",
+    model: "deepseek-v4.1-flash-1214",
+    maxContext: 4096,
+    shell: "bash",
+    systemPrompt: "test",
+  };
+
+  const result = await streamChat({
+    config,
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: { name: "shell", description: "", parameters: {} } }],
+  });
+
+  expect(result.toolCalls.length).toBe(1);
+  expect(result.toolCalls[0].function.name).toBe("shell");
+  expect(result.toolCalls[0].function.arguments).toBe('{"command":"ls"}');
+  server.stop();
+});
+
+test("streamChat concatenates fragmented streamed tool-call names", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"she"}}]}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"ll","arguments":"{\\"command\\":\\"ls\\"}"}}]}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    },
+  });
+
+  const config: Config = {
+    ...loadConfig(),
+    providerUrl: `http://127.0.0.1:${server.port}/v1`,
+    apiKey: "",
+    model: "deepseek-v4.1-flash-1214",
+    maxContext: 4096,
+    shell: "bash",
+    systemPrompt: "test",
+  };
+
+  const result = await streamChat({
+    config,
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: { name: "shell", description: "", parameters: {} } }],
+  });
+
+  expect(result.toolCalls.length).toBe(1);
+  expect(result.toolCalls[0].function.name).toBe("shell");
+  expect(result.toolCalls[0].function.arguments).toBe('{"command":"ls"}');
+  server.stop();
+});
+
+test("streamChat accepts multiple tool calls per turn for DS4 1214", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"shell","arguments":"{\\"command\\":\\"ls\\"}"}}]}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"c2","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"a.ts\\"}"}}]}}]}',
+        "\n",
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    },
+  });
+
+  const config: Config = {
+    ...loadConfig(),
+    providerUrl: `http://127.0.0.1:${server.port}/v1`,
+    apiKey: "",
+    model: "deepseek-v4.1-flash-1214",
+    maxContext: 4096,
+    shell: "bash",
+    systemPrompt: "test",
+  };
+
+  const result = await streamChat({
+    config,
+    messages: [{ role: "user", content: "hi" }],
+    tools: [
+      { type: "function", function: { name: "shell", description: "", parameters: {} } },
+      { type: "function", function: { name: "read_file", description: "", parameters: {} } },
+    ],
+  });
+
+  expect(result.toolCalls.length).toBe(2);
+  expect(result.toolCalls[0].function.name).toBe("shell");
+  expect(result.toolCalls[1].function.name).toBe("read_file");
+  server.stop();
+});

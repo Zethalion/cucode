@@ -104,10 +104,10 @@ export interface Config {
   /**
    * Strict compaction pin in tokens: when > 0 it IS the trigger (clamped
    * under maxContext minus the reserve), bypassing the percent rule below
-   * entirely. Quantized engines degrade at an absolute context size, not
-   * at a fraction of whatever window the server happens to load, so model
-   * profiles pin the measured wall with an absolute number. The default is
-   * 0: fire at exactly compactTriggerPercent of the window.
+   * entirely. Some engines need an absolute number instead - the measured
+   * usable ceiling of the window the server actually booted, not a
+   * fraction of whatever maxContext says - so model profiles can pin it.
+   * The default is 0: fire at exactly compactTriggerPercent of the window.
    */
   compactTriggerTokens: number;
   /** Id of the active model profile ("" = none); see src/modelProfiles.ts. */
@@ -190,13 +190,25 @@ const DEFAULT_MAX_CONTEXT = 262_144;
 export const DEFAULT_MAX_STEPS = 150;
 export const DEFAULT_MAX_TOOL_CALLS = 24;
 
-const DEFAULT_SYSTEM_PROMPT = [
+// The pre-DSML-conflict default, kept so loadConfig can upgrade saved configs
+// that still hold it verbatim (a saved prompt the user edited by hand is left
+// alone).
+const PRE_DSML_PROMPT = [
   "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
   "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
   "Tool paths are workspace-relative or absolute; omit a directory argument to use the current one.",
   "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
   "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
   "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
+].join(" ");
+
+const DEFAULT_SYSTEM_PROMPT = [
+  "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
+  "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
+  "Tool paths are workspace-relative or absolute; omit a directory argument to use the current one.",
+  "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
+  "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
+  "Keep answers concise, concrete, and easy to follow. Use DSML tags only for tool calls, never in prose; do not emit delimiter fragments elsewhere.",
 ].join(" ");
 
 // The pre-compaction default, kept only so loadConfig can upgrade saved configs
@@ -400,7 +412,10 @@ function applyConfigFile(config: Config, file: string): void {
   }
   if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
   if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) {
-    config.systemPrompt = saved.systemPrompt === LEGACY_SYSTEM_PROMPT ? DEFAULT_SYSTEM_PROMPT : saved.systemPrompt;
+    config.systemPrompt =
+      saved.systemPrompt === LEGACY_SYSTEM_PROMPT || saved.systemPrompt === PRE_DSML_PROMPT
+        ? DEFAULT_SYSTEM_PROMPT
+        : saved.systemPrompt;
   }
   if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
   if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;

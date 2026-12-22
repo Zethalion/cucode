@@ -83,4 +83,19 @@ describe("foldLeakedThinking", () => {
     expect(r.content).toBe("before\nafter");
     expect(r.reasoning).toBe("monologue");
   });
+  test("[analysis] markers fold into reasoning like [reasoning]", () => {
+    const r = foldLeakedThinking("visible\n[analysis]\ninner thought\n[/analysis]\nanswer", "");
+    expect(r.content).toBe("visible\nanswer");
+    expect(r.reasoning).toBe("inner thought");
+  });
+  test("<think>/</think> markers fold into reasoning", () => {
+    const r = foldLeakedThinking("visible\n<think>\ninner thought\n</think>\nanswer", "");
+    expect(r.content).toBe("visible\nanswer");
+    expect(r.reasoning).toBe("inner thought");
+  });
+  test("truncated </think closer splits prose without swallowing the answer", () => {
+    const r = foldLeakedThinking("visible\n<think>\ninner thought\n</think The answer", "");
+    expect(r.content).toBe("visible\nThe answer");
+    expect(r.reasoning).toBe("inner thought");
+  });
 });

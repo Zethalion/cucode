@@ -1,5 +1,5 @@
 import { stripDSML } from "./dsml";
-import { dsmlWireEnabled } from "./modelProfiles";
+import { dsmlDialectFor, dsmlWireEnabled } from "./modelProfiles";
 import type { MemoryRow } from "./memory";
 import { redactSecrets } from "./redact";
 import { highlightCodeLine, langForPath } from "./highlight";
@@ -824,7 +824,7 @@ function imageBaseName(path: string): string {
  * reach the screen whole instead of being stripped as foreign markup.
  */
 function dsmlRenderText(text: string, config: Config): string {
-  return dsmlWireEnabled(config.model) ? stripDSML(text).text : text;
+  return dsmlWireEnabled(config.model) ? stripDSML(text, dsmlDialectFor(config.model)).text : text;
 }
 
 /**

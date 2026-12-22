@@ -681,10 +681,17 @@ export function handleSlash(line: string): void {
       const arg = rest.slice(sub.length).trim();
 
       if (!sub || sub === "show") {
+        // A profile can pin an absolute trigger; saying "90% of the window"
+        // then is a lie, so name the pin and the rule it shadows.
+        const pin = config.compactTriggerTokens > 0;
+        const triggerLine = pin
+          ? `compaction trigger:  ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens ` +
+            `(absolute pin; the ${config.compactTriggerPercent}% window rule is shadowed)`
+          : `compaction trigger:  ${config.compactTriggerPercent}% of the window ` +
+            `(fires at ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens)`;
         info(
           [
-            `compaction trigger:  ${config.compactTriggerPercent}% of the window ` +
-              `(fires at ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens)`,
+            triggerLine,
             `keep tokens:        ${config.compactKeepTokens}`,
             `summary box:        ${config.compactShowSummary ? "on" : "off"}`,
             `instructions:      ${config.compactInstructions}`,
@@ -695,7 +702,11 @@ export function handleSlash(line: string): void {
 
       if (sub === "trigger") {
         if (!arg) {
-          info(`Current compaction trigger: ${config.compactTriggerPercent}%`);
+          const pinNote =
+            config.compactTriggerTokens > 0
+              ? ` (shadowed by an absolute pin of ${config.compactTriggerTokens.toLocaleString("en-US")} tokens)`
+              : "";
+          info(`Current compaction trigger: ${config.compactTriggerPercent}%${pinNote}`);
         } else {
           const n = parsePositiveInt(arg);
           if (n === null || n > 100) {

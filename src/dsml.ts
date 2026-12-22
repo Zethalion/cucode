@@ -1,10 +1,29 @@
+export type DSMLDialect = "1017" | "1214";
+
 const DSML_TAG_PATTERN = /<\s*\/?\s*[|｜]\s*DSML\s*[|｜]\s*[^>]*>/gi;
+
+// DS4 1214 leaks plain <DSML> tags and plain <invoke>functions.*</invoke> /
+// to=functions.* tool-call spellings alongside the 1017 DSML dialect.
+const PLAIN_DSML_TAG_PATTERN = /<\s*\/?\s*DSML\b[^>]*>/gi;
 
 const INVOKE_BLOCK_PATTERN =
   /<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\b([^>]*)>([\s\S]*?)<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>/gi;
 
+const PLAIN_INVOKE_BLOCK_PATTERN =
+  /<\s*invoke\b([^>]*)>([\s\S]*?)<\s*\/\s*invoke\s*>/gi;
+
+const PLAIN_INVOKE_TAG_PATTERN = /<\s*(?:invoke\b[^>]*|\/\s*invoke\s*)>/gi;
+
 const PARAMETER_BLOCK_PATTERN =
   /<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\b([^>]*)>([\s\S]*?)<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>/gi;
+
+const PLAIN_PARAMETER_BLOCK_PATTERN =
+  /<\s*parameter\b([^>]*)>([\s\S]*?)<\s*\/\s*parameter\s*>/gi;
+
+const TO_FUNCTIONS_CALL_PATTERN =
+  /\bto=functions\.([A-Za-z0-9_]+)\b(?:\s*(\{[\s\S]*?\})?)?/gi;
+
+const TO_FUNCTIONS_TAG_PATTERN = /\bto=functions\.[A-Za-z0-9_]+\b/gi;
 
 // DeepSeek's native tool-call markup: <tool_call> blocks with
 // <function=name> / <parameter=name> children. The model also DRAFTS these
@@ -36,8 +55,10 @@ export interface DSMLParseResult {
 }
 
 function attribute(attrs: string, name: string): string | undefined {
-  const match = attrs.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i"));
-  return match?.[1];
+  const quoted = attrs.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, "i"));
+  if (quoted) return quoted[1];
+  const bare = attrs.match(new RegExp(`\\b${name}\\s*=\\s*([^\\s>]+)`, "i"));
+  return bare?.[1];
 }
 
 /**
@@ -50,28 +71,55 @@ function attribute(attrs: string, name: string): string | undefined {
  *   </|DSML|invoke>
  *   <｜DSML｜>
  */
-export function stripDSML(input: string): DSMLResult {
+export function stripDSML(input: string, dialect: DSMLDialect = "1017"): DSMLResult {
   let tags = 0;
-  const dropped = input.replace(TOOL_CALL_BLOCK_PATTERN, () => {
+  let text = input.replace(TOOL_CALL_BLOCK_PATTERN, () => {
     tags += 1;
     return "";
   });
-  const text = dropped
-    .replace(DSML_TAG_PATTERN, () => {
-      tags += 1;
-      return "";
-    })
-    .replace(TOOL_CALL_TAG_PATTERN, () => {
+  text = text.replace(DSML_TAG_PATTERN, () => {
+    tags += 1;
+    return "";
+  });
+  text = text.replace(TOOL_CALL_TAG_PATTERN, () => {
+    tags += 1;
+    return "";
+  });
+
+  if (dialect === "1214") {
+    text = text.replace(PLAIN_DSML_TAG_PATTERN, () => {
       tags += 1;
       return "";
     });
+    text = text.replace(PLAIN_INVOKE_BLOCK_PATTERN, () => {
+      tags += 1;
+      return "";
+    });
+    text = text.replace(PLAIN_INVOKE_TAG_PATTERN, () => {
+      tags += 1;
+      return "";
+    });
+    text = text.replace(TO_FUNCTIONS_CALL_PATTERN, () => {
+      tags += 1;
+      return "";
+    });
+    text = text.replace(TO_FUNCTIONS_TAG_PATTERN, () => {
+      tags += 1;
+      return "";
+    });
+  }
 
   return { text, tags, detected: tags > 0 };
 }
 
-export function hasDSML(input: string): boolean {
+export function hasDSML(input: string, dialect: DSMLDialect = "1017"): boolean {
   DSML_TAG_PATTERN.lastIndex = 0;
-  return DSML_TAG_PATTERN.test(input);
+  if (DSML_TAG_PATTERN.test(input)) return true;
+  if (dialect === "1214") {
+    PLAIN_DSML_TAG_PATTERN.lastIndex = 0;
+    return PLAIN_DSML_TAG_PATTERN.test(input);
+  }
+  return false;
 }
 
 /**
@@ -83,12 +131,18 @@ export function hasDSML(input: string): boolean {
  * closers do not match, so their blocks stay put; that spelling belongs
  * to engines whose wire filter is deliberately off.
  */
-export function stripToolCallBlocks(input: string): { text: string; blocks: number } {
+export function stripToolCallBlocks(input: string, dialect: DSMLDialect = "1017"): { text: string; blocks: number } {
   let blocks = 0;
-  const text = input.replace(TOOL_CALL_BLOCK_PATTERN, () => {
+  let text = input.replace(TOOL_CALL_BLOCK_PATTERN, () => {
     blocks += 1;
     return "";
   });
+  if (dialect === "1214") {
+    text = text.replace(PLAIN_INVOKE_BLOCK_PATTERN, () => {
+      blocks += 1;
+      return "";
+    });
+  }
   return { text, blocks };
 }
 
@@ -102,10 +156,62 @@ export function stripToolCallBlocks(input: string): { text: string; blocks: numb
  *   </|DSML|invoke>
  *   </|DSML|function_calls>
  */
-export function extractDSMLToolCalls(input: string): DSMLParseResult {
-  const tags = stripDSML(input).tags;
+export function extractDSMLToolCalls(input: string, dialect: DSMLDialect = "1017"): DSMLParseResult {
+  const tags = stripDSML(input, dialect).tags;
   const toolCalls: DSMLToolCall[] = [];
   let text = input;
+
+  const parseParameters = (inner: string): Record<string, unknown> => {
+    const args: Record<string, unknown> = {};
+    const patterns = dialect === "1214"
+      ? [PARAMETER_BLOCK_PATTERN, PLAIN_PARAMETER_BLOCK_PATTERN]
+      : [PARAMETER_BLOCK_PATTERN];
+    for (const pattern of patterns) {
+      pattern.lastIndex = 0;
+      let parameterMatch: RegExpExecArray | null;
+      while ((parameterMatch = pattern.exec(inner)) !== null) {
+        const parameterName = attribute(parameterMatch[1], "name");
+        if (!parameterName) continue;
+        const rawValue = parameterMatch[2].trim();
+        // The template types each parameter with string="true|false": false
+        // means the body is JSON (numbers, booleans, arrays, objects), so
+        // parse it instead of keeping it a string; absent or true keeps the
+        // raw text.
+        const asString = (attribute(parameterMatch[1], "string") ?? "true").toLowerCase() !== "false";
+        if (!asString) {
+          try {
+            args[parameterName] = JSON.parse(rawValue);
+            continue;
+          } catch {
+            // Not valid JSON after all: keep the raw text.
+          }
+        }
+        args[parameterName] = rawValue;
+      }
+    }
+    return args;
+  };
+
+  const parseJsonObject = (raw: string): Record<string, unknown> | undefined => {
+    if (!raw.trim()) return undefined;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // ignore; not JSON
+    }
+    return undefined;
+  };
+
+  const addCall = (name: string, args: Record<string, unknown>) => {
+    toolCalls.push({
+      id: `dsml_call_${toolCalls.length}`,
+      name,
+      arguments: JSON.stringify(args),
+    });
+  };
 
   INVOKE_BLOCK_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -114,60 +220,58 @@ export function extractDSMLToolCalls(input: string): DSMLParseResult {
     const attrs = match[1];
     const inner = match[2];
     const name = attribute(attrs, "name");
-
-    const args: Record<string, unknown> = {};
-    PARAMETER_BLOCK_PATTERN.lastIndex = 0;
-    let parameterMatch: RegExpExecArray | null;
-    while ((parameterMatch = PARAMETER_BLOCK_PATTERN.exec(inner)) !== null) {
-      const parameterName = attribute(parameterMatch[1], "name");
-      if (!parameterName) continue;
-      const rawValue = parameterMatch[2].trim();
-      // The template types each parameter with string="true|false": false
-      // means the body is JSON (numbers, booleans, arrays, objects), so
-      // parse it instead of keeping it a string; absent or true keeps the
-      // raw text.
-      const asString = (attribute(parameterMatch[1], "string") ?? "true").toLowerCase() !== "false";
-      if (!asString) {
-        try {
-          args[parameterName] = JSON.parse(rawValue);
-          continue;
-        } catch {
-          // Not valid JSON after all: keep the raw text.
-        }
-      }
-      args[parameterName] = rawValue;
-    }
+    const args = parseParameters(inner);
 
     // Some providers put plain JSON inside the invoke block.
     if (!Object.keys(args).length) {
-      const rawInner = inner.trim();
-      if (rawInner) {
-        try {
-          const parsed = JSON.parse(rawInner);
-          if (parsed && typeof parsed === "object") {
-            for (const [key, value] of Object.entries(parsed)) {
-              args[key] = value;
-            }
-          }
-        } catch {
-          // ignore; not JSON
-        }
+      const parsed = parseJsonObject(inner.trim());
+      if (parsed) {
+        for (const [key, value] of Object.entries(parsed)) args[key] = value;
       }
     }
 
-    if (name) {
-      toolCalls.push({
-        id: `dsml_call_${toolCalls.length}`,
-        name,
-        arguments: JSON.stringify(args),
-      });
-    }
+    if (name) addCall(name, args);
 
     text = text.slice(0, match.index) + text.slice(match.index + match[0].length);
     INVOKE_BLOCK_PATTERN.lastIndex = 0;
   }
 
-  const cleaned = stripDSML(text);
+  if (dialect === "1214") {
+    PLAIN_INVOKE_BLOCK_PATTERN.lastIndex = 0;
+    let plainMatch: RegExpExecArray | null;
+    while ((plainMatch = PLAIN_INVOKE_BLOCK_PATTERN.exec(text)) !== null) {
+      const attrs = plainMatch[1];
+      const inner = plainMatch[2];
+      let name = attribute(attrs, "name");
+      if (!name) {
+        const fn = inner.trim().match(/^functions\.([A-Za-z0-9_]+)\b/i);
+        if (fn) name = fn[1];
+      }
+      const args = parseParameters(inner);
+      if (!Object.keys(args).length) {
+        const parsed = parseJsonObject(inner.trim());
+        if (parsed) {
+          for (const [key, value] of Object.entries(parsed)) args[key] = value;
+        }
+      }
+      if (name) addCall(name, args);
+      text = text.slice(0, plainMatch.index) + text.slice(plainMatch.index + plainMatch[0].length);
+      PLAIN_INVOKE_BLOCK_PATTERN.lastIndex = 0;
+    }
+
+    TO_FUNCTIONS_CALL_PATTERN.lastIndex = 0;
+    let toMatch: RegExpExecArray | null;
+    while ((toMatch = TO_FUNCTIONS_CALL_PATTERN.exec(text)) !== null) {
+      const name = toMatch[1];
+      const rawJson = toMatch[2]?.trim();
+      const args = rawJson ? (parseJsonObject(rawJson) ?? {}) : {};
+      addCall(name, args);
+      text = text.slice(0, toMatch.index) + text.slice(toMatch.index + toMatch[0].length);
+      TO_FUNCTIONS_CALL_PATTERN.lastIndex = 0;
+    }
+  }
+
+  const cleaned = stripDSML(text, dialect);
   return { toolCalls, text: cleaned.text, tags };
 }
 
@@ -188,6 +292,7 @@ export class DSMLStreamFilter {
   // argument values are swallowed whole, like  drafts, so a
   // tool call the model writes into its content never leaks to screen.
   private inDsml = false;
+  private inPlainInvoke = false;
   // The tool-call text the last feed() swallowed (drafted arguments, whole
   // blocks, the opening tag). The caller counts it as generated tokens: the
   // model really did produce it, and without it the live tok/s and ctx
@@ -198,10 +303,10 @@ export class DSMLStreamFilter {
   // translate tool calls natively (profile "dsml": false) serve their own
   // dialects instead - closers like <tool_call|> the scans below cannot
   // terminate - so for those models every chunk must pass through untouched.
-  constructor(private enabled = true) {}
+  constructor(private enabled = true, private dialect: DSMLDialect = "1017") {}
 
   private clean(value: string): string {
-    const result = stripDSML(value);
+    const result = stripDSML(value, this.dialect);
     this.tags += result.tags;
     this.emitted += result.text;
     return result.text;
@@ -246,6 +351,20 @@ export class DSMLStreamFilter {
       this.tags += 1;
     }
 
+    if (this.inPlainInvoke) {
+      const close = /<\s*\/\s*invoke\s*>/i.exec(text);
+      if (!close) {
+        const lt = text.lastIndexOf("<");
+        this.pending = lt >= 0 && !text.slice(lt).includes(">") ? text.slice(lt) : "";
+        this.lastSwallowed = text.slice(0, text.length - this.pending.length);
+        return "";
+      }
+      this.lastSwallowed = text.slice(0, close.index + close[0].length);
+      text = text.slice(close.index + close[0].length);
+      this.inPlainInvoke = false;
+      this.tags += 1;
+    }
+
     // Drop complete blocks (there may be several in one chunk).
     let guard = 0;
     while (guard++ < 64) {
@@ -263,6 +382,26 @@ export class DSMLStreamFilter {
       text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
       this.lastSwallowed += block[0];
       this.tags += 1;
+    }
+    if (this.dialect === "1214") {
+      guard = 0;
+      while (guard++ < 64) {
+        PLAIN_INVOKE_BLOCK_PATTERN.lastIndex = 0;
+        const block = PLAIN_INVOKE_BLOCK_PATTERN.exec(text);
+        if (!block) break;
+        text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
+        this.lastSwallowed += block[0];
+        this.tags += 1;
+      }
+      guard = 0;
+      while (guard++ < 64) {
+        TO_FUNCTIONS_CALL_PATTERN.lastIndex = 0;
+        const block = TO_FUNCTIONS_CALL_PATTERN.exec(text);
+        if (!block) break;
+        text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
+        this.lastSwallowed += block[0];
+        this.tags += 1;
+      }
     }
 
     // An unclosed opener: emit what precedes it, swallow the rest.
@@ -282,6 +421,23 @@ export class DSMLStreamFilter {
       this.inDsml = true;
       return this.clean(before);
     }
+    if (this.dialect === "1214") {
+      const plainInvokeOpen = /<\s*invoke\b[^>]*>/i.exec(text);
+      if (plainInvokeOpen) {
+        const before = text.slice(0, plainInvokeOpen.index);
+        this.lastSwallowed += text.slice(plainInvokeOpen.index);
+        this.pending = "";
+        this.inPlainInvoke = true;
+        return this.clean(before);
+      }
+      const toOpen = /\bto=functions\.[A-Za-z0-9_]+\b(?:\s*\{)?/i.exec(text);
+      if (toOpen && text.slice(toOpen.index).includes("{") && !text.slice(toOpen.index).includes("}")) {
+        const before = text.slice(0, toOpen.index);
+        this.lastSwallowed += text.slice(toOpen.index);
+        this.pending = "";
+        return this.clean(before);
+      }
+    }
 
     // A trailing "<...>"-less fragment may be an incomplete DSML tag.
     const lastOpen = text.lastIndexOf("<");
@@ -297,8 +453,8 @@ export class DSMLStreamFilter {
 
   flush(): { text: string; tags: number } {
     // A block that never closed: its drafted tail stays swallowed.
-    if (this.inCall || this.inDsml) this.pending = "";
-    const result = stripDSML(this.pending);
+    if (this.inCall || this.inDsml || this.inPlainInvoke) this.pending = "";
+    const result = stripDSML(this.pending, this.dialect);
     this.tags += result.tags;
     this.emitted += result.text;
     this.pending = "";

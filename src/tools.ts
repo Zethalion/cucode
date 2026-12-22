@@ -293,13 +293,33 @@ function formatNumber(n: number): string {
   return n.toLocaleString("en-US");
 }
 
-function parseArguments(raw: string): Record<string, unknown> {
+export function parseArguments(raw: string): Record<string, unknown> {
   if (!raw || raw.trim() === "") return {};
+  let parsed: unknown;
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
     throw new Error(`Invalid JSON tool arguments: ${raw.slice(0, 300)}`);
   }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    if (keys.length === 1 && keys[0] === "incomplete_arguments" && typeof obj.incomplete_arguments === "string") {
+      const inner = obj.incomplete_arguments;
+      if (!inner || inner.trim() === "") return {};
+      try {
+        const unwrapped = JSON.parse(inner);
+        if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+          return unwrapped as Record<string, unknown>;
+        }
+        return {};
+      } catch {
+        throw new Error(`Invalid JSON tool arguments: ${inner.slice(0, 300)}`);
+      }
+    }
+    return obj;
+  }
+  return {};
 }
 
 function resolvePath(cwd: string, path: string): string {

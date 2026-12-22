@@ -1,5 +1,5 @@
-import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, stripToolCallBlocks, type DSMLParseResult, type DSMLResult } from "./dsml";
-import { dsmlWireEnabled } from "./modelProfiles";
+import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, stripToolCallBlocks, type DSMLDialect, type DSMLParseResult, type DSMLResult } from "./dsml";
+import { dsmlDialectFor, dsmlWireEnabled } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
 
@@ -73,6 +73,13 @@ function isValidJsonObject(text: string): boolean {
   }
 }
 
+const CHANNEL_MARKER_TOKEN = /\[\s*\/?\s*(?:reasoning|analysis)\b[^\]]*\]|<\s*\/?\s*(?:s|think)\b(?:\s*[^>]*>)?/gi;
+const CHANNEL_MARKER_WORD = /(?:^|\s)(?:reasoning|analysis)\]?/gi;
+
+function stripChannelMarkersFromText(text: string): string {
+  return text.replace(CHANNEL_MARKER_TOKEN, "").replace(CHANNEL_MARKER_WORD, " ").trim();
+}
+
 /**
  * A generation that ends mid-arguments leaves a native tool call whose
  * `arguments` is truncated, invalid JSON (observed with local engines that
@@ -85,14 +92,15 @@ function isValidJsonObject(text: string): boolean {
  * object that preserves it, so the model still sees what it generated.
  */
 export function sanitizeWireToolCalls(calls: ToolCall[]): ToolCall[] {
-  return calls.map((call) => {
+  const out: ToolCall[] = [];
+  for (const call of calls) {
+    const name = stripChannelMarkersFromText(stripDSML(call.function.name, "1214").text).trim();
+    if (!name) continue;
     const raw = call.function.arguments;
-    if (isValidJsonObject(raw)) return call;
-    return {
-      ...call,
-      function: { ...call.function, arguments: JSON.stringify({ incomplete_arguments: raw }) },
-    };
-  });
+    const args = isValidJsonObject(raw) ? raw : JSON.stringify({ incomplete_arguments: raw });
+    out.push({ ...call, function: { name, arguments: args } });
+  }
+  return out;
 }
 
 /** Wire form of a message: images become image_url content parts. */
@@ -468,29 +476,97 @@ function dedupeToolCalls(calls: ToolCall[]): ToolCall[] {
   return result;
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function toolNamesFromDefinitions(tools: readonly unknown[]): string[] {
+  const names: string[] = [];
+  for (const tool of tools) {
+    const entry = tool as { function?: { name?: unknown }; name?: unknown };
+    const name = typeof entry?.function?.name === "string"
+      ? entry.function.name
+      : typeof entry?.name === "string" ? entry.name : "";
+    if (name.trim()) names.push(name.trim());
+  }
+  return names;
+}
+
+function recoverToolName(name: string, knownNames: string[]): string | undefined {
+  const lower = name.toLowerCase();
+  const hits = knownNames.filter((known) => {
+    const pattern = new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(known.toLowerCase())}(?:[^a-z0-9_]|$)`, "i");
+    return pattern.test(lower);
+  });
+  if (!hits.length) return undefined;
+  hits.sort((a, b) => b.length - a.length);
+  return hits[0];
+}
+
+function looksLikeMalformedToolName(name: string): boolean {
+  return name.length > 32 || /\s/.test(name) || /[\[\]<>]/.test(name);
+}
+
+function normalizeToolName(rawName: string, knownNames: string[], dialect: DSMLDialect): string {
+  let name = stripChannelMarkersFromText(rawName);
+  if (knownNames.length) {
+    const fn = name.match(/(?:^|\s)(?:to=)?functions\.([A-Za-z0-9_]+)/i);
+    if (fn) {
+      const canonical = knownNames.find((known) => known.toLowerCase() === fn[1].toLowerCase());
+      if (canonical) return canonical;
+    }
+  }
+  name = stripDSML(name, dialect).text;
+  name = stripChannelMarkersFromText(name);
+  const canonical = knownNames.find((known) => known.toLowerCase() === name.toLowerCase());
+  if (canonical) return canonical;
+  if (knownNames.length) {
+    const recovered = recoverToolName(name, knownNames);
+    if (recovered) return recovered;
+  }
+  return name;
+}
+
 /**
  * Strip leaked DSML markup from tool-call names and arguments - but only on
  * wires that speak the DeepSeek dialect (wire = dsmlWireEnabled): a native
  * engine's structured calls carry its own spellings, and feeding them to the
- * DSML stripper is how real output used to get eaten.
+ * DSML stripper is how real output used to get eaten. Names are validated
+ * against the request's tool definitions: malformed prose names are dropped,
+ * embedded known names are recovered, and simple unknown names stay for the
+ * executor's explicit "Unknown tool" error.
  */
 function sanitizeToolCalls(
   calls: ToolCall[],
   startTags: number,
   wire: boolean,
-): { toolCalls: ToolCall[]; tags: number } {
+  knownNames: string[],
+  dialect: DSMLDialect,
+): { toolCalls: ToolCall[]; tags: number; dropped: number } {
   let tags = startTags;
-  const strip = (s: string): DSMLResult => (wire ? stripDSML(s) : { text: s, tags: 0, detected: false });
-  const toolCalls = calls.map((call) => {
-    const name = strip(call.function.name);
+  let dropped = 0;
+  const strip = (s: string): DSMLResult => (wire ? stripDSML(s, dialect) : { text: s, tags: 0, detected: false });
+  const toolCalls: ToolCall[] = [];
+  for (const call of calls) {
+    const name = normalizeToolName(call.function.name, knownNames, dialect);
+    if (knownNames.length && !knownNames.some((known) => known.toLowerCase() === name.toLowerCase())) {
+      if (!name || looksLikeMalformedToolName(name)) {
+        dropped += 1;
+        continue;
+      }
+    }
+    if (!name) {
+      dropped += 1;
+      continue;
+    }
     const args = strip(call.function.arguments);
-    tags += name.tags + args.tags;
-    return {
+    tags += args.tags;
+    toolCalls.push({
       ...call,
-      function: { name: name.text, arguments: args.text },
-    };
-  });
-  return { toolCalls, tags };
+      function: { name, arguments: args.text },
+    });
+  }
+  return { toolCalls, tags, dropped };
 }
 
 function mergeToolCall(acc: Map<number, ToolCall>, call: any, fallbackIndex: number): void {
@@ -506,7 +582,7 @@ function mergeToolCall(acc: Map<number, ToolCall>, call: any, fallbackIndex: num
   }
   if (typeof call.id === "string") existing.id = call.id;
   if (call.type === "function") existing.type = "function";
-  if (typeof call.function?.name === "string") existing.function.name = call.function.name;
+  if (typeof call.function?.name === "string") existing.function.name += call.function.name;
   if (typeof call.function?.arguments === "string") existing.function.arguments += call.function.arguments;
 }
 
@@ -517,6 +593,7 @@ interface StreamState {
   timings?: ProviderTimings;
   firstDeltaAt?: number;
   toolCalls: Map<number, ToolCall>;
+  tools: readonly unknown[];
   contentFilter: DSMLStreamFilter;
   reasoningFilter: DSMLStreamFilter;
   thinkingRouter: ThinkingRouter;
@@ -623,11 +700,13 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
 
   const wire = dsmlWireEnabled(options.config.model);
+  const dialect = dsmlDialectFor(options.config.model);
+  const knownNames = toolNamesFromDefinitions(options.tools);
   const parsedContent: DSMLParseResult = wire
-    ? extractDSMLToolCalls(rawContent)
+    ? extractDSMLToolCalls(rawContent, dialect)
     : { toolCalls: [], text: rawContent, tags: 0 };
   const parsedReasoning: DSMLResult = wire
-    ? stripDSML(rawReasoning)
+    ? stripDSML(rawReasoning, dialect)
     : { text: rawReasoning, tags: 0, detected: false };
 
   if (parsedContent.text) options.onContent?.(parsedContent.text);
@@ -655,8 +734,8 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
 
   const merged = [...providerCalls, ...dsmlCalls];
   const combined = dedupeToolCalls(merged);
-  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags, wire);
-  logSanitize(options.config, merged.length - combined.length, sanitized.tags);
+  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags, wire, knownNames, dialect);
+  logSanitize(options.config, merged.length - combined.length, sanitized.dropped, sanitized.tags);
 
   // Non-streaming replies land in one piece: hand the tool-call text to the
   // same callback the streaming path uses, so the token accounting matches.
@@ -699,14 +778,17 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
  * junk inside the brackets. An exact string test let those variants through
  * as prose, and a garbled end marker left a leak block unclosed - which then
  * swallowed the real answer that followed into the think channel. */
-const REASONING_OPEN_LINE = /^\s*(?:\[\s*reasoning\b[^\]]*\]|<\s*s\s*>)\s*$/i;
+const REASONING_OPEN_LINE = /^\s*(?:\[\s*(?:reasoning|analysis)\b[^\]]*\]|<\s*(?:s|think)\b[^>]*>)\s*$/i;
 
 /** The same for an end marker; matched anywhere in the line, because models
- * routinely run the prose straight into it ("...how do I answer?[/reasoning]"). */
-const REASONING_CLOSE_TOKEN = /\[\s*\/\s*reasoning\b[^\]]*\]|<\s*\/\s*s\s*>/i;
+ * routinely run the prose straight into it ("...how do I answer?[/reasoning]").
+ * DS4 1214 also leaks truncated closers ("</think" without ">") and
+ * "[analysis]" markers; the optional > group keeps a bare </think matched
+ * without swallowing the answer that follows. */
+const REASONING_CLOSE_TOKEN = /\[\s*\/\s*(?:reasoning|analysis)\b[^\]]*\]|<\s*\/\s*(?:s|think)\b(?:\s*[^>]*>)?/i;
 
 /** True for a line that is only an end marker. */
-const REASONING_CLOSE_LINE = /^\s*(?:\[\s*\/\s*reasoning\b[^\]]*\]|<\s*\/\s*s\s*>)\s*$/i;
+const REASONING_CLOSE_LINE = /^\s*(?:\[\s*\/\s*(?:reasoning|analysis)\b[^\]]*\]|<\s*\/\s*(?:s|think)\b(?:\s*[^>]*>)?)\s*$/i;
 
 /** Drop whole-line channel markers: they are wiring, not thought. A marker
  * mentioned inside a sentence is real text and stays. */
@@ -810,21 +892,36 @@ function couldBeOpenLine(partial: string): boolean {
   if (c === "[") {
     i += 1;
     while (i < partial.length && (partial[i] === " " || partial[i] === "\t")) i += 1;
-    const word = "reasoning";
-    let w = 0;
-    while (i < partial.length && w < word.length) {
-      if (partial[i].toLowerCase() !== word[w]) return false;
-      i += 1;
-      w += 1;
-    }
-    if (w < word.length) return true; // stream ended mid-word: still possible
-    if (i < partial.length && /\w/.test(partial[i])) return false; // \b failed
     const rest = partial.slice(i);
-    const j = rest.indexOf("]");
-    if (j === -1) return true;
-    return /^[ \t]*$/.test(rest.slice(j + 1));
+    for (const word of ["reasoning", "analysis"]) {
+      let w = 0;
+      let j = 0;
+      while (j < rest.length && w < word.length) {
+        if (rest[j].toLowerCase() !== word[w]) break;
+        j += 1;
+        w += 1;
+      }
+      if (w < word.length) {
+        if (j === rest.length) return true;
+        continue;
+      }
+      if (j < rest.length && /\w/.test(rest[j])) continue;
+      const after = rest.slice(j);
+      const close = after.indexOf("]");
+      if (close === -1) return true;
+      if (/^[ \t]*$/.test(after.slice(close + 1))) return true;
+    }
+    return false;
   }
-  if (c === "<") return /^<\s*s(\s*>?)?$/.test(partial.slice(i));
+  if (c === "<") {
+    const rest = partial.slice(i);
+    if (/^<\s*(?:s|think)\b[^>]*>\s*$/i.test(rest)) return true;
+    if (/^<\s*$/.test(rest)) return true;
+    if (/^<\s*s(?:\s*>?)?$/i.test(rest)) return true;
+    if (/^<\s*think(?:\b[^>]*>?)?$/i.test(rest)) return true;
+    if (/^<\s*t(?:h(?:i(?:n(?:k)?)?)?)?$/i.test(rest)) return true;
+    return false;
+  }
   return false;
 }
 
@@ -839,17 +936,33 @@ function couldBeginCloseToken(frag: string): boolean {
     if (frag[i] !== "/") return false;
     i += 1;
     while (i < frag.length && (frag[i] === " " || frag[i] === "\t")) i += 1;
-    const word = "reasoning";
-    let w = 0;
-    while (i < frag.length && w < word.length) {
-      if (frag[i].toLowerCase() !== word[w]) return false;
-      i += 1;
-      w += 1;
+    const rest = frag.slice(i);
+    for (const word of ["reasoning", "analysis"]) {
+      let w = 0;
+      let j = 0;
+      while (j < rest.length && w < word.length) {
+        if (rest[j].toLowerCase() !== word[w]) break;
+        j += 1;
+        w += 1;
+      }
+      if (w < word.length) {
+        if (j === rest.length) return true;
+        continue;
+      }
+      if (j < rest.length && /\w/.test(rest[j])) continue;
+      return true;
     }
-    if (w < word.length) return true;
-    return !(i < frag.length && /\w/.test(frag[i]));
+    return false;
   }
-  if (frag[0] === "<") return /^<\s*\/?(\s*s(\s*)?)?$/.test(frag);
+  if (frag[0] === "<") {
+    const rest = frag;
+    if (/^<\s*\/?\s*(?:s|think)\b(?:\s*[^>]*>)?$/i.test(rest)) return true;
+    if (/^<\s*\/?\s*$/.test(rest)) return true;
+    if (/^<\s*\/?\s*s(?:\s*>?)?$/i.test(rest)) return true;
+    if (/^<\s*\/?\s*think(?:\b[^>]*>?)?$/i.test(rest)) return true;
+    if (/^<\s*\/?\s*t(?:h(?:i(?:n(?:k)?)?)?)?$/i.test(rest)) return true;
+    return false;
+  }
   return false;
 }
 
@@ -1001,11 +1114,12 @@ export class RepetitionSentinel {
   }
 }
 
-/** Log tool-call discards (duplicate calls, stripped DSML fragments). */
-function logSanitize(config: Config, droppedCalls: number, tags: number): void {
-  if (droppedCalls <= 0 && tags <= 0) return;
+/** Log tool-call discards (duplicate calls, malformed names, stripped DSML fragments). */
+function logSanitize(config: Config, droppedDuplicateCalls: number, droppedMalformedCalls: number, tags: number): void {
+  if (droppedDuplicateCalls <= 0 && droppedMalformedCalls <= 0 && tags <= 0) return;
   debugCall(config, "api", "sanitize", {
-    droppedDuplicateCalls: droppedCalls,
+    droppedDuplicateCalls,
+    droppedMalformedCalls,
     dsmlTags: tags,
   });
 }
@@ -1013,8 +1127,10 @@ function logSanitize(config: Config, droppedCalls: number, tags: number): void {
 /** Fold a finished (or watchdog-truncated) stream into a StreamResult. */
 function finalizeStream(state: StreamState, config: Config): StreamResult {
   const wire = dsmlWireEnabled(config.model);
+  const dialect = dsmlDialectFor(config.model);
+  const knownNames = toolNamesFromDefinitions(state.tools);
   const parsedContent: DSMLParseResult = wire
-    ? extractDSMLToolCalls(state.rawContent)
+    ? extractDSMLToolCalls(state.rawContent, dialect)
     : { toolCalls: [], text: state.rawContent, tags: 0 };
   const reasoningResult = state.reasoningFilter.flush();
   // Wire-off engines still draft tool calls inside their monologue: a
@@ -1024,7 +1140,7 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
   // none of the tail-swallowing that keeps this engine's filter off.
   let reasoningText = reasoningResult.text;
   if (!wire) {
-    const stripped = stripToolCallBlocks(reasoningText);
+    const stripped = stripToolCallBlocks(reasoningText, dialect);
     if (stripped.blocks) {
       reasoningText = stripped.text;
       debugCall(config, "stream", "strip_reasoning_drafts", { blocks: stripped.blocks });
@@ -1043,8 +1159,8 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
 
   const merged = [...providerCalls, ...dsmlCalls];
   const combined = dedupeToolCalls(merged);
-  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags, wire);
-  logSanitize(config, merged.length - combined.length, sanitized.tags);
+  const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags, wire, knownNames, dialect);
+  logSanitize(config, merged.length - combined.length, sanitized.dropped, sanitized.tags);
 
   const leaked = foldLeakedThinking(parsedContent.text, reasoningText);
   if (leaked.reasoning !== reasoningText) {
@@ -1163,13 +1279,15 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
 
       const decoder = new TextDecoder();
       const dsml = dsmlWireEnabled(config.model);
+      const dialect = dsmlDialectFor(config.model);
       const state: StreamState = {
         rawContent: "",
         rawReasoning: "",
         usage: undefined,
         toolCalls: new Map<number, ToolCall>(),
-        contentFilter: new DSMLStreamFilter(dsml),
-        reasoningFilter: new DSMLStreamFilter(dsml),
+        tools: options.tools,
+        contentFilter: new DSMLStreamFilter(dsml, dialect),
+        reasoningFilter: new DSMLStreamFilter(dsml, dialect),
         thinkingRouter: new ThinkingRouter(),
         onContent: options.onContent,
         onReasoning: options.onReasoning,

@@ -6,6 +6,7 @@ import {
   IMAGE_TOKEN_COST,
 } from "../src/api";
 import { loadConfig, type Config } from "../src/config";
+import { parseArguments } from "../src/tools";
 
 const encoder = new TextEncoder();
 let calls = 0;
@@ -145,4 +146,21 @@ test("streamChat sends the wire form with image parts", async () => {
     image_url: { url: "data:image/jpeg;base64,AAAA" },
   });
   server.stop();
+});
+test("parseArguments unwraps the incomplete_arguments replay wrapper", () => {
+  expect(parseArguments('{"incomplete_arguments":"{\\"command\\":\\"ls\\"}"}')).toEqual({ command: "ls" });
+  expect(() => parseArguments('{"incomplete_arguments":"{"}')).toThrow(/Invalid JSON tool arguments/);
+});
+
+test("toWireMessage drops malformed channel-marker tool-call names on replay", () => {
+  const wire = toWireMessage({
+    role: "assistant",
+    content: "",
+    tool_calls: [
+      { id: "c1", type: "function", function: { name: "reasoning]", arguments: "{}" } },
+      { id: "c2", type: "function", function: { name: "shell", arguments: '{"command":"ls"}' } },
+    ],
+  }) as any;
+  expect(wire.tool_calls.length).toBe(1);
+  expect(wire.tool_calls[0].function.name).toBe("shell");
 });

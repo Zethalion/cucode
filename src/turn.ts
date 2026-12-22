@@ -396,7 +396,26 @@ export function processQueue(st: AppState = state): void {
 
 export function parseToolArguments(raw: string): Record<string, unknown> {
   try {
-    return JSON.parse(raw || "{}");
+    const parsed = JSON.parse(raw || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      const keys = Object.keys(obj);
+      if (keys.length === 1 && keys[0] === "incomplete_arguments" && typeof obj.incomplete_arguments === "string") {
+        const inner = obj.incomplete_arguments;
+        if (!inner || inner.trim() === "") return {};
+        try {
+          const unwrapped = JSON.parse(inner);
+          if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+            return unwrapped as Record<string, unknown>;
+          }
+          return {};
+        } catch {
+          return {};
+        }
+      }
+      return obj;
+    }
+    return {};
   } catch {
     return {};
   }

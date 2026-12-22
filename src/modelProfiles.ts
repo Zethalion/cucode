@@ -38,28 +38,57 @@ export interface ModelProfile {
    * Gates src/dsml.ts only.
    */
   dsml?: boolean;
+  /**
+   * DSML/channel dialect for the checkpoint: "1017" is the original
+   * DSML-bar invoke dialect; "1214" adds plain <DSML>/<invoke>/to=functions.*
+   * spellings and [analysis]/<think> channel markers. Defaults to "1017"
+   * when dsml is true.
+   */
+  dsmlDialect?: "1017" | "1214";
 }
 
 export const BUILTIN_PROFILES: ModelProfile[] = [
   {
     id: "ds4-1214",
     label: "DeepSeek V4.1 Flash 1214, local Maya/GSQ engines (disk-streamed MoE)",
-    patterns: ["deepseek-v4.1-flash"],
+    patterns: [
+      "deepseek-v4.1-flash-1214",
+      "deepseek-v4.1-flash-uncensored-1214",
+      "deepseek-v4.1-flash-abliterated-1214",
+      "deepseek-v4.1-flash-uncensored-gsq-rco",
+    ],
     // Served with a raw template: DSML drafts land in the text channel and
-    // must be scraped off the wire (src/dsml.ts exists for this family).
+    // must be scraped off the wire. The 1214 checkpoint also leaks plain
+    // <DSML>/<invoke>/to=functions.* spellings and <think>/[analysis] markers.
     dsml: true,
+    dsmlDialect: "1214",
     set: {
       // Measured: 1214-Maya reasons past 24,000 chars on ORDINARY turns; the
       // generic cap aborted every turn and double-capped for ~16 min per
       // action on engines whose template ignores thinking kwargs. Keep the
       // repetition sentinel, drop the length cap.
       maxReasoningChars: 0,
-      // No absolute compaction pin: compaction waits for the configured
-      // compactTriggerPercent against maxContext, not a fixed 48k wall.
+      // No absolute pin: compaction follows the configured
+      // compactTriggerPercent rule, so the set percentage is the trigger.
       compactTriggerTokens: 0,
     },
     addendum:
-      'Model profile "ds4-1214": this local DeepSeek V4.1 Flash engine streams at roughly 11 tokens/s, reasons verbosely on every turn, and its tool-call grammar degrades beyond ~50k prompt tokens. Work inside that: (1) prefer ONE tool call per turn over parallel calls; (2) build large files through successive small edit_file appends (~100 lines each) instead of one huge write_file response; (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
+      'Model profile "ds4-1214": this local DeepSeek V4.1 Flash 1214 engine streams at roughly 11 tokens/s and reasons verbosely on every turn. Work inside that: (1) multiple tool calls per turn are supported - batch independent calls when useful, but avoid redundant parallel calls; (2) build large files through successive small edit_file appends (~100 lines each) instead of one huge write_file response; (3) read targeted line ranges, never whole files; (4) compaction follows the configured percent trigger. Channel hygiene: the 1214 checkpoint can leak <think>/</think>, [analysis], and DSML fragments; keep visible prose free of channel markers and DSML tags, and use DSML only for tool calls.',
+  },
+  {
+    id: "ds4-1017",
+    label: "DeepSeek V4.1 Flash 1017, local Maya/GSQ engines",
+    patterns: ["deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"],
+    // The original DSML dialect was calibrated for 1017; keep it separate from
+    // 1214 so a checkpoint-specific parser/addendum does not bleed across.
+    dsml: true,
+    dsmlDialect: "1017",
+    set: {
+      maxReasoningChars: 0,
+      compactTriggerTokens: 0,
+    },
+    addendum:
+      'Model profile "ds4-1017": this local DeepSeek V4.1 Flash 1017 engine uses the 1017 DSML tool-call dialect (DSML invoke/parameter blocks). Work inside that: (1) prefer one tool call per turn when the engine is slow; (2) build large files through successive small edit_file appends (~100 lines each); (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
   },
   {
     id: "qwen38-next",
@@ -157,6 +186,12 @@ export function profileForModel(
  */
 export function dsmlWireEnabled(model: string): boolean {
   return profileForModel(model)?.dsml === true;
+}
+
+/** Checkpoint-specific DSML/channel dialect; defaults to the original 1017 dialect. */
+export function dsmlDialectFor(model: string): "1017" | "1214" {
+  const profile = profileForModel(model);
+  return profile?.dsmlDialect ?? "1017";
 }
 
 export function profileById(

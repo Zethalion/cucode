@@ -175,3 +175,35 @@ test("stripToolCallBlocks counts several blocks", () => {
   expect(r.blocks).toBe(2);
   expect(r.text).toBe(" mid ");
 });
+
+test("1214 dialect strips plain DSML tags, invoke blocks and to=functions calls", () => {
+  const r = stripDSML(
+    'hello <DSML> world <invoke>functions.shell</invoke> to=functions.shell {"command":"ls"}',
+    "1214",
+  );
+  expect(r.detected).toBe(true);
+  expect(r.tags).toBeGreaterThan(0);
+  expect(r.text).not.toContain("DSML");
+  expect(r.text).not.toContain("invoke");
+  expect(r.text).not.toContain("to=functions");
+});
+
+test("1214 dialect extracts plain invoke and to=functions calls", () => {
+  const r = extractDSMLToolCalls(
+    'before <invoke>functions.shell</invoke> after to=functions.shell {"command":"ls"}',
+    "1214",
+  );
+  expect(r.toolCalls.length).toBe(2);
+  expect(r.toolCalls[0].name).toBe("shell");
+  expect(r.toolCalls[1].name).toBe("shell");
+  expect(r.toolCalls[1].arguments).toBe('{"command":"ls"}');
+  expect(r.text).not.toContain("invoke");
+  expect(r.text).not.toContain("to=functions");
+});
+
+test("1214 stream filter swallows plain invoke blocks", () => {
+  const f = new DSMLStreamFilter(true, "1214");
+  const out = f.feed("hello <invoke>functions.shell</invoke> world");
+  expect(out).toBe("hello  world");
+  expect(f.lastSwallowed).toContain("<invoke>");
+});
