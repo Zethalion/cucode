@@ -322,6 +322,15 @@ export function handleKey(key: Key): void {
     }
   }
 
+  // The full-size Stats tab is a view, not a popup: Esc returns to Chat.
+  if (key.kind === "esc" && state.sessionView === "stats") {
+    state.sessionView = "chat";
+    state.statsPopup = false;
+    state.scrollOffset = 0;
+    drawNow();
+    return;
+  }
+
   // The stats window stays passive: it holds only the Esc key, so typing,
   // submitting and scrolling keep working while it is up; its text rides
   // on the transcript's own select-and-copy machinery.

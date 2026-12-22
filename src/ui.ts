@@ -85,6 +85,8 @@ export interface ClickRegion {
   tabClose?: boolean;
   /** Header strip buttons: "+" new session, or ◀/▶ tab-scroll. */
   headerAction?: "new" | "left" | "right" | "config";
+  /** Second bar's Chat/Stats view selector. */
+  sessionView?: "chat" | "stats";
   /** Optional inclusive 1-based column range; rows without these are full-width. */
   xStart?: number;
   xEnd?: number;
@@ -110,6 +112,7 @@ export type MenuFieldKey =
   | "diffMode"
   | "mcpState"
   | "mouseCapture"
+  | "extendedSessionView"
   | "maxSteps"
   | "maxToolCalls"
   | "maxRepeatedCalls"
@@ -321,10 +324,14 @@ export interface ScreenState {
   promptEdit?: PromptEditorState | null;
   /** Session stats window rows (plain text); null when the window is closed. */
   statsRows?: string[] | null;
-  /** Header tab strip: open sessions + running shell subtasks. */
+  /** Header tab strip: open sessions (and shell subtasks in legacy mode). */
   tabs?: TabInfo[];
   /** First visible tab when the strip overflows the width. */
   tabScroll?: number;
+  /** Second bar: Chat, Stats and the active session's shell subtasks. */
+  sessionTabs?: TabInfo[];
+  /** First visible tab when the second strip overflows the width. */
+  sessionTabScroll?: number;
 }
 
 const RESET = "\x1b[0m";
@@ -1464,9 +1471,34 @@ export function fitTranscript(
   return { ...narrower, width: cols - 2, showBar: true };
 }
 
-/** One tab in the header strip: an open session or a running shell subtask. */
+/**
+ * Full-size Stats-tab content. Unlike the compact status-bar popup, this is
+ * ordinary transcript content: it uses the full available width, participates
+ * in scrolling and selection, and has no floating stats-box hit regions.
+ */
+export function renderStatsView(rowsText: string[], cols: number): TranscriptRender {
+  const line = (text: string, color: string): string =>
+    `${color}${fitVisible(text, cols)}${RESET}`;
+  return {
+    lines: [
+      line("session statistics", "\x1b[1;36m"),
+      "",
+      ...rowsText.map((row) => line(row, "\x1b[97m")),
+      "",
+      line("Esc or Chat returns to the conversation", "\x1b[90m"),
+    ],
+    regions: [],
+    ranges: [],
+    width: cols,
+    showBar: false,
+  };
+}
+
+/** One tab in a header strip: a session, shell subtask, or session view. */
 export interface TabInfo {
-  kind: "session" | "shell";
+  kind: "session" | "shell" | "view";
+  /** Chat/Stats selector on the extended session bar. */
+  view?: "chat" | "stats";
   label: string;
   active: boolean;
   /** Session tab streaming/compacting, or shell job still running. */
@@ -1492,6 +1524,15 @@ export interface HeaderRegion {
   action?: "new" | "left" | "right" | "config";
 }
 
+/** Rendering choices shared by the session and extended-session strips. */
+export interface HeaderTabOptions {
+  prefix?: string;
+  wordmark?: boolean;
+  newButton?: boolean;
+  /** Paint the one-cell gap after session tabs black instead of the input bg. */
+  blackSessionGaps?: boolean;
+}
+
 /**
  * Which tabs fit in the header strip starting at `scroll`. Shared by the
  * renderer and by main.ts, which uses it to keep the active tab visible.
@@ -1500,16 +1541,22 @@ export function tabWindow(
   tabs: TabInfo[],
   cols: number,
   scroll: number,
+  options: HeaderTabOptions = {},
 ): { first: number; last: number; overflow: boolean } {
-  const prefix = "cucode ";
+  const prefix = options.prefix ?? "cucode ";
+  const newButton = options.newButton ?? true;
   const budget = Math.max(0, cols - prefix.length);
   const labelMax = 18;
-  const width = (t: TabInfo) => Math.min(displayWidth(t.label), labelMax) + 5;
+  // View tabs have no mark or close button: leading/trailing spaces plus one
+  // inter-tab gap occupy label + 3 cells. Session/shell tabs keep their mark,
+  // close button and gap (label + 6 including the accounting gap).
+  const width = (t: TabInfo) =>
+    Math.min(displayWidth(t.label), labelMax) + (t.kind === "view" ? 2 : 5);
   const total = tabs.reduce((s, t) => s + width(t) + 1, 0);
-  // The "+" button always sits right of the tabs; when they do not all fit,
-  // two 3-column scroll arrows flank them too.
-  const overflow = total + 2 > budget;
-  const avail = Math.max(0, budget - 2 - (overflow ? 6 : 0));
+  const buttonWidth = newButton ? 2 : 0;
+  // When they do not all fit, two 3-column scroll arrows flank the tabs.
+  const overflow = total + buttonWidth > budget;
+  const avail = Math.max(0, budget - buttonWidth - (overflow ? 6 : 0));
   // When everything fits the window is the whole strip, whatever the
   // remembered scroll says (it only matters while overflowing).
   const first = overflow
@@ -1608,18 +1655,24 @@ export function renderHeaderTabs(
   tabs: TabInfo[],
   cols: number,
   scroll = 0,
+  options: HeaderTabOptions = {},
 ): { line: string; regions: HeaderRegion[] } {
-  const prefix = "cucode ";
+  const prefix = options.prefix ?? "cucode ";
+  const showWordmark = options.wordmark ?? true;
+  const showNew = options.newButton ?? true;
+  const blackSessionGaps = options.blackSessionGaps ?? false;
   const labelMax = 18;
-  const { first, last, overflow } = tabWindow(tabs, cols, scroll);
+  const { first, last, overflow } = tabWindow(tabs, cols, scroll, options);
   const canLeft = overflow && first > 0;
   const canRight = overflow && last < tabs.length - 1;
 
   const regions: HeaderRegion[] = [];
-  let line = `\x1b[1;36m${prefix}${RESET}`;
+  let line = showWordmark ? `\x1b[1;36m${prefix}${RESET}` : "";
   // The "cucode" wordmark itself is a button: it opens the config menu.
-  regions.push({ xStart: 1, xEnd: prefix.length - 1, close: false, action: "config" });
-  let x = prefix.length + 1;
+  if (showWordmark) {
+    regions.push({ xStart: 1, xEnd: prefix.length - 1, close: false, action: "config" });
+  }
+  let x = showWordmark ? prefix.length + 1 : 1;
   const arrow = (glyph: string, enabled: boolean, action: "left" | "right") => {
     // 3 columns wide, same background as the input box; dim when the arrow
     // has nowhere to scroll.
@@ -1629,6 +1682,19 @@ export function renderHeaderTabs(
   };
   if (overflow) arrow("◀", canLeft, "left");
   for (const t of tabs.slice(first, last + 1)) {
+    // Chat and Stats are view selectors, not session tabs: they have no mark
+    // or ×. Their body is a padded label and their hit region excludes the
+    // inter-tab gap.
+    if (t.kind === "view") {
+      const label = truncatePlain(t.label, labelMax);
+      const lw = displayWidth(label);
+      const body = ` ${label} `;
+      if (t.active) line += `\x1b[7m${body}${RESET} `;
+      else line += `${INPUT_BG}\x1b[38;5;244m${body} ${RESET}`;
+      regions.push({ xStart: x, xEnd: x + lw + 1, tab: t, close: false });
+      x += lw + 3;
+      continue;
+    }
     // A session tab with running background jobs shows it: spinner mark
     // (activity) plus a ·$N count, so the tab to monitor is obvious.
     const suffix = t.kind === "session" && t.jobs ? `·$${t.jobs}` : "";
@@ -1645,11 +1711,16 @@ export function renderHeaderTabs(
     // after it; unfocused tabs sit on the input box's background (the gap
     // included, so neighbouring tabs read as one quiet band) in the same
     // dim gray the disabled scroll arrows use. Column math is identical for
-    // both: mark, gap, label, gap, ×, gap = lw + 5 cells.
+    // both: mark, gap, label, gap, ×, gap = lw + 5 cells. In extended mode
+    // the session gap is explicitly black, making neighbouring sessions
+    // visually separate without changing the column math.
+    const gap = blackSessionGaps && t.kind === "session" ? `\x1b[40m \x1b[0m` : " ";
     if (t.active) {
-      line += `\x1b[7m${mark} ${label} ×${RESET} `;
-    } else {
+      line += `\x1b[7m${mark} ${label} ×${RESET}${gap}`;
+    } else if (gap === " ") {
       line += `${INPUT_BG}\x1b[38;5;244m${mark} ${label} × ${RESET}`;
+    } else {
+      line += `${INPUT_BG}\x1b[38;5;244m${mark} ${label} ×${RESET}${gap}`;
     }
     // Body region covers the mark, the label, and the gap before the × so
     // clicks near the close button still switch tabs; only the × column
@@ -1659,8 +1730,10 @@ export function renderHeaderTabs(
     x += lw + 5;
   }
   if (overflow) arrow("▶", canRight, "right");
-  line += `\x1b[1m +${RESET}`;
-  regions.push({ xStart: x, xEnd: x + 1, close: false, action: "new" });
+  if (showNew) {
+    line += `\x1b[1m +${RESET}`;
+    regions.push({ xStart: x, xEnd: x + 1, close: false, action: "new" });
+  }
   return { line, regions };
 }
 
@@ -3052,35 +3125,58 @@ export function renderScreen(state: ScreenState): {
   // The status segments feed the status row in every branch below plus the
   // click-region sizing: computed once per frame.
   const segs = statusSegments(state);
-  const header = renderHeaderTabs(state.tabs ?? [], cols, state.tabScroll ?? 0);
-  const headerRegions: ClickRegion[] = header.regions.map((r) => ({
-    start: 1,
-    end: 1,
-    entryIndex: -1,
-    xStart: r.xStart,
-    xEnd: r.xEnd,
-    tabIndex: r.tab?.kind === "session" ? r.tab.index : undefined,
-    jobId: r.tab?.jobId,
-    ownerIndex: r.tab?.owner,
-    tabClose: r.close,
-    headerAction: r.action,
-  }));
+  const header = renderHeaderTabs(state.tabs ?? [], cols, state.tabScroll ?? 0, {
+    blackSessionGaps: true,
+  });
+  const sessionHeader = state.sessionTabs
+    ? renderHeaderTabs(state.sessionTabs, cols, state.sessionTabScroll ?? 0, {
+        prefix: "",
+        wordmark: false,
+        newButton: false,
+        blackSessionGaps: true,
+      })
+    : null;
+  const headerRegions: ClickRegion[] = [];
+  const addHeaderRegions = (regions: HeaderRegion[], row: number): void => {
+    for (const r of regions) {
+      headerRegions.push({
+        start: row,
+        end: row,
+        entryIndex: -1,
+        xStart: r.xStart,
+        xEnd: r.xEnd,
+        tabIndex: r.tab?.kind === "session" ? r.tab.index : undefined,
+        jobId: r.tab?.jobId,
+        ownerIndex: r.tab?.owner,
+        tabClose: r.close,
+        headerAction: r.action,
+        sessionView: r.tab?.view,
+      });
+    }
+  };
+  addHeaderRegions(header.regions, 1);
   const lines: string[] = [header.line];
+  if (sessionHeader) {
+    addHeaderRegions(sessionHeader.regions, 2);
+    lines.push(sessionHeader.line);
+  }
+  const headerCount = lines.length;
+  const popupArea = Math.max(1, rows - 2 - headerCount);
 
   // The prompt editor is the topmost window: it opens from the config menu
   // and owns keys and mouse while it is up.
   if (state.promptEdit) {
     const ed = renderPromptEditor(state.promptEdit, cols, rows);
-    const area = Math.max(1, rows - 3);
+    const area = popupArea;
     const top = Math.max(0, Math.floor((area - ed.lines.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
+    while (lines.length < headerCount + top) lines.push("");
     for (const line of ed.lines) {
       if (lines.length < rows - 2) lines.push(line);
     }
     while (lines.length < rows - 2) lines.push("");
     lines.push(`\x1b[90m${truncatePlain(PROMPT_EDITOR_HELP, cols)}${RESET}`);
     lines.push(renderStatus(state, cols, segs));
-    const cursorRow = Math.min(rows - 2, 1 + top + ed.cursorRow + 1);
+    const cursorRow = Math.min(rows - 2, headerCount + top + ed.cursorRow + 1);
     return {
       lines,
       cursorRow,
@@ -3094,9 +3190,9 @@ export function renderScreen(state: ScreenState): {
   // menu state is kept but hidden, and the manager owns keys and clicks.
   if (state.memoryPopup) {
     const mm = renderMemoryManager(state.memoryPopup, cols, rows);
-    const area = Math.max(1, rows - 3);
+    const area = popupArea;
     const top = Math.max(0, Math.floor((area - mm.lines.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
+    while (lines.length < headerCount + top) lines.push("");
     for (const line of mm.lines) {
       if (lines.length < rows - 2) lines.push(line);
     }
@@ -3104,7 +3200,7 @@ export function renderScreen(state: ScreenState): {
 
     const clickRegions: ClickRegion[] = [];
     for (const region of mm.regions) {
-      const screenRow = 1 + top + region.row + 1; // 1-based
+      const screenRow = headerCount + top + region.row + 1; // 1-based
       if (screenRow > rows - 2) break;
       clickRegions.push({
         start: screenRow,
@@ -3121,16 +3217,16 @@ export function renderScreen(state: ScreenState): {
       `\x1b[90m${truncatePlain("↑↓ select · Enter view · n new · e edit · d delete · p pin · Esc close", cols)}${RESET}`,
     );
     lines.push(renderStatus(state, cols, segs));
-    const cursorRow = Math.min(rows - 2, 1 + top + mm.cursorRow + 1);
+    const cursorRow = Math.min(rows - 2, headerCount + top + mm.cursorRow + 1);
     return { lines, cursorRow, cursorCol: mm.cursorCol, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
   if (state.menu?.open) {
     const menu = renderMenu(state.menu, cols, rows);
     // Vertically center the popup between the header and the help/status rows.
-    const area = Math.max(1, rows - 3);
+    const area = popupArea;
     const top = Math.max(0, Math.floor((area - menu.lines.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
+    while (lines.length < headerCount + top) lines.push("");
     for (const line of menu.lines) {
       if (lines.length < rows - 2) lines.push(line);
     }
@@ -3143,7 +3239,7 @@ export function renderScreen(state: ScreenState): {
     // Map popup-local hit regions to absolute screen rows for mouse support.
     const clickRegions: ClickRegion[] = [];
     for (const region of menu.regions) {
-      const screenRow = 1 + top + region.row + 1; // 1-based
+      const screenRow = headerCount + top + region.row + 1; // 1-based
       if (screenRow > rows - 2) break;
       clickRegions.push({
         start: screenRow,
@@ -3156,16 +3252,16 @@ export function renderScreen(state: ScreenState): {
       });
     }
 
-    const cursorRow = Math.min(rows - 2, 1 + top + menu.cursorRow + 1);
+    const cursorRow = Math.min(rows - 2, headerCount + top + menu.cursorRow + 1);
     return { lines, cursorRow, cursorCol: menu.cursorCol, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
   // Expanded image preview: centered over the chat area, like the menu popup.
   if (state.imagePopup) {
     const pop = renderImagePopup(state.imagePopup, cols, rows);
-    const area = Math.max(1, rows - 3);
+    const area = popupArea;
     const top = Math.max(0, Math.floor((area - pop.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
+    while (lines.length < headerCount + top) lines.push("");
     for (const line of pop) {
       if (lines.length < rows - 2) lines.push(line);
     }
@@ -3180,9 +3276,9 @@ export function renderScreen(state: ScreenState): {
   // Undo & fork history picker: same centered treatment as the resume picker.
   if (state.undoPopup) {
     const pop = renderUndoPopup(state.undoPopup, cols, rows);
-    const area = Math.max(1, rows - 3);
+    const area = popupArea;
     const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
+    while (lines.length < headerCount + top) lines.push("");
     for (const line of pop.lines) {
       if (lines.length < rows - 2) lines.push(line);
     }
@@ -3190,7 +3286,7 @@ export function renderScreen(state: ScreenState): {
 
     const undoClickRegions: ClickRegion[] = [];
     for (const region of pop.regions) {
-      const screenRow = 1 + top + region.row + 1; // 1-based
+      const screenRow = headerCount + top + region.row + 1; // 1-based
       if (screenRow > rows - 2) break;
       undoClickRegions.push({
         start: screenRow,
@@ -3210,9 +3306,9 @@ export function renderScreen(state: ScreenState): {
   // Resume-session picker: centered over the chat area, like the menu popup.
   if (state.sessionPopup) {
     const pop = renderSessionPopup(state.sessionPopup, cols, rows);
-    const area = Math.max(1, rows - 3);
+    const area = popupArea;
     const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
-    while (lines.length < 1 + top) lines.push("");
+    while (lines.length < headerCount + top) lines.push("");
     for (const line of pop.lines) {
       if (lines.length < rows - 2) lines.push(line);
     }
@@ -3221,7 +3317,7 @@ export function renderScreen(state: ScreenState): {
     // Map popup-local hit regions to absolute screen rows for mouse support.
     const clickRegions: ClickRegion[] = [];
     for (const region of pop.regions) {
-      const screenRow = 1 + top + region.row + 1; // 1-based
+      const screenRow = headerCount + top + region.row + 1; // 1-based
       if (screenRow > rows - 2) break;
       clickRegions.push({
         start: screenRow,
@@ -3277,7 +3373,7 @@ export function renderScreen(state: ScreenState): {
 
   const area = Math.max(
     0,
-    rows - 2 - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length -
+    rows - 1 - headerCount - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length -
       pickLines.length,
   );
   const transcriptDetails =
@@ -3310,7 +3406,7 @@ export function renderScreen(state: ScreenState): {
   const scrollbar: ScrollbarInfo | null = showBar
     ? {
         col: cols,
-        top: 2,
+        top: headerCount + 1,
         height: visibleCount,
         thumbTop,
         thumbLen,
@@ -3326,8 +3422,8 @@ export function renderScreen(state: ScreenState): {
     const regionEnd = Math.min(region.end, start + visibleCount - 1);
     if (regionStart <= regionEnd) {
       clickRegions.push({
-        start: 2 + (regionStart - start),
-        end: 2 + (regionEnd - start),
+        start: headerCount + 1 + (regionStart - start),
+        end: headerCount + 1 + (regionEnd - start),
         entryIndex: region.entryIndex,
       });
     }
@@ -3446,7 +3542,7 @@ export function renderScreen(state: ScreenState): {
   // to copy).
   if (state.statsRows && state.statsRows.length) {
     const box = statsBoxCells(state.statsRows, cols);
-    const areaTop = 2; // chat lives from row 2 down to the input block
+    const areaTop = headerCount + 1; // chat lives below both header bars
     const areaBottom = inputStart; // 1-based rows 2 .. inputStart
     const top = Math.max(
       areaTop,

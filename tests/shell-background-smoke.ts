@@ -94,7 +94,8 @@ const headerNow = async (): Promise<string> => {
   proc.terminal!.resize(100, 30);
   await wait(250);
   const screen = clean(output.slice(output.lastIndexOf("\x1b[2J")));
-  return screen.split("\r\n")[0] ?? "";
+  // Shell subtask tabs live on the extended session bar (row 2).
+  return screen.split("\r\n").slice(0, 2).join("\r\n");
 };
 
 proc.terminal!.write("run the slow thing\r");

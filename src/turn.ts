@@ -39,7 +39,11 @@ export function submitPrompt(text: string, st: AppState = state): void {
   // The user typed something: show them the conversation again. A delivered
   // shell result does not: an open output pane stays open (its result is in
   // the transcript either way, and the tab is still there to reopen).
-  if (!shellNotice) st.jobView = null;
+  if (!shellNotice) {
+    if (st.sessionView === "stats") st.scrollOffset = 0;
+    st.jobView = null;
+    st.sessionView = "chat";
+  }
   const refs = shellNotice ? [] : parseFileReferences(text);
   const blocks: string[] = [];
   const attachedImages: string[] = [];
@@ -322,6 +326,9 @@ export function focusShellTab(id: number): void {
   const ownerIndex = tabs.indexOf(entry.owner);
   if (ownerIndex < 0) return;
   entry.inspected = true;
+  // A shell pane and the stats window are alternative views of one session.
+  entry.owner.statsPopup = false;
+  entry.owner.sessionView = "chat";
   // Clicking the subtask that is already on screen closes the pane again.
   if (ownerIndex === activeTab && entry.owner.jobView === id) {
     exitJobView(entry.owner);

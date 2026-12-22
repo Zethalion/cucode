@@ -54,22 +54,15 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const click = (x: number, y: number) => `\x1b[<0;${x};${y}M`; // SGR left-button press
 
-// Geometry for a 100x30 terminal: popup is 94 wide, left margin 3, and the
-// box has a CONSTANT height (field area sized to the largest submenu — the
-// 13-row Context group — plus a 4-row hint strip), so it sits at rows 4..25
-// no matter which tab is open: border 4, tabs 5, fields 7..19.
-// Tab labels start at column 6 (3 columns between labels):
-// [Connection] 6-17, Context 21-27, Compaction 31-40, Memory 44-49,
-// Skills 53-58, MCP 62-64, Debug 68-72, Agent 76-80, About 84-88.
 proc.terminal!.write("\x1b"); // open config menu
-await wait(200);
+await wait(1000);
 
-proc.terminal!.write(click(47, 5)); // click the "Memory" submenu tab
+proc.terminal!.write(click(50, 4)); // click the "Memory" submenu tab
 await wait(200);
 const afterTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const tabSwitched = afterTab.includes("Memory inject") && afterTab.includes("Memory chars");
 
-proc.terminal!.write(click(40, 8)); // click the "Memory chars" field row
+proc.terminal!.write(click(40, 7)); // click the "Memory chars" field row
 await wait(200);
 
 // Replace the default "4000" with "2500" and save.
@@ -78,19 +71,18 @@ await wait(100);
 proc.terminal!.write("2500\r");
 await wait(300);
 
-// Reopen the menu and switch to the Debug submenu (Debug tab at 68-72 on
-// the tab row at row 5).
+// Reopen the menu and switch to the Debug submenu.
 proc.terminal!.write("\x1b");
-await wait(200);
-proc.terminal!.write(click(70, 5)); // click the "Debug" submenu tab
+await wait(500);
+proc.terminal!.write(click(77, 4)); // click the "Debug" submenu tab
 await wait(200);
 const afterDebugTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const debugTabSwitched =
-  afterDebugTab.includes("Debug log") && afterDebugTab.includes("Debug chans");
+  afterDebugTab.includes("Debug log") && afterDebugTab.includes("append protocol events");
 
-// Click the "Debug log" switch row (row 7): the click itself flips the
+// Click the "Debug log" switch row (row 6): the click itself flips the
 // default "off" to "on"; typing is ignored on switch rows. Save with Enter.
-proc.terminal!.write(click(40, 7));
+proc.terminal!.write(click(40, 6));
 await wait(200);
 proc.terminal!.write("\x7f\x7f\x7f");
 await wait(100);

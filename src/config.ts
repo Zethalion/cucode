@@ -140,6 +140,8 @@ export interface Config {
   /** When false, mouse reporting stays off so the terminal's native text
    * selection and right-click copy keep working (clicks/scroll are lost). */
   mouseCapture: boolean;
+  /** Show the second, per-session bar with Chat, Stats and shell tabs. */
+  extendedSessionView: boolean;
   /** Transcript lines one mouse-wheel notch scrolls, up or down (1-20). */
   wheelScrollLines: number;
   /** When true, reading an image file also attaches the picture itself to
@@ -325,6 +327,7 @@ const DEFAULTS: Config = {
   mcpServers: [],
   userNick: "",
   mouseCapture: true,
+  extendedSessionView: true,
   wheelScrollLines: 3,
   imageVision: true,
   visionLowRes: true,
@@ -510,6 +513,9 @@ function applyConfigFile(config: Config, file: string): void {
   }
   if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
   if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;
+  if (typeof saved.extendedSessionView === "boolean") {
+    config.extendedSessionView = saved.extendedSessionView;
+  }
   if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
     config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
   }
@@ -687,6 +693,12 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   if (process.env.CUCODE_AMBIGUOUS_WIDE !== undefined) {
     config.ambiguousWide = envBool("CUCODE_AMBIGUOUS_WIDE", config.ambiguousWide);
     config.mouseCapture = envBool("CUCODE_MOUSE", config.mouseCapture);
+  }
+  if (process.env.CUCODE_EXTENDED_SESSION_VIEW !== undefined) {
+    config.extendedSessionView = envBool(
+      "CUCODE_EXTENDED_SESSION_VIEW",
+      config.extendedSessionView,
+    );
   }
   if (process.env.CUCODE_DIFF_MODE === "merged" || process.env.CUCODE_DIFF_MODE === "side-by-side") {
     config.diffMode = process.env.CUCODE_DIFF_MODE;

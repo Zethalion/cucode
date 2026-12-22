@@ -136,16 +136,25 @@ come after the cut.
 
 ## Tabs
 
-The header row shows one tab per open session plus one per background shell
-job (a subtask). The focused tab is an inverted block; unfocused tabs sit on
-the input box's dark background, so the strip reads as one quiet band with
-the active tab cut out of it. Session tabs show up to 18 characters of their session name;
+The top header row shows one tab per open session, with a black gap between
+sessions. By default, **Extended session view** adds a second bar below it:
+**Chat** returns to the current conversation, **Stats** opens a full-size
+session statistics view with session metadata, model/context details,
+transcript and queue counts, and lifetime generation totals. The status bar's
+ctx readout still opens the compact stats popup. The active session's
+background shell jobs
+(a subtask) appear as tabs on that second row. Other sessions' shell tabs are
+not shown there. Turning **Extended session view** off in the config menu
+restores the original single strip, with session and shell tabs together.
+
+The focused tab is an inverted block; unfocused tabs sit on the input box's
+dark background. Session tabs show up to 18 characters of their session name;
 a subtask tab is labelled with the **task**, not the raw command: the `cd <dir> &&`
 boilerplate every command is wrapped in and the trailing output pipes are
 stripped, the launcher and a generic verb (`bun`, `run`, `x`) drop out in
 favour of the program behind them, and a file argument contributes its bare
 name, `cd /x && bun test tests/speed.test.ts 2>&1 | tail -5` becomes
-`test speed.test`. When the strip cannot fit every tab, 3-column `◀`/`▶`
+`test speed.test`. When a strip cannot fit every tab, 3-column `◀`/`▶`
 arrows scroll it. Click a session tab body to switch to it; click its `×` to
 close it (a subtask's `×` kills the process instead). Closing a session tab
 saves its snapshot and leaves it resumable; it never kills anything. A tab

@@ -343,7 +343,9 @@ export interface AppState {
   sessionPopup: SessionPopupState | null;
   /** Session stats popup, opened by clicking the status row's ctx segment. */
   statsPopup: boolean;
-  /** Per-request performance samples feeding the stats popup (capped ring). */
+  /** Full-size view selected by the extended session bar's Stats tab. */
+  sessionView: "chat" | "stats";
+  /** Per-request performance samples feeding the stats views (capped ring). */
   turnSamples: TurnSample[];
   /** /undo history picker: pick a prompt turn to roll back to or fork at. */
   undoPopup: UndoPopupState | null;

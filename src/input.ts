@@ -4,7 +4,7 @@
 // the three setters are the seams for writes whose owners stay in main.ts
 // (the tab strip clears selections; the scroll offset stays main-side).
 
-import { activeTab, closeTab, logAction, setTabScroll, startNewSession, state, switchMode, switchTab, tabScroll, tabs } from "./sessions";
+import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchMode, switchTab, tabScroll, tabs } from "./sessions";
 import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
@@ -79,7 +79,8 @@ export function handleMouse(key: {
   // except plain clicks on the header row (tab switching stays reachable).
   if (
     state.promptEdit &&
-    !(key.button === 0 && !key.motion && key.y === 1)
+    !(key.button === 0 && !key.motion &&
+      (key.y === 1 || (key.y === 2 && config.extendedSessionView)))
   ) {
     handlePromptMouse(key);
     return;
@@ -134,11 +135,11 @@ export function handleMouse(key: {
   // tab's body opens that job's output pane, the × closes a session tab or
   // kills a subtask.
   // Handled on press so header clicks never arm a text selection.
-  if (key.y === 1 && key.button === 0) {
+  if ((key.y === 1 || key.y === 2) && key.button === 0) {
     const region = clickRegions.find(
       (candidate) =>
-        candidate.start === 1 &&
-        candidate.end === 1 &&
+        candidate.start === key.y &&
+        candidate.end === key.y &&
         candidate.xStart !== undefined &&
         key.x >= candidate.xStart &&
         (candidate.xEnd === undefined || key.x <= candidate.xEnd),
@@ -161,16 +162,44 @@ export function handleMouse(key: {
         startNewSession();
       } else if (region.headerAction === "left" || region.headerAction === "right") {
         const step = region.headerAction === "left" ? -1 : 1;
-        setTabScroll(Math.min(Math.max(0, tabScroll + step), Math.max(0, tabs.length - 1)));
+        if (key.y === 2) {
+          setSessionTabScroll(
+            Math.min(Math.max(0, sessionTabScroll + step), Math.max(0, sessionViewTabs().length - 1)),
+          );
+        } else {
+          setTabScroll(Math.min(Math.max(0, tabScroll + step), Math.max(0, tabs.length - 1)));
+        }
+        drawNow();
+      } else if (region.sessionView === "chat") {
+        state.statsPopup = false;
+        state.sessionView = "chat";
+        state.scrollOffset = 0;
+        if (state.jobView !== null) exitJobView();
+        else drawNow();
+      } else if (region.sessionView === "stats") {
+        state.jobView = null;
+        state.statsPopup = false;
+        state.sessionView = "stats";
+        // Transcript offset zero means the bottom; max shows the Stats header
+        // and session metadata first, with scrolling available below it.
+        state.scrollOffset = Number.MAX_SAFE_INTEGER;
         drawNow();
       } else if (region.tabClose) {
         if (region.jobId !== undefined) killShellJob(region.jobId);
         else if (region.tabIndex !== undefined) closeTab(region.tabIndex);
       } else if (region.tabIndex !== undefined) {
-        // Clicking the session tab that owns an open shell pane closes the
-        // pane (switchTab would early-return: that tab is already active).
-        if (region.tabIndex === activeTab && state.jobView !== null) exitJobView();
-        else switchTab(region.tabIndex);
+        // Clicking the active session tab returns from a shell pane or the
+        // stats window (switchTab would early-return for that tab).
+        if (
+          region.tabIndex === activeTab &&
+          (state.jobView !== null || state.statsPopup || state.sessionView !== "chat")
+        ) {
+          state.statsPopup = false;
+          state.sessionView = "chat";
+          state.scrollOffset = 0;
+          if (state.jobView !== null) exitJobView();
+          else drawNow();
+        } else switchTab(region.tabIndex);
       } else if (region.jobId !== undefined) {
         focusShellTab(region.jobId);
       } else if (region.ownerIndex !== undefined) {
@@ -493,6 +522,8 @@ export function handleTranscriptClick(x: number, y: number): void {
 
   // The ctx readout is a button: clicking opens the stats popup.
   if (region.ctxStats) {
+    if (state.sessionView === "stats") state.scrollOffset = 0;
+    state.sessionView = "chat";
     state.statsPopup = true;
     drawNow();
     return;

@@ -89,11 +89,21 @@ function lastHeader(): { raw: string; plain: string } {
   const raw = end < 0 ? rest : rest.slice(0, end);
   return { raw, plain: stripAnsi(raw) };
 }
+// Force a full redraw when inspecting the second bar; incremental row updates
+// are not guaranteed to include a row-2 escape in this smoke's output stream.
+const screenRows = async (): Promise<string[]> => {
+  proc.terminal!.resize(99, 30);
+  await wait(250);
+  proc.terminal!.resize(100, 30);
+  await wait(250);
+  const all = stripAnsi(output.slice(output.lastIndexOf("\x1b[2J")));
+  return all.split("\r\n");
+};
 const closeCols = (header: string) =>
   [...header.matchAll(/×/g)].map((m) => (m.index ?? 0) + 1);
 // × sits 2 cols right of the label's center; the label center is clickable.
 const bodyCol = (closeCol: number) => closeCol - 4;
-const click = (x: number) => `\x1b[<0;${x};1M\x1b[<0;${x};1m`;
+const click = (x: number, row = 1) => `\x1b[<0;${x};${row}M\x1b[<0;${x};${row}m`;
 
 await wait(1500);
 
@@ -131,14 +141,15 @@ const closedBackToOne = closeCols(lastHeader().plain).length === 1;
 // label names the task, not the raw command: `sleep 30` becomes "sleep".
 proc.terminal!.write("run the slow thing\r");
 await wait(2200); // grace (1s) elapsed -> command backgrounded
-header = lastHeader();
-const subtaskTab = header.plain.includes("sleep ×");
+const rows = await screenRows();
+const subtaskTab = (rows[1] ?? "").includes("sleep ×");
 
 // 6) The subtask × kills the job: tab gone, notice shown.
-const subtaskClose = closeCols(header.plain).at(-1)!;
-proc.terminal!.write(click(subtaskClose));
+const subtaskClose = closeCols(rows[1] ?? "").at(-1)!;
+proc.terminal!.write(click(subtaskClose, 2));
 await wait(700);
-const killedTabGone = !lastHeader().plain.includes("sleep ×");
+const killedRows = await screenRows();
+const killedTabGone = !(killedRows[1] ?? "").includes("sleep ×");
 const killedNotice = stripAnsi(output).includes("Stopped shell");
 
 proc.terminal!.write("\x03");

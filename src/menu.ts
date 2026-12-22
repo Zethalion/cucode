@@ -381,6 +381,13 @@ export function openMenu(): void {
             hint: "on: cucode handles clicks, tabs and the wheel. off: your terminal keeps the mouse so native text selection and copy work, but cucode stops reacting to clicks.",
           },
           {
+            key: "extendedSessionView",
+            label: "Extended session view",
+            value: config.extendedSessionView ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: "on (default): a second bar below the session tabs shows Chat, Stats and this session's shell tabs. off: shell tabs stay in the original header strip.",
+          },
+          {
             key: "wheelScrollLines",
             label: "Wheel scroll",
             value: String(config.wheelScrollLines),
@@ -1133,6 +1140,12 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
+  const extendedSessionValue = get("extendedSessionView").trim().toLowerCase();
+  if (extendedSessionValue !== "on" && extendedSessionValue !== "off") {
+    menu.notice = "Extended session view must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
   const visionValue = get("imageVision").trim().toLowerCase();
   if (visionValue !== "on" && visionValue !== "off") {
     menu.notice = "Image vision must be 'on' or 'off'.";
@@ -1316,6 +1329,7 @@ export function saveMenu(): void {
   config.ambiguousWide = ambiguousValue === "on";
   config.diffMode = diffValue as DiffMode;
   config.mouseCapture = mouseValue === "on";
+  config.extendedSessionView = extendedSessionValue === "on";
   config.imageVision = visionValue === "on";
   config.visionLowRes = lowresValue === "on";
   config.visionOverviewPx = overviewPx;

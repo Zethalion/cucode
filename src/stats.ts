@@ -155,10 +155,10 @@ const statRow = (label: string, value: string): string =>
   `${label}:`.padEnd(14) + value.padStart(11);
 
 /**
- * Plain-text stats lines for the popup: request count, session span,
- * average and peak prefill, decode and combined throughput, first-token
- * latency, token sums and prefix-cache hit rates. Rendered as ordinary
- * screen rows, so the window's text is drag-selectable and copyable.
+ * Plain-text performance rows shared by the compact popup and full Stats
+ * view: request count, session span, average and peak prefill, decode and
+ * combined throughput, first-token latency, token sums and prefix-cache hit
+ * rates. The full view adds session metadata and lifetime totals separately.
  */
 export function buildStatsRows(st: {
   turnSamples: TurnSample[];
@@ -181,5 +181,50 @@ export function buildStatsRows(st: {
     statRow("cache last", pctText(s.lastCacheHit)),
     statRow("cache avg", pctText(s.avgCacheHit)),
     statRow("ctx used", numText(st.tokensUsed)),
+  ];
+}
+
+/** State needed by the full-size Stats tab, beyond the compact popup rows. */
+export interface FullStatsState {
+  turnSamples: TurnSample[];
+  tokensUsed: number;
+  session: { id: string; name: string; createdAt: string; updatedAt: string };
+  messages: unknown[];
+  entries: unknown[];
+  pagedBase?: number;
+  queue?: unknown[];
+  pendingShell?: unknown[];
+  genTokensTotal?: number;
+  inferMsTotal?: number;
+  mode?: string;
+  streaming?: boolean;
+}
+
+/**
+ * Full-size Stats-tab rows. The status-bar popup intentionally uses only
+ * buildStatsRows; this view adds session identity, model/context, transcript
+ * and queue counts, and lifetime generation totals.
+ */
+export function buildFullStatsRows(
+  st: FullStatsState,
+  config: { model: string; maxContext: number },
+): string[] {
+  return [
+    statRow("session", st.session.name),
+    statRow("id", st.session.id),
+    statRow("created", st.session.createdAt),
+    statRow("updated", st.session.updatedAt),
+    statRow("model", config.model),
+    statRow("max ctx", numText(config.maxContext)),
+    statRow("mode", st.mode ?? "build"),
+    statRow("status", st.streaming ? "streaming" : "idle"),
+    statRow("messages", numText(st.messages.length)),
+    statRow("entries", numText(st.entries.length)),
+    statRow("paged", numText(st.pagedBase ?? 0)),
+    statRow("queued", numText(st.queue?.length ?? 0)),
+    statRow("pending shell", numText(st.pendingShell?.length ?? 0)),
+    statRow("generated tok", numText(st.genTokensTotal ?? 0)),
+    statRow("infer time", msText(st.inferMsTotal ?? 0)),
+    ...buildStatsRows(st),
   ];
 }

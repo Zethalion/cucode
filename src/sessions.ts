@@ -53,6 +53,7 @@ export function createState(name?: string): AppState {
     historyIndex: 0,
     slashCycle: null,
     statsPopup: false,
+    sessionView: "chat",
     turnSamples: [],
     session: createSession(name),
     menu: null,
@@ -97,9 +98,12 @@ export let activeTab = 0;
 // First visible tab when the header strip overflows the terminal width;
 // the ◀/▶ arrows move it. Pure view state, shared by all tabs.
 export let tabScroll = 0;
+// First visible tab on the extended session bar when that strip overflows.
+export let sessionTabScroll = 0;
 // Seam for input.ts: the header wheel lives over there, the scroll offset
 // belongs to the tab strip here.
 export function setTabScroll(next: number): void { tabScroll = next; }
+export function setSessionTabScroll(next: number): void { sessionTabScroll = next; }
 export let state: AppState = tabs[activeTab];
 
 setMemorySource(state.session.name);
@@ -502,6 +506,9 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
     st.inferMsTotal > 0 ? st.genTokensTotal / (st.inferMsTotal / 1000) : null;
   st.streaming = false;
   st.scrollOffset = 0;
+  st.jobView = null;
+  st.statsPopup = false;
+  st.sessionView = "chat";
   st.historyIndex = st.history.length;
   st.filePopup = null;
   st.sessionPopup = null;
@@ -607,8 +614,8 @@ export function sessionTabLabel(st: AppState): string {
   return isDefaultSessionName(st.session.name) ? "new" : st.session.name;
 }
 
-/** The header strip: every open session tab, then the shell subtasks. */
-export function headerTabs(): TabInfo[] {
+/** Build the complete tab list before the extended-view split. */
+function headerTabList(): TabInfo[] {
   // Count running background jobs per owning tab so the session tab itself
   // advertises them (spinner + ·$N): open that tab to monitor the work.
   // A finished job no longer counts here; its subtask tab lingers only if the
@@ -622,9 +629,12 @@ export function headerTabs(): TabInfo[] {
     kind: "session" as const,
     label: sessionTabLabel(t),
     index: i,
-    // A session showing one of its shell panes is not itself the active tab:
-    // the subtask tab carries the highlight instead.
-    active: i === activeTab && t.jobView === null,
+    // A session showing a shell pane or the stats window is not itself the
+    // active tab: the corresponding second-bar tab carries the highlight.
+    active:
+      i === activeTab &&
+      t.jobView === null &&
+      (!config.extendedSessionView || t.sessionView === "chat"),
     streaming: t.streaming || t.compacting,
     waiting: !!t.confirm,
     jobs: jobCounts.get(t) ?? 0,
@@ -641,7 +651,10 @@ export function headerTabs(): TabInfo[] {
       owner: ownerIndex,
       // The subtask tab lights up while its owning session is showing that
       // job's output pane.
-      active: ownerIndex === activeTab && owner.jobView === job.id,
+      active:
+        ownerIndex === activeTab &&
+        owner.jobView === job.id &&
+        (!config.extendedSessionView || owner.sessionView === "chat"),
       // Spinner while the process runs; a finished one sits still until the
       // user closes its tab.
       streaming: !job.done,
@@ -650,11 +663,56 @@ export function headerTabs(): TabInfo[] {
   return list;
 }
 
+/**
+ * The top header strip. Extended mode keeps shell subtasks off this line;
+ * legacy mode retains the original session-then-shell ordering.
+ */
+export function headerTabs(): TabInfo[] {
+  const list = headerTabList();
+  return config.extendedSessionView
+    ? list.filter((tab) => tab.kind === "session")
+    : list;
+}
+
+/**
+ * The second bar belongs to the active session only: Chat and Stats always
+ * are present, followed by that session's spawned shell tabs.
+ */
+export function sessionViewTabs(): TabInfo[] {
+  if (!config.extendedSessionView) return [];
+  const active = tabs[activeTab];
+  const list: TabInfo[] = [
+    {
+      kind: "view",
+      view: "chat",
+      label: "Chat",
+      active: active.sessionView === "chat" && active.jobView === null,
+      streaming: false,
+    },
+    {
+      kind: "view",
+      view: "stats",
+      label: "Stats",
+      active: active.sessionView === "stats",
+      streaming: false,
+    },
+  ];
+  list.push(...headerTabList().filter((tab) => tab.kind === "shell" && tab.owner === activeTab));
+  return list;
+}
+
 export function activateTab(i: number): void {
   activeTab = Math.min(i, tabs.length - 1);
-  state = tabs[activeTab];
-  // Landing on a session tab means the conversation, not a shell pane.
+  const next = tabs[activeTab];
+  const returnToChat = next.sessionView === "stats" || next.jobView !== null;
+  state = next;
+  // Landing on a session tab means the conversation, not a shell pane or the
+  // full Stats view. Each tab keeps its own conversation and turn samples.
   state.jobView = null;
+  state.statsPopup = false;
+  state.sessionView = "chat";
+  if (returnToChat) state.scrollOffset = 0;
+  sessionTabScroll = 0;
   // Keep the active tab inside the (possibly scrolled) header window.
   const win = tabWindow(headerTabs(), cols(), tabScroll);
   if (activeTab < win.first || activeTab > win.last) tabScroll = activeTab;

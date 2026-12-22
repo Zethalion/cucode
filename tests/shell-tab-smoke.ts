@@ -78,22 +78,24 @@ const check = (name: string, pass: boolean, observed = "") => {
 };
 // The diff renderer only rewrites changed rows, so force a full redraw
 // (resize) and sample everything after the last clear to read the screen.
-const screenNow = async (): Promise<{ head: string; all: string }> => {
+const screenNow = async (): Promise<{ head: string; second: string; all: string }> => {
   proc.terminal!.resize(99, 30);
   await wait(250);
   proc.terminal!.resize(100, 30);
   await wait(250);
   const all = clean(output.slice(output.lastIndexOf("\x1b[2J")));
-  return { head: all.split("\r\n")[0] ?? "", all };
+  const lines = all.split("\r\n");
+  // Extended session view puts shell tabs on the second bar. Keep `head`
+  // as the two tab rows so the existing assertions inspect both strips.
+  return { head: lines.slice(0, 2).join("\r\n"), second: lines[1] ?? "", all };
 };
-// Click a header tab by its label: the header is row 1, so the label's index
-// in a full redraw is its column.
+// Click a shell tab by its label on the extended session bar (row 2).
 const clickTab = async (label: string): Promise<boolean> => {
-  const { head } = await screenNow();
-  const at = head.indexOf(label);
+  const { second } = await screenNow();
+  const at = second.indexOf(label);
   if (at < 0) return false;
   const col = at + 2;
-  proc.terminal!.write(`\x1b[<0;${col};1M\x1b[<0;${col};1m`);
+  proc.terminal!.write(`\x1b[<0;${col};2M\x1b[<0;${col};2m`);
   await wait(400);
   return true;
 };

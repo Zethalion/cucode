@@ -1,8 +1,8 @@
 import { handleKey } from "./dispatch";
-import { headerTabs, state, tabScroll, tabs } from "./sessions";
+import { headerTabs, sessionTabScroll, sessionViewTabs, state, tabScroll, tabs } from "./sessions";
 import { runTurn, runningShellJobCount, shellJobs } from "./turn";
 import { selection, shellPick, speedMode } from "./input";
-import { buildStatsRows } from "./stats";
+import { buildFullStatsRows, buildStatsRows } from "./stats";
 // (phase 7) moved to input.ts:
 // The TUI screen layer: transcript windowing and its render cache, the
 // status-row notice, the graphics capability probe, and the frame
@@ -16,7 +16,7 @@ import { IMAGE_THUMB_H, IMAGE_THUMB_W, PixelData, decodeKey, imageKnown, loadIma
 import { decodeKeys } from "./keys";
 import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
-import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, rowUpdate, shellJobLabel, suggestionPopupHeight } from "./ui";
+import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, renderStatsView, rowUpdate, shellJobLabel, suggestionPopupHeight } from "./ui";
 import type { AppState } from "./main";
 import { cleanup, config, cursorBlinkOn, info, quit, rawMode, useAltScreen } from "./main";
 import { join, resolve } from "node:path";
@@ -167,30 +167,46 @@ export function jobViewEntries(st: AppState): { entries: Entry[]; revision: stri
 }
 
 export function getTranscriptRender(c: number, area: number): TranscriptRender {
-  const view = jobViewEntries(state);
+  const statsView = state.sessionView === "stats";
+  const view = statsView ? null : jobViewEntries(state);
+  const statsRows = statsView ? buildFullStatsRows(state, config) : [];
   // Every config value renderTranscript reads must be in the key, or a saved
   // change is invisible: the transcript is served from the cache until some
   // other knob moves. Diff layout is the classic case - saving it adds no
   // entry (the confirmation is a status line), so entriesRev holds still and
   // the chat keeps drawing the old layout, looking unsaved.
   const knobs =
-    `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}|${config.userNick}|${config.diffMode}`;
-  const key = view
-    ? `${state.uid}|job|${state.jobView}|${view.revision}|${c}|${knobs}`
-    : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
+    `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}${config.extendedSessionView ? 1 : 0}|${config.userNick}|${config.diffMode}`;
+  const key = statsView
+    ? `${state.uid}|stats|${c}|${knobs}|${statsRows.join("\n")}`
+    : view
+      ? `${state.uid}|job|${state.jobView}|${view.revision}|${c}|${knobs}`
+      : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
   if (!transcriptCache || transcriptCache.key !== key) {
-    const full = renderTranscriptDetailed(view ? view.entries : state.entries, c, config);
-    transcriptCache = { key, full: { ...full, width: c, showBar: false }, narrow: null };
+    const full = statsView
+      ? renderStatsView(statsRows, c)
+      : {
+          ...renderTranscriptDetailed(view ? view.entries : state.entries, c, config),
+          width: c,
+          showBar: false,
+        };
+    transcriptCache = { key, full, narrow: null };
   }
   const cache = transcriptCache;
   if (area <= 0 || cache.full.lines.length <= area) return cache.full;
   if (!cache.narrow) {
-    const narrower = renderTranscriptDetailed(
-      view ? view.entries : state.entries,
-      Math.max(1, c - 2),
-      config,
-    );
-    cache.narrow = { ...narrower, width: Math.max(1, c - 2), showBar: true };
+    const narrower = statsView
+      ? renderStatsView(statsRows, Math.max(1, c - 2))
+      : {
+          ...renderTranscriptDetailed(
+            view ? view.entries : state.entries,
+            Math.max(1, c - 2),
+            config,
+          ),
+          width: Math.max(1, c - 2),
+          showBar: true,
+        };
+    cache.narrow = narrower;
   }
   return cache.narrow;
 }
@@ -212,10 +228,10 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
 
 export function maybeEvict(): void {
   if (state.scrollOffset !== 0) return; // reading history: don't pull the rug
-  // While the shell pane is on screen the render cache holds the pane's
-  // synthetic entries, not the conversation: its ranges say nothing about
-  // which session entries scrolled away.
-  if (state.jobView !== null) return;
+  // While a synthetic pane or the full Stats view is on screen the render
+  // cache holds content that is not the conversation: its ranges say nothing
+  // about which session entries scrolled away.
+  if (state.jobView !== null || state.sessionView === "stats") return;
   const cache = transcriptCache;
   if (!cache) return;
   const { lines, ranges } = cache.full;
@@ -278,8 +294,9 @@ export function loadOlderEntries(linesNeeded: number = PAGING_BATCH_LINES): numb
 /** Scroll up by `delta` lines, paging older history in when memory runs out. */
 export function scrollUp(delta: number): void {
   const max = maxScrollOffset();
-  // The shell pane holds its own (short) content: no session history to page.
-  if (state.jobView !== null) {
+  // Synthetic panes and the full Stats view hold their own content: no
+  // session history to page while they are on screen.
+  if (state.jobView !== null || state.sessionView === "stats") {
     state.scrollOffset = Math.min(max, state.scrollOffset + delta);
     drawNow();
     return;
@@ -316,7 +333,10 @@ export function transcriptForScreen(
         "",
       )
     : renderInputBox(state.input, state.cursor, c, r);
-  const area = Math.max(0, r - 2 - popupHeight - inputBox.lines.length);
+  // One row is the original header; extended mode adds the session bar below
+  // it. Keep the cached transcript's viewport aligned with renderScreen.
+  const headerRows = config.extendedSessionView ? 2 : 1;
+  const area = Math.max(0, r - 1 - headerRows - popupHeight - inputBox.lines.length);
   const render = getTranscriptRender(c, area);
   return { lines: render.lines, area, render };
 }
@@ -532,6 +552,8 @@ export function drawNow(): void {
     imagePopup: state.imagePopup,
     tabs: headerTabs(),
     tabScroll,
+    sessionTabs: config.extendedSessionView ? sessionViewTabs() : undefined,
+    sessionTabScroll,
     sessionPopup: state.sessionPopup,
     statsRows: state.statsPopup ? buildStatsRows(state) : null,
     undoPopup: state.undoPopup,

@@ -28,7 +28,8 @@ text. Submenus and their fields:
   edit window with the whole text pre-selected for copy/paste, see
   below), Reasoning in context (`include` / `exclude`),
   Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
-  Diff layout (`merged` / `side-by-side`), Mouse capture (`on` / `off`)
+  Diff layout (`merged` / `side-by-side`), Mouse capture (`on` / `off`),
+  Extended session view (`on` / `off`)
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
   Compact instructions, Show summary (`on` / `off`, puts the generated
   recap in the chat as a collapsible box after every compaction)
@@ -224,6 +225,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `memoryMaxChars` | 4,000 |
 | `ambiguousWide` | false |
 | `diffMode` | `merged` |
+| `extendedSessionView` | true (second Chat/Stats/shell-tab bar) |
 | `mcpServers` | `[]` (see [MCP tool servers](mcp.md)) |
 | `toolStates` | `{}` (every built-in tool on; a name mapped to `false` switches it off, see [Built-in tool switches](#built-in-tool-switches)) |
 | `settingsScope` | `global` (see [Global and project settings](#global-and-project-settings)) |
@@ -245,6 +247,7 @@ CUCODE_REASONING_IN_CONTEXT
 CUCODE_SHOW_REASONING
 CUCODE_AMBIGUOUS_WIDE
 CUCODE_DIFF_MODE
+CUCODE_EXTENDED_SESSION_VIEW
 CUCODE_SHELL_MODE
 CUCODE_ALLOW_OUTSIDE_WORKSPACE
 CUCODE_MAX_STEPS
