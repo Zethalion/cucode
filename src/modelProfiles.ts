@@ -10,7 +10,6 @@ import type { Config } from "./config";
  */
 export type ProfileKnob =
   | "maxReasoningChars"
-  | "reasoningContextChars"
   | "temperature"
   | "topP"
   | "topK"

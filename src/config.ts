@@ -101,12 +101,6 @@ export interface Config {
    * runaway thinking blob is treated as a fault, not as progress.
    */
   maxReasoningChars: number;
-  /**
-   * When thinking is kept in context, re-inject at most this many
-   * characters of it (head + tail around a trim marker; 0 = full thinking).
-   * Keeps 50k-character ramblings from becoming permanent prompt context.
-   */
-  reasoningContextChars: number;
   compactTriggerPercent: number;
   /**
    * Strict compaction pin in tokens: when > 0 it IS the trigger (clamped
@@ -317,7 +311,6 @@ const DEFAULTS: Config = {
   topK: 0,
   minP: 0,
   maxReasoningChars: 24_000,
-  reasoningContextChars: 8_000,
   compactTriggerPercent: 80,
   compactTriggerTokens: 0,
   modelProfileId: "",
@@ -456,9 +449,6 @@ function applyConfigFile(config: Config, file: string): void {
   }
   if (typeof saved.maxReasoningChars === "number" && saved.maxReasoningChars >= 0) {
     config.maxReasoningChars = Math.floor(saved.maxReasoningChars);
-  }
-  if (typeof saved.reasoningContextChars === "number" && saved.reasoningContextChars >= 0) {
-    config.reasoningContextChars = Math.floor(saved.reasoningContextChars);
   }
   if (typeof saved.maxRetries === "number" && saved.maxRetries >= 0) {
     config.maxRetries = Math.floor(saved.maxRetries);
@@ -649,7 +639,6 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   config.maxToolOutputChars = envNumber("CUCODE_MAX_TOOL_OUTPUT_CHARS", config.maxToolOutputChars);
   config.maxRetries = envNumber("CUCODE_MAX_RETRIES", config.maxRetries);
   config.maxReasoningChars = envLimit("CUCODE_MAX_REASONING_CHARS", config.maxReasoningChars);
-  config.reasoningContextChars = envLimit("CUCODE_REASONING_CONTEXT_CHARS", config.reasoningContextChars);
   if (process.env.CUCODE_TEMPERATURE !== undefined) {
     const t = Number(process.env.CUCODE_TEMPERATURE);
     if (Number.isFinite(t) && t >= 0 && t <= 2) config.temperature = t;

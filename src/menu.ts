@@ -613,13 +613,6 @@ export function openMenu(): void {
             hint: "Stop a response whose thinking passes this many characters (0 = no cap) and retry once with a nudge. Quantized models degrade in long reasoning first.",
           },
           {
-            key: "reasoningContextChars",
-            label: "Thinking in ctx",
-            value: String(config.reasoningContextChars),
-            numeric: { min: 0, max: 200_000, step: 1_000 },
-            hint: "Re-inject at most this many characters of thinking into later turns, head + tail (0 = full thinking). Keeps rambling from becoming permanent context.",
-          },
-          {
             key: "showReasoning",
             label: "Show thinking",
             value: config.showReasoning ? "show" : "hide",
@@ -1180,7 +1173,6 @@ export function saveMenu(): void {
     ["maxToolOutputChars", "Tool chars", 1, Infinity],
     ["maxRetries", "API retries", 0, Infinity],
     ["maxReasoningChars", "Thinking cap", 0, Infinity],
-    ["reasoningContextChars", "Thinking in ctx", 0, Infinity],
   ];
   const agentValues = new Map<MenuField["key"], number>();
   for (const [key, label, min, , unlimitedOk] of agentInts) {
@@ -1342,7 +1334,6 @@ export function saveMenu(): void {
   config.maxToolOutputChars = agentValues.get("maxToolOutputChars")!;
   config.maxRetries = agentValues.get("maxRetries")!;
   config.maxReasoningChars = agentValues.get("maxReasoningChars")!;
-  config.reasoningContextChars = agentValues.get("reasoningContextChars")!;
   config.temperature = Math.round(temperatureValue * 100) / 100;
   config.topP = Math.round(topPValue * 100) / 100;
   config.repeatPenalty = Math.round(repeatPenaltyValue * 100) / 100;

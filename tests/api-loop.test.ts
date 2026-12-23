@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { RepetitionSentinel, streamChat } from "../src/api";
-import { trimReasoningForContext } from "../src/text";
 import { loadConfig, type Config } from "../src/config";
 
 const LOOP_UNIT =
@@ -31,17 +30,6 @@ test("sentinel ignores varied code blocks", () => {
     fired = s.feed(`  .card-${i} {\n    padding: ${i}px;\n    margin: ${i}px;\n    border: ${i}px solid #3${i}3;\n  }\n`);
   }
   expect(fired).toBe(false);
-});
-
-test("trimReasoningForContext keeps head and tail only past the limit", () => {
-  expect(trimReasoningForContext("short", 10)).toBe("short");
-  expect(trimReasoningForContext("short", 0)).toBe("short");
-  const long = "H".repeat(100) + "M".repeat(100) + "T".repeat(100);
-  const trimmed = trimReasoningForContext(long, 100);
-  expect(trimmed.startsWith("H".repeat(50))).toBe(true);
-  expect(trimmed.endsWith("T".repeat(50))).toBe(true);
-  expect(trimmed.includes("[…reasoning trimmed…]")).toBe(true);
-  expect(trimmed.length).toBeLessThan(long.length);
 });
 
 // ------------------------------------------------- streamChat watchdog wiring

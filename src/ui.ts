@@ -127,7 +127,6 @@ export type MenuFieldKey =
   | "minP"
   | "repeatPenalty"
   | "maxReasoningChars"
-  | "reasoningContextChars"
   | "showReasoning"
   | "thinkingLevel"
   | "allowOutsideWorkspace"
