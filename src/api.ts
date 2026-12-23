@@ -1,6 +1,6 @@
 import { DSMLStreamFilter, extractDSMLToolCalls, stripDSML, stripToolCallBlocks, type DSMLDialect, type DSMLParseResult, type DSMLResult } from "./dsml";
 import { MistralStreamFilter, extractMistralToolCalls, type MistralToolCall } from "./mistral";
-import { dsmlDialectFor, dsmlWireEnabled, toolParserFor } from "./modelProfiles";
+import { dsmlDialectFor, dsmlWireEnabled, reasoningFieldFor, toolParserFor } from "./modelProfiles";
 import { debugCall } from "./debug";
 import type { Config } from "./config";
 
@@ -49,6 +49,17 @@ export interface ToolCall {
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /**
+   * The assistant turn's reasoning channel, kept verbatim as the engine
+   * generated it. A local engine parks a KV checkpoint at the end of its own
+   * reply and reuses it only when the replayed turn tokenizes the same way. A
+   * thinking engine generated its reasoning as part of that reply, so dropping
+   * it — or re-tagging and trimming it as prose inside `content` — makes the
+   * checkpoint unmatchable and forces the engine to re-read the whole previous
+   * reply on the next request. Replayed as `reasoning_content` while
+   * config.reasoningInContext is on.
+   */
+  reasoning_content?: string;
   /**
    * Vision input: image data URLs (image/jpeg etc.). When present, the
    * request sends this message's content as an OpenAI content-part array
@@ -122,22 +133,49 @@ export function toWireMessage(message: ChatMessage): unknown {
  * Payload rejection hardening: providers reject replayed histories for
  * shape reasons that vary per engine (truncated tool-call arguments that
  * break the chat template's JSON parse, strict schemas refusing extra
- * fields, tool-definition validation, image content parts). Retrying the
- * identical body fails identically, so on such a rejection streamChat
- * walks an escalating replay-degrade ladder, each step dropping one more
- * capability the endpoint may object to:
- *   level 1: omit sampling and template kwargs (temperature, top_p, top_k,
+ * fields like reasoning_content, tool-definition validation, image content
+ * parts). Retrying the identical body fails identically, so on such a
+ * rejection streamChat walks an escalating replay-degrade ladder, each
+ * step dropping the cheapest capability the endpoint may object to:
+ *   level 1: omit the replayed thinking channel (reasoning_content) - it
+ *            costs the engine's KV-checkpoint match, never a feature
+ *   level 2: omit sampling and template kwargs (temperature, top_p, top_k,
  *            min_p, repeat_penalty, chat_template_kwargs)
- *   level 2: also omit tools / tool_choice
- *   level 3: also replay the transcript as plain {role, content} text
+ *   level 3: also omit tools / tool_choice
+ *   level 4: also replay the transcript as plain {role, content} text
  *            (tool calls and results folded into text notes, images
  *            omitted) - the shape no template can trip over.
+ * The thinking channel leads the ladder because it is the one message
+ * field a strict schema is most likely to refuse (it postdates the OpenAI
+ * message spec) and the only drop that costs speed rather than
+ * capability: tools and sampling survive a provider that knows nothing
+ * about reasoning.
  * The sticky map keeps a config on the level that finally worked, so a
  * chat that needs degraded replay pays the ladder once per run instead
  * of re-walking it on every turn.
  */
-const MAX_REPLAY_DEGRADE = 3;
+const MAX_REPLAY_DEGRADE = 4;
 const stickyReplayDegrade = new WeakMap<Config, number>();
+/** What each ladder level gives up, indexed by level (for transport notices). */
+const DEGRADE_DROPS = [
+  "",
+  "the replayed thinking channel",
+  "sampling and template kwargs",
+  "tools",
+];
+
+/**
+ * Thinking-channel wire dialect: providers spell the field differently in
+ * both directions - llama.cpp and Strata serve and accept
+ * `reasoning_content`, OpenRouter-style relays `reasoning`, a few others
+ * `thinking`. Internally the channel is always ChatMessage.reasoning_content;
+ * the wire name is a per-config dialect fact, pinned by the model profile
+ * when it states one, otherwise learned from what the provider itself
+ * served (stickyReasoningField), so replay answers each provider in its own
+ * tongue instead of assuming one serve's vocabulary forever.
+ */
+const REASONING_FIELDS = ["reasoning_content", "reasoning", "thinking"] as const;
+const stickyReasoningField = new WeakMap<Config, string>();
 
 /** A fetch failure carrying the provider's structured rejection details. */
 interface HttpRequestError extends Error {
@@ -155,7 +193,7 @@ export function isPayloadRejection(error: unknown): boolean {
   const e = error as HttpRequestError;
   if (e?.status !== 400 && e?.status !== 422) return false;
   const text = `${e.body ?? ""} ${e.message ?? ""}`;
-  return /unterminated|invalid json|json|parse|template|jinja|schema|validat|not permitted|expects|field required|tool_calls/i.test(
+  return /unterminated|invalid json|json|parse|template|jinja|schema|validat|not permitted|expects|field required|unrecognized|unknown (?:field|input|key)|extra inputs?|unexpected|tool_calls/i.test(
     text,
   );
 }
@@ -177,7 +215,7 @@ function wireText(content: unknown): string {
   return "";
 }
 
-/** Ladder level 3: rewrite wire messages as plain {role, content} pairs.
+/** Ladder level 4: rewrite wire messages as plain {role, content} pairs.
  * Tool-call structure becomes text notes, leaving nothing the endpoint's
  * template can choke on while parsing the replay. */
 export function toPlainReplayWire(wires: unknown[]): unknown[] {
@@ -303,6 +341,7 @@ interface MessageTokenCache {
   contentSnapshot: string;
   imagesLen: number;
   name: string | undefined;
+  reasoningSnapshot: string | undefined;
   toolCallsRef: ToolCall[] | undefined;
   toolCallsLen: number;
   tokens: number;
@@ -320,6 +359,7 @@ export function estimateContextTokens(messages: ChatMessage[]): number {
       cached.contentSnapshot === message.content &&
       cached.imagesLen === imagesLen &&
       cached.name === message.name &&
+      cached.reasoningSnapshot === message.reasoning_content &&
       cached.toolCallsRef === message.tool_calls &&
       cached.toolCallsLen === toolCallsLen
     ) {
@@ -329,11 +369,15 @@ export function estimateContextTokens(messages: ChatMessage[]): number {
     let tokens = estimateTokens(message.content) + 4;
     if (message.images?.length) tokens += message.images.length * IMAGE_TOKEN_COST;
     if (message.name) tokens += 1;
+    // The reasoning channel costs context whether or not it is replayed: the
+    // engine generated it, so it is part of what the parked checkpoint covers.
+    if (message.reasoning_content) tokens += estimateTokens(message.reasoning_content);
     if (message.tool_calls) tokens += estimateTokens(JSON.stringify(message.tool_calls));
     messageTokenCache.set(message, {
       contentSnapshot: message.content,
       imagesLen,
       name: message.name,
+      reasoningSnapshot: message.reasoning_content,
       toolCallsRef: message.tool_calls,
       toolCallsLen,
       tokens,
@@ -611,6 +655,9 @@ interface TextStreamFilter {
 interface StreamState {
   rawContent: string;
   rawReasoning: string;
+  /** Which wire field this provider served the thinking on, once seen;
+   * finalizeStream remembers it per config for the replay dialect. */
+  reasoningField?: string;
   usage?: Usage;
   timings?: ProviderTimings;
   firstDeltaAt?: number;
@@ -650,13 +697,27 @@ function applyPayload(payload: any, state: StreamState): void {
 
   const delta = choice.delta ?? choice.message ?? {};
 
+  // Thinking-channel dialect probe: whichever candidate field carries text
+  // in this delta is the name this provider speaks (canonical llama.cpp
+  // spelling leads; first hit wins). state.reasoningField pins it for the
+  // replay, finalizeStream remembers it per config.
+  let reasoningText: string | undefined;
+  for (const field of REASONING_FIELDS) {
+    const value = (delta as Record<string, unknown>)[field];
+    if (typeof value === "string" && value.length) {
+      reasoningText = value;
+      if (state.reasoningField === undefined) state.reasoningField = field;
+      break;
+    }
+  }
+
   // The first delta that carries generated payload opens the request's
   // generation window, whatever its kind: a tool-call-only reply streams no
   // content, and the session tok/s statistic still has to account for it.
   if (
     state.firstDeltaAt === undefined &&
     ((typeof delta.content === "string" && delta.content.length) ||
-      (typeof delta.reasoning_content === "string" && delta.reasoning_content.length) ||
+      reasoningText !== undefined ||
       (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0))
   ) {
     state.firstDeltaAt = performance.now();
@@ -682,9 +743,9 @@ function applyPayload(payload: any, state: StreamState): void {
     }
   }
 
-  if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length) {
-    state.rawReasoning += delta.reasoning_content;
-    const clean = state.reasoningFilter.feed(delta.reasoning_content);
+  if (reasoningText !== undefined) {
+    state.rawReasoning += reasoningText;
+    const clean = state.reasoningFilter.feed(reasoningText);
     if (clean.length) state.onReasoning?.(clean);
     if (clean.length && state.reasoningSentinel.feed(clean)) state.watchdog ??= "repetition";
   }
@@ -719,7 +780,17 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   const choice = payload?.choices?.[0];
   const message = choice?.message ?? {};
   const rawContent = typeof message.content === "string" ? message.content : "";
-  const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : "";
+  // Same dialect probe as the streaming path: the field this provider spells
+  // thinking on is the field its replay must carry.
+  let rawReasoning = "";
+  for (const field of REASONING_FIELDS) {
+    const value = (message as Record<string, unknown>)[field];
+    if (typeof value === "string" && value.length) {
+      rawReasoning = value;
+      stickyReasoningField.set(options.config, field);
+      break;
+    }
+  }
 
   const wire = dsmlWireEnabled(options.config.model);
   const dialect = dsmlDialectFor(options.config.model);
@@ -1164,6 +1235,11 @@ function logSanitize(config: Config, droppedDuplicateCalls: number, droppedMalfo
 
 /** Fold a finished (or watchdog-truncated) stream into a StreamResult. */
 function finalizeStream(state: StreamState, config: Config): StreamResult {
+  // Remember this provider's thinking-channel spelling for the replay
+  // dialect: what it serves is what it expects back.
+  if (state.reasoningField !== undefined) {
+    stickyReasoningField.set(config, state.reasoningField);
+  }
   const wire = dsmlWireEnabled(config.model);
   const dialect = dsmlDialectFor(config.model);
   // Family-scoped text-channel scraping; see parseJsonResponse. Mistral 5
@@ -1272,16 +1348,49 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     const plain = degrade >= MAX_REPLAY_DEGRADE;
     const buildBody = (): string => {
       const wires = messages.map(toWireMessage);
+      // Thinking round-trips as `reasoning_content`, which is what lets the
+      // engine match the KV checkpoint it parked at the end of its own reply.
+      // Losing the field costs that match and nothing else, so it is the
+      // ladder's first rung: a strict schema refusing the unknown field
+      // loses replay speed, not tools or sampling. The config knob drops it
+      // from the start: every later turn then re-reads the whole previous
+      // thinking reply.
+      if (!config.reasoningInContext || degrade >= 1) {
+        // Knob off or ladder level 1 and beyond: no thinking on the wire,
+        // under any dialect spelling an earlier detection may have chosen.
+        for (const wire of wires) {
+          const rec = wire as Record<string, unknown>;
+          for (const field of REASONING_FIELDS) delete rec[field];
+        }
+      } else {
+        // Speak the provider's own tongue: rename the internal canonical
+        // field to the wire name its model profile pins, or that its own
+        // replies revealed (profile wins: it is evidence, the detection is
+        // only this run's observation).
+        const field =
+          reasoningFieldFor(config.model) ??
+          stickyReasoningField.get(config) ??
+          "reasoning_content";
+        if (field !== "reasoning_content") {
+          for (const wire of wires) {
+            const rec = wire as Record<string, unknown>;
+            if (typeof rec.reasoning_content === "string") {
+              rec[field] = rec.reasoning_content;
+              delete rec.reasoning_content;
+            }
+          }
+        }
+      }
       const payload: Record<string, unknown> = {
         model: config.model,
         messages: plain ? toPlainReplayWire(wires) : wires,
         stream: true,
       };
-      if (degrade < 2) {
+      if (degrade < 3) {
         payload.tools = tools;
         payload.tool_choice = "auto";
       }
-      if (degrade < 1) {
+      if (degrade < 2) {
         payload.temperature = config.temperature;
         if (config.topP > 0) payload.top_p = config.topP;
         if (config.topK > 0) payload.top_k = config.topK;
@@ -1461,6 +1570,12 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
     } catch (error) {
       if (!isPayloadRejection(error) || degrade >= MAX_REPLAY_DEGRADE) throw error;
       degrade += 1;
+      // Skip a rung that would rebuild the identical body: with the knob
+      // off, or no thinking in this history, level 1 strips nothing and
+      // the retry would be rejected by the same words again.
+      if (degrade === 1 && !(config.reasoningInContext && messages.some((m) => m.reasoning_content))) {
+        degrade = 2;
+      }
       debugCall(config, "api", "degrade", {
         level: degrade,
         status: (error as HttpRequestError).status,
@@ -1469,7 +1584,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       options.onNotice?.(
         degrade === MAX_REPLAY_DEGRADE
           ? "Provider kept rejecting the request; replaying as plain text for this session."
-          : `Provider rejected the request; retrying with a lighter payload (level ${degrade}).`,
+          : `Provider rejected the request; retrying without ${DEGRADE_DROPS[degrade]} (level ${degrade}).`,
       );
       continue;
     } finally {

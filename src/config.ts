@@ -42,6 +42,13 @@ export interface Config {
   maxContext: number;
   shell: ShellChoice;
   systemPrompt: string;
+  /**
+   * Replay each assistant turn's reasoning channel (`reasoning_content`) to the
+   * provider, so a thinking engine's parked KV checkpoint still matches the
+   * conversation and it re-reads only the new text. Off means thinking is
+   * dropped from the replay, and every turn after a thinking reply re-prefills
+   * that whole reply.
+   */
   reasoningInContext: boolean;
   showReasoning: boolean;
   /**
@@ -293,7 +300,7 @@ const DEFAULTS: Config = {
   maxContext: DEFAULT_MAX_CONTEXT,
   shell: "bash",
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
-  reasoningInContext: false,
+  reasoningInContext: true,
   showReasoning: true,
   thinkingLevel: "auto",
   shellMode: "auto",

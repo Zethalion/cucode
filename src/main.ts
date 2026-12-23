@@ -195,7 +195,6 @@ import {
   setAmbiguousWide,
   snapToCluster,
   stripControls,
-  trimReasoningForContext,
 } from "./text";
 
 // CUCODE_TRACE_STDOUT tees every stdout write (timestamped, JSON-escaped) to

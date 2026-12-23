@@ -343,7 +343,7 @@ export function openMenu(): void {
             label: "Reasoning ctx",
             value: config.reasoningInContext ? "include" : "exclude",
             cycle: ["include", "exclude"],
-            hint: "include: keep the model's reasoning blocks in the conversation so later turns see its own thinking. exclude: strip them — saves tokens, the default.",
+            hint: "include (the default): replay each reply's reasoning channel, so later turns see the model's own thinking and the engine reuses the KV checkpoint it parked at the end of that reply. exclude: drop it — costs fewer tokens, but every turn after a thinking reply re-reads that whole reply.",
           },
           {
             key: "shellMode",

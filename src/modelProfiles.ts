@@ -53,6 +53,16 @@ export interface ModelProfile {
    * the DS4-only DSML machinery. Absent = no text-channel scraping.
    */
   toolParser?: "mistral5";
+  /**
+   * The message field this provider family uses for the thinking channel,
+   * in both directions: served on streamed deltas and accepted on replay.
+   * llama.cpp and Strata spell it `reasoning_content`, OpenRouter-style
+   * relays `reasoning`, a few others `thinking`. Absent = auto-detect from
+   * what the provider actually serves (remembered per config) and default
+   * to `reasoning_content`. Internally the channel is always
+   * ChatMessage.reasoning_content; this knob only names the wire dialect.
+   */
+  reasoningField?: "reasoning_content" | "reasoning" | "thinking";
 }
 
 export const BUILTIN_PROFILES: ModelProfile[] = [
@@ -240,6 +250,14 @@ export function dsmlDialectFor(model: string): "1017" | "1214" {
  */
 export function toolParserFor(model: string): "mistral5" | null {
   return profileForModel(model)?.toolParser ?? null;
+}
+
+/** The pinned thinking-channel wire field for this model, if its profile
+ * states one; null means auto-detect (see api.ts REASONING_FIELDS). */
+export function reasoningFieldFor(
+  model: string,
+): "reasoning_content" | "reasoning" | "thinking" | null {
+  return profileForModel(model)?.reasoningField ?? null;
 }
 
 export function profileById(

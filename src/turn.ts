@@ -25,7 +25,7 @@ import { appendSessionEntries, appendSessionEntry, heuristicTitle } from "./sess
 import { KILL_VERB_RE, ProtectedTargets, ShellJob, ancestorChain, findListeningPid, isDangerousCommand, isTreeKillCommand } from "./shell";
 import { TOOL_SLOTS } from "./taskpool";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startSpeedWorker, stopSpeedWorker } from "./telemetry";
-import { stripControls, trimReasoningForContext } from "./text";
+import { stripControls } from "./text";
 import { readFileForPrompt, runTool, type OutsideAnswer, type OutsidePolicy } from "./tools";
 import { Entry, formatToolCall } from "./ui";
 import { displayPath, grantDirFor, isOutside } from "./workspace";
@@ -877,18 +877,20 @@ export async function runTurn(st: AppState = state): Promise<void> {
       if (st.firstTokenAt !== null) postSpeedSample(true, st, finalTokens);
       foldRequestSpeed(st, finalTokens, result.timings, result.firstDeltaAt);
 
-      const reasoningForCtx = trimReasoningForContext(result.reasoning, config.reasoningContextChars);
-      const assistantContent = config.reasoningInContext && reasoningForCtx
-        ? `${result.content}\n\n[reasoning]\n${reasoningForCtx}\n[/reasoning]`
-        : result.content;
+      // The reasoning channel rides the wire in its own field, verbatim. Folding
+      // a trimmed copy into `content` re-tokenizes it as prose, so the engine can
+      // no longer match the checkpoint it parked at the end of that reply and has
+      // to re-read the whole reply on the next request.
+      const reasoning = result.reasoning.trim();
 
-      if (result.content || result.toolCalls.length || (config.reasoningInContext && result.reasoning)) {
+      if (result.content || result.toolCalls.length || reasoning) {
         const abortedTail = result.abortedByUser
           ? "\n\n[generation interrupted by user - the text above is partial, and no tool call from this response was executed]"
           : "";
         st.messages.push({
           role: "assistant",
-          content: assistantContent + abortedTail,
+          content: result.content + abortedTail,
+          reasoning_content: reasoning || undefined,
           // The executor received the raw draft (invalid JSON becomes a local
           // tool error the model can see); the stored history copy gets the wire
           // repair, so the session file and every later replay stay parseable.

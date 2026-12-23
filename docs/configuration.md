@@ -204,7 +204,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `apiKey` | empty |
 | `maxContext` | 262,144 |
 | `shell` | `bash` |
-| `reasoningInContext` | false |
+| `reasoningInContext` | true |
 | `showReasoning` | true |
 | `thinkingLevel` | auto |
 | `shellMode` | auto |

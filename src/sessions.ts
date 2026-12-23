@@ -223,7 +223,12 @@ export function applySystemPrompt(
   precomputed?: PromptBlocks,
 ): void {
   if (!force && st.messages.some((message) => message.role === "user")) return;
-  st.messages[0] = { role: "system", content: systemPromptText(st, precomputed) };
+  const head = systemPromptText(st, precomputed);
+  // An identical head is not a change. The provider's prefix cache is keyed on
+  // bytes and the bytes did not move, so rewriting the object would only drop
+  // this tab's per-message token cache and force a re-estimate.
+  if (st.messages[0]?.content === head) return;
+  st.messages[0] = { role: "system", content: head };
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 
