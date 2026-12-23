@@ -121,7 +121,11 @@ try {
   $img = [System.Drawing.Image]::FromFile('${p}')
   $w = $img.Width; $h = $img.Height
   ${src}
-  $scale = [Math]::Min(${maxW} / $srcW, ${maxH} / $srcH)
+  // Both operands must be double: when the first division lands exactly on an
+  // int (srcW dividing maxW - crops and small images do this often), the
+  // binder picks Min(Int32,Int32) and TRUNCATES the second quotient, so a
+  // 0.008 scale becomes 0 and the thumbnail collapses to 1x1 pixels.
+  $scale = [Math]::Min([double]${maxW} / $srcW, [double]${maxH} / $srcH)
   if ($scale -gt 1) { $scale = 1 }
   $tw = [Math]::Max(1, [int][Math]::Round($srcW * $scale))
   $th = [Math]::Max(1, [int][Math]::Round($srcH * $scale))
