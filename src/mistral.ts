@@ -110,8 +110,17 @@ export function extractMistralToolCalls(input: string): MistralParseResult {
         blockEnd = cut >= 0 ? cut : body.length;
       }
     } else {
-      const stop = body.search(CLOSE_PATTERN);
-      const end = stop >= 0 ? stop : body.length;
+      // A malformed/non-JSON draft ends at the next block, an explicit
+      // closer, or a line break. Otherwise it would swallow later valid
+      // calls and leave the executor with one large invalid argument string.
+      const nextOpen = OPEN_PATTERN.exec(body);
+      const stops = [
+        body.search(CLOSE_PATTERN),
+        body.indexOf("\n"),
+        nextOpen ? nextOpen.index : -1,
+      ].filter((n) => n >= 0);
+      const cut = stops.length ? Math.min(...stops) : -1;
+      const end = cut >= 0 ? cut : body.length;
       args = body.slice(leading.length, end).trim();
       blockEnd = end;
     }
@@ -276,16 +285,30 @@ export class MistralStreamFilter {
         if (this.pending[i] === "{") {
           this.jsonStarted = true;
         } else {
-          // Non-JSON body: run to an explicit closer or a line break.
+          // Non-JSON body: run to the next block, an explicit closer, or a line break.
           const rest = this.pending.slice(i);
           const closeMatch = CLOSE_PATTERN.exec(rest);
-          if (closeMatch && closeMatch.index !== undefined) {
-            this.finishBlock(i + closeMatch[0].length);
-            continue;
-          }
+          const openMatch = OPEN_PATTERN.exec(rest);
           const nl = this.pending.indexOf("\n", i);
-          if (nl >= 0) {
-            this.finishBlock(nl);
+          let boundary = -1;
+          let end = -1;
+          if (closeMatch && closeMatch.index !== undefined) {
+            boundary = i + closeMatch.index;
+            end = boundary + closeMatch[0].length;
+          }
+          if (openMatch && openMatch.index !== undefined) {
+            const at = i + openMatch.index;
+            if (boundary < 0 || at < boundary) {
+              boundary = at;
+              end = at;
+            }
+          }
+          if (nl >= 0 && (boundary < 0 || nl < boundary)) {
+            boundary = nl;
+            end = nl;
+          }
+          if (boundary >= 0) {
+            this.finishBlock(end);
             continue;
           }
           this.block += this.pending;

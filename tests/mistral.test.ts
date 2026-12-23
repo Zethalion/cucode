@@ -95,3 +95,30 @@ test("stream filter counts a block whose closer arrives whole in one chunk", () 
   expect(f.feed('x [TOOL_CALLS]shell[ARGS]{"command": "ls"}[/TOOL_CALLS] y')).toBe("x  y");
   expect(f.flush().tags).toBe(1);
 });
+
+test("extractor recovers a valid call after a non-JSON draft", () => {
+  const r = extractMistralToolCalls(
+    '[TOOL_CALLS]broken[ARGS]not json[TOOL_CALLS]read_file[ARGS]{"path": "a.ts"}',
+  );
+  expect(r.toolCalls.map((c) => c.name)).toEqual(["broken", "read_file"]);
+  expect(r.toolCalls[0].arguments).toBe("not json");
+  expect(JSON.parse(r.toolCalls[1].arguments)).toEqual({ path: "a.ts" });
+  expect(r.tags).toBe(2);
+});
+
+test("extractor stops a non-JSON draft at a line break", () => {
+  const r = extractMistralToolCalls(
+    '[TOOL_CALLS]broken[ARGS]not json\n[TOOL_CALLS]read_file[ARGS]{"path": "a.ts"}\n',
+  );
+  expect(r.toolCalls.map((c) => c.name)).toEqual(["broken", "read_file"]);
+  expect(r.toolCalls[0].arguments).toBe("not json");
+  expect(JSON.parse(r.toolCalls[1].arguments)).toEqual({ path: "a.ts" });
+  expect(r.text).toBe("");
+});
+
+test("stream filter recovers a valid call after a non-JSON draft", () => {
+  const f = new MistralStreamFilter();
+  expect(f.feed('[TOOL_CALLS]broken[ARGS]not json')).toBe("");
+  expect(f.feed('[TOOL_CALLS]read_file[ARGS]{"path": "a.ts"}')).toBe("");
+  expect(f.flush().tags).toBe(2);
+});
