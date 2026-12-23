@@ -22,7 +22,7 @@ text. Submenus and their fields:
   this folder's own file (and whether it exists)
 - **Tools**: one switch row per built-in tool (`read_file`, `write_file`,
   `edit_file`, `glob`, `grep`, `shell`, `remember`, `recall`,
-  `skill`); `Space` or a click switches a tool off for every tab, see
+  `skill`, `ask_user`); `Space` or a click switches a tool off for every tab, see
   [Built-in tool switches](#built-in-tool-switches)
 - **Context**: Max context, System prompt (Space or a click opens a full
   edit window with the whole text pre-selected for copy/paste, see
@@ -159,7 +159,7 @@ exactly like a broken global file does.
 
 The config menu's **Tools** tab holds one `on`/`off` row per built-in tool:
 `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `shell`,
-`remember`, `recall`, `skill`. Switching one off is enforced in three places, so
+`remember`, `recall`, `skill`, `ask_user`. Switching one off is enforced in three places, so
 the model simply stops having the tool:
 
 - it is left out of the `tools` array of every request (terminal and

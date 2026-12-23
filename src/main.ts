@@ -262,6 +262,19 @@ interface ConfirmState {
   onAlways?: () => void;
 }
 
+/**
+ * The ask_user tool's popup: the model's question with numbered choices and
+ * the promise the tool executor waits on. Keys are handled in dispatch.ts;
+ * a null answer means the person dismissed the question (an answer in its
+ * own right - the model is told, not left hanging).
+ */
+interface AskUserState {
+  question: string;
+  options: string[];
+  index: number;
+  resolve: (answer: string | null) => void;
+}
+
 // Session auto-naming state (TitleState, from session.ts): "default" = still
 // the generated timestamp name, "heuristic" = titled from the first prompt (a
 // model call may refine it), "model" = titled by the model, "manual" = user
@@ -328,6 +341,8 @@ export interface AppState {
   session: SessionMeta;
   menu: MenuState | null;
   confirm: ConfirmState | null;
+  /** Open ask_user popup (the model's question with choices); see AskUserState. */
+  askUser: AskUserState | null;
   /**
    * Set to the served model id after the user declined the "served model
    * changed" gate at a turn start. Queued prompts stay held until a real
@@ -1064,7 +1079,7 @@ export function start(): void {
   // render diff turns each flip into a single-row update.
   const cursorBlinkTick = setInterval(() => {
     if (!state.overwrite) return;
-    if (state.menu || state.sessionPopup || state.undoPopup || state.memoryPopup || state.confirm || state.imagePopup || shellPick) return;
+    if (state.menu || state.sessionPopup || state.undoPopup || state.memoryPopup || state.confirm || state.askUser || state.imagePopup || shellPick) return;
     cursorBlinkOn = !cursorBlinkOn;
     drawNow();
   }, 500);

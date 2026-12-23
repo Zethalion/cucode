@@ -13,6 +13,13 @@
 | `remember` | Save a fact, preference, or decision to the cross-session memory store |
 | `recall` | Search the cross-session memory store |
 | `skill` | Load one installed skill's full instructions by exact name |
+| `ask_user` | Pause the turn and put a question with 2-6 choices to the person |
+
+`ask_user` renders cucode's own selectable popup - arrows or a digit pick,
+Enter sends, Esc dismisses - and the answer returns as the tool result
+(`User answered: ...`). The box is drawn by cucode, never by the provider, so
+the choice looks and behaves the same on every model; a dismissal is an
+answer in its own right, and the model is told not to re-ask the same way.
 
 `/tools` lists them inside the TUI, each with its current on/off state. Every
 one of them can be switched off from the config menu's **Tools** tab (or for a

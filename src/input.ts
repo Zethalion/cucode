@@ -513,6 +513,15 @@ export function handleTranscriptClick(x: number, y: number): void {
     applyShellChoice(region.shellPickOption);
     return;
   }
+  if (region.askUserOption !== undefined && state.askUser) {
+    // Clicking an ask_user option answers it outright - the same contract as
+    // the digit shortcut, and the model is told in the tool result.
+    const ask = state.askUser;
+    state.askUser = null;
+    ask.resolve(ask.options[region.askUserOption!] ?? null);
+    drawNow();
+    return;
+  }
   if (shellPick) {
     // Any other click while the picker is open just dismisses it.
     shellPick = null;

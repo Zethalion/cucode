@@ -248,6 +248,26 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "ask_user",
+      description:
+        "Pause the turn and put a concrete choice to the person: a question plus two to six short options, rendered as a selectable popup; the picked option comes back as this tool's result (Esc comes back as a dismissal the model must respect, not re-ask). Use it when a decision genuinely belongs to the person and the options are known; ask in prose when the answer is open-ended.",
+      parameters: {
+        type: "object",
+        properties: {
+          question: { type: "string", description: "The question, one line." },
+          options: {
+            type: "array",
+            items: { type: "string" },
+            description: "Two to six short answer options; the person picks one of these.",
+          },
+        },
+        required: ["question", "options"],
+      },
+    },
+  },
 ] as const;
 
 /** Every built-in tool name, in registry order. */
@@ -420,6 +440,7 @@ export async function runTool(
   onShellBackground?: (job: ShellJob) => void,
   outside?: OutsidePolicy,
   mode: AgentMode = "build",
+  askUser?: (question: string, options: string[]) => Promise<string | null>,
 ): Promise<string> {
   // The settings' tool switches apply here too, not just to the tool list: a
   // model that calls a switched-off tool anyway gets words it can act on
@@ -559,6 +580,19 @@ export async function runTool(
         `path: ${abs}\npattern: ${pattern}\n${matches.join("\n") || "(no matches)"}`,
         outputLimit,
       );
+    }
+
+    case "ask_user": {
+      const question = String(args.question ?? "").trim();
+      const rawOptions = Array.isArray(args.options) ? (args.options as unknown[]) : [];
+      const options = rawOptions.map((option) => String(option ?? "").trim()).filter(Boolean).slice(0, 6);
+      if (!question) throw new Error("ask_user requires a question");
+      if (options.length < 2) throw new Error("ask_user needs at least two usable options; ask in prose instead");
+      if (!askUser) return "[ask_user: no prompt surface here; ask the question in prose.]";
+      const answer = await askUser(question, options);
+      return answer === null
+        ? "[ask_user: the person dismissed the question (Esc) and declined to choose. Do not re-ask the same way: proceed on your own judgment, note the deferral, or ask differently.]"
+        : `User answered: ${answer}`;
     }
 
     case "shell": {

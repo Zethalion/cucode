@@ -493,6 +493,23 @@ export function askConfirmation(
 }
 
 /**
+ * The ask_user tool's pause: put a concrete choice to the person and wait.
+ * Resolves with the picked option, or null on Esc - the executor turns that
+ * into words the model must act on, so a dismissal is an answer, not a
+ * hang. Keys and rendering live in dispatch.ts / ui.ts.
+ */
+export function askUserQuestion(
+  st: AppState,
+  question: string,
+  options: string[],
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    st.askUser = { question: stripControls(question), options, index: 0, resolve };
+    drawNow();
+  });
+}
+
+/**
  * The workspace boundary ask. cucode was called for one folder, and inside it
  * the model acts freely; a write that would land outside that folder stops
  * here until the user says otherwise. `y` allows this call, `a` allows it and
@@ -1195,6 +1212,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
                     (job) => onShellBackgrounded(job, st),
                     outsidePolicyFor(st),
                     st.mode,
+                    (question, options) => askUserQuestion(st, question, options),
                   );
             } catch (error) {
               return `Tool error: ${(error as Error).message}`;

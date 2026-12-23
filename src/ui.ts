@@ -60,6 +60,8 @@ export interface ClickRegion {
   shellPick?: boolean;
   /** Set on a shell-picker option row: clicking selects that shell. */
   shellPickOption?: number;
+  /** Click target: the i-th option row of an open ask_user popup. */
+  askUserOption?: number;
   /** Set when the region belongs to a suggestion popup row, not a transcript entry. */
   suggestionIndex?: number;
   /** Menu popup hit region: index of the submenu (group) this row belongs to. */
@@ -296,6 +298,8 @@ export interface ScreenState {
   /** Answer suffix for the confirm box; defaults to " [y/N] ". Prompts with a
    *  third answer (a workspace-boundary write) carry their own. */
   confirmChoices?: string | null;
+  /** Open ask_user popup: the model's question with numbered choices. */
+  askUser?: { question: string; options: readonly string[]; index: number } | null;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
   /**
@@ -1824,6 +1828,44 @@ export function renderShellPick(
     option(0, "Git Bash", "bash (git)"),
     option(1, "PowerShell", "pwsh"),
     row(`\x1b[90m↑↓ select · 1/2 pick · Enter set · Esc close${RESET}`, "\x1b[90m"),
+    `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
+  ];
+  return { lines, left, width };
+}
+
+/**
+ * The ask_user popup: the model's question with numbered choices, in the same
+ * box language as the tool-shell picker. The pick travels back to the model
+ * as the tool's result; the provider is never allowed to render this box -
+ * it is cucode's own affordance, identical whatever serves the conversation.
+ */
+export function renderAskUser(
+  question: string,
+  options: readonly string[],
+  index: number,
+  cols: number,
+): { lines: string[]; left: number; width: number } {
+  const width = Math.max(24, Math.min(64, cols - 4));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const padL = " ".repeat(left);
+  const padR = " ".repeat(Math.max(0, cols - left - width));
+  const inner = width - 2;
+  const row = (text: string, color: string): string => {
+    const clipped = fitVisible(text, inner);
+    const pad = Math.max(0, inner - visibleLength(clipped));
+    return `${padL}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
+  };
+  const title = " ask ";
+  const lines = [
+    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
+    row(`\x1b[1m${question}${RESET}`, "\x1b[97m"),
+    ...options.map((option, i) =>
+      row(`${index === i ? "▸ " : "  "}${i + 1}. ${option}`, index === i ? "\x1b[35;1m" : "\x1b[97m"),
+    ),
+    row(
+      `\x1b[90m↑↓ select · 1-${Math.min(9, options.length)} pick · Enter send · Esc dismiss${RESET}`,
+      "\x1b[90m",
+    ),
     `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
   ];
   return { lines, left, width };
@@ -3394,11 +3436,17 @@ export function renderScreen(state: ScreenState): {
   // sits directly above the input box; the transcript gives up those rows.
   const pick = state.shellPick ? renderShellPick(state.shellPick.index, cols) : null;
   const pickLines = pick ? pick.lines : [];
+  // The ask_user popup takes the shell picker's slot: the model's question
+  // with its choices, directly above the input box, transcript rows yielded.
+  const ask = state.askUser
+    ? renderAskUser(state.askUser.question, state.askUser.options, state.askUser.index, cols)
+    : null;
+  const askLines = ask ? ask.lines : [];
 
   const area = Math.max(
     0,
     rows - 1 - headerCount - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length -
-      pickLines.length,
+      pickLines.length - askLines.length,
   );
   const transcriptDetails =
     state.transcript ?? fitTranscript(state.entries, cols, state.config, area);
@@ -3454,7 +3502,8 @@ export function renderScreen(state: ScreenState): {
   }
 
   const beforeInput =
-    rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length - pickLines.length;
+    rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length - pickLines.length -
+    askLines.length;
   const popupStart = Math.max(lines.length, beforeInput - popupLines.length);
   while (lines.length < popupStart) lines.push("");
   if (suggestionPopup) {
@@ -3509,6 +3558,23 @@ export function renderScreen(state: ScreenState): {
         xEnd: pick.left + pick.width,
         entryIndex: -1,
         shellPickOption: option,
+      });
+    }
+  }
+
+  if (ask && state.askUser) {
+    const askTop = lines.length; // 0-based row of the ask box's top border
+    for (const line of askLines) lines.push(line);
+    // Box rows: 0 border, 1 question, then one row per option; a click on an
+    // option row answers immediately, matching the digit shortcut.
+    for (let i = 0; i < state.askUser.options.length; i += 1) {
+      clickRegions.push({
+        start: askTop + 3 + i,
+        end: askTop + 3 + i,
+        xStart: ask.left + 1,
+        xEnd: ask.left + ask.width,
+        entryIndex: -1,
+        askUserOption: i,
       });
     }
   }

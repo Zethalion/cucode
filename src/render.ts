@@ -545,6 +545,9 @@ export function drawNow(): void {
     queued: state.queue.length ? state.queue.join("\n") : null,
     confirm: state.confirm?.prompt ?? null,
     confirmChoices: state.confirm?.choices ?? null,
+    askUser: state.askUser
+      ? { question: state.askUser.question, options: state.askUser.options, index: state.askUser.index }
+      : null,
     filePopup: state.filePopup,
     suggestions: state.filePopup ? null : state.suggestions,
     transcript: screenTranscript.render,

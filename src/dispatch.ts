@@ -47,6 +47,39 @@ export function handleKey(key: Key): void {
     setRmbAnchor(null);
   }
 
+  // The ask_user popup owns the keys while it is open: arrows move, a digit
+  // picks immediately, Enter sends the highlighted option, Esc dismisses -
+  // and a dismissal is an answer ("the person declined to choose"), never a
+  // swallow. Everything else is inert until it closes.
+  if (state.askUser) {
+    const ask = state.askUser;
+    const finish = (answer: string | null): void => {
+      state.askUser = null;
+      ask.resolve(answer);
+      drawNow();
+    };
+    if (key.kind === "up" || key.kind === "down") {
+      const n = ask.options.length;
+      ask.index = (ask.index + (key.kind === "up" ? n - 1 : 1)) % n;
+      drawNow();
+      return;
+    }
+    if (key.kind === "char" && /^[1-9]$/.test(key.ch)) {
+      const at = Number(key.ch) - 1;
+      if (at < ask.options.length) finish(ask.options[at]);
+      return;
+    }
+    if (key.kind === "enter") {
+      finish(ask.options[Math.min(ask.index, ask.options.length - 1)]);
+      return;
+    }
+    if (key.kind === "esc") {
+      finish(null);
+      return;
+    }
+    return;
+  }
+
   if (state.confirm) {
     const pending = state.confirm;
 

@@ -46,7 +46,7 @@ describe("plan mode restricts tools, build mode restores them", () => {
     expect(names).not.toContain("write_file");
     expect(names).not.toContain("edit_file");
     expect(names).not.toContain("shell");
-    for (const readTool of ["read_file", "glob", "grep", "remember", "recall", "skill"]) {
+    for (const readTool of ["read_file", "glob", "grep", "remember", "recall", "skill", "ask_user"]) {
       expect(names).toContain(readTool);
     }
   });

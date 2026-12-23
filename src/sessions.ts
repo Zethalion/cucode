@@ -58,6 +58,7 @@ export function createState(name?: string): AppState {
     session: createSession(name),
     menu: null,
     confirm: null,
+    askUser: null,
     modelPause: null,
     filePopup: null,
     suggestions: null,
