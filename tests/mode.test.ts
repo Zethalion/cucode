@@ -151,6 +151,15 @@ describe("status bar mode indicator", () => {
     expect(buildStatus).toContain("\x1b[32;1m");
   });
 
+  test("status bar shows the configured thinking level", () => {
+    const screen = renderScreen({
+      ...base,
+      config: { ...config, thinkingLevel: "high" },
+    });
+    const status = strip(screen.lines[screen.lines.length - 1]);
+    expect(status).toContain("think high");
+  });
+
   test("the mode segment is a clickable toggle region covering its own text", () => {
     const screen = renderScreen({ ...base, mode: "plan" });
     const region = screen.clickRegions.find((r) => r.modeToggle);

@@ -94,23 +94,74 @@ await wait(6000); // tool call + PS decode + redraw (PowerShell decode is slow h
 // Locate the thumbnail box: find the last "image ·" header in the RAW stream
 // and read its absolute screen row from the preceding cursor-position escape.
 const raw = output;
-const headerPos = raw.lastIndexOf("image \u00b7");
-let boxRow = -1;
-if (headerPos >= 0) {
-  const before = raw.slice(0, headerPos);
-  const rows = [...before.matchAll(/\x1b\[(\d+);1H/g)];
-  if (rows.length) boxRow = Number(rows[rows.length - 1][1]);
+
+/** Replay the captured stream through a minimal VT model and report the screen
+ * row where `needle` was last written. Rows in this harness advance by
+ * AUTO-WRAP, not line feeds: every transcript row is written exactly `cols`
+ * cells wide — the scrollbar owns the final column — so the cursor wraps into
+ * the next row and the stream carries neither `\n` nor a per-row move between
+ * them. Counting LFs after a positioned move, or reading the move's row alone,
+ * both miss those advances; that is why the taller preview well made the old
+ * header-row math click the wrong entry (header and footer both resolved to
+ * row 3, the transcript's first row, no matter how tall the box was). */
+function screenRow(stream: string, needle: string, cols = 100): number {
+  const at = stream.lastIndexOf(needle);
+  if (at < 0) return -1;
+  let row = 1;
+  let col = 1;
+  for (let i = 0; i < at; ) {
+    if (stream.startsWith("\x1b", i)) {
+      const move = /^\x1b\[(\d+)?(?:;(\d+)?)?H/.exec(stream.slice(i));
+      if (move) {
+        row = move[1] ? Number(move[1]) : 1;
+        col = move[2] ? Number(move[2]) : 1;
+        i += move[0].length;
+        continue;
+      }
+      const skip = /^\x1b(\[[0-9;?]*[A-Za-z~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[=>()#78MZ])/.exec(stream.slice(i));
+      i += skip ? skip[0].length : 1;
+      continue;
+    }
+    if (stream[i] === "\n") {
+      row += 1;
+      col = 1;
+      i += 1;
+      continue;
+    }
+    if (stream[i] === "\r") {
+      col = 1;
+      i += 1;
+      continue;
+    }
+    // Printable: one cell each (the fixtures are ASCII plus box-drawing).
+    col += 1;
+    if (col > cols) {
+      row += 1;
+      col = 1;
+    }
+    i += 1;
+  }
+  return row;
 }
+
+const boxRow = screenRow(raw, "image \u00b7");
 const thumbRendered = raw.includes("\x1b[38;2;");
 const expandHint = clean(raw).includes("LMB expand");
 // modelGotNote is evaluated at check time instead: the follow-up request
 // carries the tool result, and it lands only after the (slow) vision encode
 // of the picture. Sampling it here raced the encode.
 
-// Click the thumbnail row (press + release) to expand.
-if (boxRow > 0) {
-  proc.terminal!.write(`\x1b[<0;50;${boxRow + 1}M\x1b[<0;50;${boxRow + 1}m`);
+// Click the box bottom border (press + release) to expand: it is the box row
+// closest to the newest content, so every layout shift rewrites it and its
+// last write reflects the layout as it stands when the click is sent.
+const clickRow = screenRow(raw, "LMB expand");
+if (clickRow > 0) {
+  proc.terminal!.write(`\x1b[<0;50;${clickRow}M\x1b[<0;50;${clickRow}m`);
 }
+// Forensics artifact: the stream as the click was sent, so a missed click can
+// be replayed row by row instead of re-theorized about.
+writeFileSync("tmp/image-smoke-raw.txt", output, { encoding: "utf8" });
+console.log(`click row: ${clickRow} (header row: ${boxRow})`);
 await wait(3500); // popup kick + PS decode of the full-fit preview (slow here)
 const afterClick = clean(output.slice(raw.length));
 const popupShown = afterClick.includes("Esc / click to close");

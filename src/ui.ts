@@ -985,26 +985,38 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     const th = (IMAGE_THUMB_H / 2) * s.h;
     const img = peekImage(entry.imagePath, tw, th);
     const name = imageBaseName(entry.imagePath);
+    // The preview well has a fixed height in every mode and every decode state:
+    // IMAGE_THUMB_H / 2 is the thumbnail pixel budget expressed in CELL rows,
+    // and the three renderers divide it identically (blocks packs 2px per row
+    // into 32px, kitty 8px into 128px, sixel cellH into 16*cellH — 16 rows
+    // each). Keeping the box that tall from its first frame is what makes
+    // scrolling survive images: an async decode landing 16 lines taller in the
+    // middle of a transcript reflows every line below it, so a wheel notch that
+    // paged the image in at its loading height is followed, half a second later
+    // and with no keypress, by everything under it jumping down. Fixed height
+    // turns that reflow into a repaint of rows the layout already reserved.
+    const well = IMAGE_THUMB_H / 2;
     if (!img) {
       lines.push(fileBoxTopBorder(`image · ${name}${boxClock(entry)}`, boxWidth));
       lines.push(fileBoxContentLine(`\x1b[90mloading preview…${RESET}`, boxWidth));
+      for (let i = 1; i < well; i += 1) lines.push(fileBoxContentLine("", boxWidth));
       lines.push(fileBoxBottomBorder("LMB expand", boxWidth));
       return lines;
     }
     lines.push(fileBoxTopBorder(`image · ${name}${boxClock(entry)} · ${img.origW}×${img.origH}`, boxWidth));
     const place = gfx ? placementFor(decodeKey(entry.imagePath, tw, th)) : null;
     if (place) {
-      // The image floats over these cells; the text under it must be blank.
+      // The image floats over the first place.rows of these cells; the text
+      // under it must be blank, and the rest of the well stays blank with it.
       const inner = Math.max(1, boxWidth - 2);
-      for (let i = 0; i < place.rows; i += 1) {
+      for (let i = 0; i < well; i += 1) {
         const content = (i === 0 ? kittyMarker(place) : "") + " ".repeat(place.cols);
         const pad = " ".repeat(Math.max(0, inner - place.cols));
         lines.push(`${FILE_BOX_BORDER}│${content}${pad}${RESET}${FILE_BOX_BORDER}│${RESET}`);
       }
     } else {
-      for (const row of renderHalfBlocks(img)) {
-        lines.push(fileBoxContentLine(row, boxWidth));
-      }
+      const blocks = renderHalfBlocks(img).slice(0, well);
+      for (let i = 0; i < well; i += 1) lines.push(fileBoxContentLine(blocks[i] ?? "", boxWidth));
     }
     lines.push(fileBoxBottomBorder("LMB expand", boxWidth));
     return lines;
@@ -1769,12 +1781,14 @@ export function speedSegmentText(state: {
 export function statusSegments(state: ScreenState): {
   speed: string;
   ctx: string;
+  thinking: string;
   shell: string;
   mode: string;
 } {
   return {
     speed: speedSegmentText(state),
     ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
+    thinking: `think ${state.config.thinkingLevel}`,
     shell: state.config.shell === "bash" ? "bash (git)" : "pwsh",
     mode: modeIndicator(state.mode ?? "build"),
   };
@@ -1903,9 +1917,9 @@ function paintRange(base: string, start: number, width: number, cells: string): 
 function renderStatus(
   state: ScreenState,
   cols: number,
-  segs?: { speed: string; ctx: string; shell: string; mode: string },
+  segs?: { speed: string; ctx: string; thinking: string; shell: string; mode: string },
 ): string {
-  const { speed, ctx, shell, mode: modeText } = segs ?? statusSegments(state);
+  const { speed, ctx, thinking, shell, mode: modeText } = segs ?? statusSegments(state);
   const agentMode = state.mode ?? "build";
   // Distinct indicator per mode: cyan bold for plan (read-only), green bold
   // for build (read-write). The trailing 90m keeps the separators dim after
@@ -1928,12 +1942,22 @@ function renderStatus(
     : "idle";
   const scroll = state.scrollOffset > 0 ? `  ·  ↑${state.scrollOffset}` : "";
   const queue = state.queueCount > 0 ? `  ·  queue ${state.queueCount}` : "";
-  const base = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${modeText}  ·  ${activity}${scroll}${queue}`;
-  const baseStyled = `${speed}  ·  ${ctx}  ·  ${shell}  ·  ${modeStyled}  ·  ${activityStyled}${scroll}${queue}`;
+  const base = `${speed}  ·  ${ctx}  ·  ${thinking}  ·  ${shell}  ·  ${modeText}  ·  ${activity}${scroll}${queue}`;
+  const baseStyled = `${speed}  ·  ${ctx}  ·  ${thinking}  ·  ${shell}  ·  ${modeStyled}  ·  ${activityStyled}${scroll}${queue}`;
+  // One column narrower than the window, always. The status row is the frame's
+  // last row, and a write that fills the final column parks the cursor one line
+  // past the bottom on terminals that wrap immediately (Windows Terminal/ConPTY
+  // — the class named in the note above rowUpdate). Anywhere above the bottom
+  // the next positioning hides that; on the last row the screen scrolls up one
+  // line, the header rows ride off the top, and drawNow's row diff never
+  // repaints them because their own text never changed. That is the PgUp/PgDn
+  // bug: the `↑offset` segment is what pushes the readout into the final column
+  // exactly when the user scrolls, while typing looks fine.
+  const limit = Math.max(1, cols - 1);
   const note = state.statusNote?.trim();
   if (!note) {
-    return displayWidth(base) > cols
-      ? `\x1b[90m${fitVisible(baseStyled, cols)}${RESET}`
+    return displayWidth(base) > limit
+      ? `\x1b[90m${fitVisible(baseStyled, limit)}${RESET}`
       : `\x1b[90m${baseStyled}${RESET}`;
   }
   // Transient notices (copy confirmations, slash-command feedback, and
@@ -1941,11 +1965,11 @@ function renderStatus(
   // position and the chat transcript stays clean. A notice too long to trail
   // takes the whole row — it is the message of the moment — and the readout
   // returns when the notice expires.
-  const restWidth = Math.max(0, cols - displayWidth(base) - 4);
+  const restWidth = Math.max(0, limit - displayWidth(base) - 4);
   if (displayWidth(note) <= restWidth) {
     return `\x1b[90m${baseStyled}  · ${RESET}\x1b[33m${note}${RESET}`;
   }
-  return `\x1b[33m${truncatePlain(note, cols)}${RESET}`;
+  return `\x1b[33m${truncatePlain(note, limit)}${RESET}`;
 }
 
 const MENU_LABEL_WIDTH = 16;
@@ -3514,7 +3538,8 @@ export function renderScreen(state: ScreenState): {
       entryIndex: -1,
       ctxStats: true,
     });
-    const shellStart = ctxStart + displayWidth(segs.ctx) + sep;
+    const shellStart =
+      ctxStart + displayWidth(segs.ctx) + sep + displayWidth(segs.thinking) + sep;
     clickRegions.push({
       start: row,
       end: row,
