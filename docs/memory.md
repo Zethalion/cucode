@@ -1,5 +1,9 @@
 # Cross-session memory
 
+The store as it runs today. For the proposed v2 (summary index in the prompt,
+ranked search, replacement and expiry, merge-on-write) see
+[Memory system design (v2)](memory-design.md).
+
 Sessions end, facts should not. cucode keeps a persistent memory store that is
 injected into the system prompt of every session.
 
