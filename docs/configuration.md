@@ -285,9 +285,52 @@ switch off for this run only, without touching either settings file (see
 ## Model profiles
 
 A profile is a bundle of measured sampling values, limits, and prompt guidance
-for a specific local engine family (`/profile` lists them; the definitions
-live in `src/modelProfiles.ts`). The profile matching the configured model
-gets bound:
+for one local engine family. Profiles are **data, not code**: each is a JSON
+file of its own, and the manager scans three folders, a later one replacing an
+earlier one by `id`:
+
+| Folder | Scope |
+| ------ | ----- |
+| `profiles/*.json` (the cucode folder) | shipped defaults for known engines |
+| `~/.cucode/profiles/*.json` (`$CUCODE_HOME` aware) | this machine |
+| `<this folder>/.cucode/profiles/*.json` | this workspace |
+
+`/profile` lists what loaded, marks the active one, names the file each came
+from, and reports any file that was skipped (bad JSON, no `patterns`, a knob of
+the wrong type) instead of failing the start. `/profile reload` picks up
+hand-edits without restarting the tab, and re-applies the active profile when
+its file changed the knobs.
+
+One profile per file:
+
+```json
+{
+  "id": "glimmer-muse",
+  "label": "Muse Glimmer 1.5 30B, local Strata serve (GSQ/RCO hybrid, 524k window)",
+  "patterns": ["glimmer", "muse-glimmer"],
+  "dsml": false,
+  "reasoningField": "reasoning_content",
+  "set": { "maxReasoningChars": 0, "compactTriggerTokens": 49152 },
+  "addendum": "Model profile \"glimmer-muse\": ...",
+  "notes": ["2026-12-24: what was measured, and why a knob sits where it does"]
+}
+```
+
+- `patterns` are case-insensitive model-id substrings. The **longest** matching
+  pattern wins across the whole set, so a family file and a checkpoint-specific
+  file never fight over folder scan order.
+- `set` carries the model-shaped config knobs: `temperature`, `topP`, `topK`,
+  `minP`, `repeatPenalty`, `maxReasoningChars`, `compactTriggerPercent`,
+  `compactTriggerTokens`, `compactKeepTokens`, `reasoningInContext`,
+  `maxContext`, `contextReserve`, `maxSteps`, `maxToolCalls`,
+  `maxToolOutputChars`. A name outside that list or a value of the wrong type
+  is dropped and reported, never guessed at.
+- `dsml`, `dsmlDialect`, `toolParser` and `reasoningField` name the wire
+  dialects. All are opt-in: an unprofiled model gets no stream scraping at all.
+- `addendum` is the guidance appended to the system prompt while the profile is
+  active. `notes` are provenance for people - they are never sent to a provider.
+
+The profile matching the configured model gets bound:
 
 - at **startup**, before the first request, while no profile decision has
   been recorded (`modelProfileId` empty) - so card sampling is active from

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { compactTriggerTokensFor, loadConfig, type Config } from "../src/config";
-import { applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, reconcileProfile, toolParserFor } from "../src/modelProfiles";
+import { allProfiles, applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, profileProblems, profileRoots, profileSourceLabel, reasoningFieldFor, reconcileProfile, reloadProfiles, toolParserFor } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
 
@@ -143,4 +146,118 @@ test("DSML wire scraping follows the profile: DS4 on, everything else off", () =
   // Unknown names are left untouched: DSML is a DeepSeek-dialect failure
   // mode, so scraping is opt-in through a profile, never a default.
   expect(dsmlWireEnabled("mixtral-8x7b-instruct")).toBe(false);
+});
+
+// ---------------------------------------------------------------- profiles as files
+
+test("every shipped profile is a JSON file that loads clean", () => {
+  const shipped = profileRoots()[0];
+  const loaded = allProfiles();
+  const ids = loaded.map((p) => p.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  // Deterministic listing: alphabetical by file name inside the shipped root.
+  expect(ids).toEqual([...ids].sort());
+  expect(profileProblems()).toEqual([]);
+  for (const p of loaded) {
+    expect(p.source?.startsWith(shipped)).toBe(true);
+    expect(p.label.length).toBeGreaterThan(0);
+    expect(p.patterns.length).toBeGreaterThan(0);
+    expect(p.addendum.length).toBeGreaterThan(0);
+    for (const [key, value] of Object.entries(p.set)) {
+      expect(typeof value === "number" || typeof value === "boolean").toBe(true);
+      expect(key).not.toBe("");
+    }
+  }
+});
+
+test("the glimmer-muse profile binds the served Glimmer id", () => {
+  const GLIMMER = "glimmer-gsq-rco-iq3_s-uncensored";
+  const p = profileForModel(GLIMMER);
+  expect(p?.id).toBe("glimmer-muse");
+  // Native function calling on the Strata serve: no wire scraping, and the
+  // thinking channel is the llama.cpp/Strata spelling.
+  expect(dsmlWireEnabled(GLIMMER)).toBe(false);
+  expect(toolParserFor(GLIMMER)).toBeNull();
+  expect(reasoningFieldFor(GLIMMER)).toBe("reasoning_content");
+  const config = baseConfig();
+  expect(applyProfile(config, p)).toBe(true);
+  expect(config.maxReasoningChars).toBe(0);
+  expect(config.compactTriggerTokens).toBe(49_152);
+  // The pin is a latency bound, not a window fit: it has to sit well inside
+  // the 524k window the serve booted, and it outranks the percent rule.
+  expect(compactTriggerTokensFor({ ...config, maxContext: 524_288, contextReserve: 2_048 })).toBe(49_152);
+  // A DeepSeek id that also carries the "gsq-rco" family tag must not be
+  // stolen by the Glimmer file: the longest matching pattern wins.
+  expect(profileForModel(GSQ)?.id).toBe("ds4-1214");
+});
+
+test("a machine-root file replaces the shipped profile of the same id", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cucode-profiles-"));
+  // CUCODE_HOME points at a home, so the root is <home>/.cucode/profiles.
+  const root = join(dir, ".cucode", "profiles");
+  mkdirSync(root, { recursive: true });
+  const home = process.env.CUCODE_HOME;
+  try {
+    writeFileSync(
+      join(root, "qwen38-next.json"),
+      JSON.stringify({
+        id: "qwen38-next",
+        label: "my tuned Qwen box",
+        patterns: ["qwen3.8-flash-next"],
+        set: { compactTriggerTokens: 120_000, reasoningInContext: false, temperature: "0.6" },
+      }),
+    );
+    process.env.CUCODE_HOME = dir;
+    const loaded = reloadProfiles();
+    const p = profileById("qwen38-next", loaded);
+    expect(p?.label).toBe("my tuned Qwen box");
+    expect(p?.set.compactTriggerTokens).toBe(120_000);
+    expect(p?.set.reasoningInContext).toBe(false);
+    // A string where a number belongs is dropped and named, never coerced
+    // into the request body.
+    expect(p?.set.temperature).toBeUndefined();
+    expect(profileProblems().some((x) => x.message.includes('"temperature"'))).toBe(true);
+    expect(profileSourceLabel(p!)).toBe("~/.cucode/profiles/qwen38-next.json");
+    const config = baseConfig();
+    expect(applyProfile(config, p!)).toBe(true);
+    expect(config.reasoningInContext).toBe(false);
+    expect(config.temperature).toBe(baseConfig().temperature);
+    // The shipped file is gone from the listing, not stacked beside it.
+    expect(loaded.filter((x) => x.id === "qwen38-next")).toHaveLength(1);
+    expect(listProfiles("qwen38-next").some((r) => r.startsWith("* qwen38-next - my tuned Qwen box"))).toBe(true);
+  } finally {
+    if (home === undefined) delete process.env.CUCODE_HOME;
+    else process.env.CUCODE_HOME = home;
+    reloadProfiles();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a broken profile file is skipped and named, never a failed start", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cucode-profiles-"));
+  const root = join(dir, ".cucode", "profiles");
+  mkdirSync(root, { recursive: true });
+  const home = process.env.CUCODE_HOME;
+  try {
+    writeFileSync(join(root, "broken.json"), "{ not json ");
+    writeFileSync(join(root, "nokeys.json"), JSON.stringify({ id: "nokeys", label: "no patterns" }));
+    writeFileSync(join(root, "wrongname-muse.json"), JSON.stringify({ id: "glimmer-muse", label: "workspace glimmer", patterns: ["glimmer"] }));
+    process.env.CUCODE_HOME = dir;
+    const loaded = reloadProfiles();
+    const problems = profileProblems();
+    expect(loaded.some((p) => p.id === "nokeys")).toBe(false);
+    expect(loaded.some((p) => p.id === "broken")).toBe(false);
+    expect(problems.some((x) => x.file.endsWith("broken.json"))).toBe(true);
+    expect(problems.some((x) => x.message.includes("at least one model-id substring"))).toBe(true);
+    expect(problems.some((x) => x.message.includes("file name does not match"))).toBe(true);
+    // The override still lands: the id, not the file name, is the key.
+    expect(profileById("glimmer-muse", loaded)?.label).toBe("workspace glimmer");
+    // And the profiles that did load are usable by the rest of the app.
+    expect(profileForModel("qwen3.8-flash-next-iq3_s-abliterated-524k")?.id).toBe("qwen38-next");
+  } finally {
+    if (home === undefined) delete process.env.CUCODE_HOME;
+    else process.env.CUCODE_HOME = home;
+    reloadProfiles();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

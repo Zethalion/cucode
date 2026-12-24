@@ -111,7 +111,7 @@ export interface Config {
    * The default is 0: fire at exactly compactTriggerPercent of the window.
    */
   compactTriggerTokens: number;
-  /** Id of the active model profile ("" = none); see src/modelProfiles.ts. */
+  /** Id of the active model profile ("" = none); see the profiles/*.json files. */
   modelProfileId: string;
   compactKeepTokens: number;
   compactInstructions: string;

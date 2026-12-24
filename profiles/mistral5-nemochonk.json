@@ -1,0 +1,19 @@
+{
+  "id": "mistral5-nemochonk",
+  "label": "Mistral 5 family (NemoChonk Ultra), local Strata engine (524k window)",
+  "patterns": [
+    "nemochonk"
+  ],
+  "dsml": false,
+  "toolParser": "mistral5",
+  "set": {
+    "maxReasoningChars": 0,
+    "compactTriggerTokens": 400000
+  },
+  "addendum": "Model profile \"mistral5-nemochonk\": this local Mistral 5 family engine (NemoChonk Ultra, Strata serve) streams with native function calling and a 524k window. Measured on the 2026-12-22 serve: when the template falls back to text, it writes calls as [TOOL_CALLS]name[ARGS]{\"arg\": \"value\"} blocks in prose - cucode scrapes those into real tool calls, but the cleanest path is to let the engine emit native tool_calls: end every turn with a real tool call or a finished answer, never a bare plan. Work to its strengths: (1) batch independent tool calls in one turn; (2) a single write_file up to ~15k characters is safe; use edit_file for follow-ups; (3) reasoning runs 250-5000 chars per turn and is healthy - keep it single-pass and decision-oriented; (4) context stays usable until it nears ~400k prompt tokens, where you close the current stage cleanly and state progress in a few lines. Never type literal channel markers ([reasoning], [TOOL_CALLS], [ARGS]) in visible prose: they are engine wiring, not style.",
+  "notes": [
+    "NemoChonk is the Mistral 5 family on the Strata serve. Its chat template translates tool calls natively most of the time, but under load it writes them into the visible text as [TOOL_CALLS]name[ARGS]{json} blocks instead of provider tool_calls (measured: session f0490756, nemochonk-ultra-uncensored, 2026-12-22 - eight such turns, each ending in \"tool call format failed, retry\"). src/mistral.ts scrapes that dialect from both channels. This is NOT the DeepSeek DSML dialect: dsml stays false so src/dsml.ts never touches this engine's stream.",
+    "maxReasoningChars 0: measured - NemoChonk reasons 250-5200 chars per turn on ordinary work with no runaway loops; the generic 24k cap is dead weight and only risks cutting a legitimate long plan.",
+    "compactTriggerTokens 400000: the Strata serve boots the Ultra pack at --ctx 524288 (pinned setup record), so compact near the ceiling of the window it actually serves, with headroom, instead of inheriting a small engine's pin."
+  ]
+}

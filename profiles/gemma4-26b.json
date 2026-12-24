@@ -1,0 +1,22 @@
+{
+  "id": "gemma4-26b",
+  "label": "Gemma 4 26B A4B, sampling and window straight from the google card",
+  "patterns": [
+    "gemma-4-26b",
+    "gemma4-26b"
+  ],
+  "dsml": false,
+  "set": {
+    "temperature": 1,
+    "topP": 0.95,
+    "maxReasoningChars": 0,
+    "compactTriggerTokens": 200000
+  },
+  "addendum": "Model profile \"gemma4-26b\": per the originating card (google/gemma-4-26B-A4B-it - the real active-expert size is A4B, not A3B) this is a thinking MoE with native function calling and a 256k window. Card sampling temperature=1.0 and top_p=0.95 are adopted by this profile; the third leg, top_k=64, is engine-side - if the server was not started with it, run llama.cpp with --top-k 64. The wire format from the Google card uses channel mark-up with the pipe at the WRONG end of the closer: thinking streams as <|channel>thought ... <channel|> and tool calls as <|tool_call>call:NAME {json}<tool_call|>. The cucode stream filter speaks the DeepSeek dialect and cannot close those reversed-end tags, so serve the latest Google chat template (early GGUF quants were fixed by re-download) and let the engine translate tool calls natively; raw channel tags leaking into visible output are a template fault, not model chatter. With thinking disabled the model still emits an empty thought block - that is normal. Never feed thoughts from earlier turns back into history; tool-call turns should keep their thinking. Put images before text in multimodal prompts.",
+  "notes": [
+    "Sampling straight off the publishing source: the google/gemma-4-26B-A4B-it card (Best Practices) and its bundled generation_config.json agree on ONE sampling configuration for every use case - temperature=1.0, top_p=0.95, top_k=64. cucode can only send the first two; top_k is engine-side and the addendum tells the model to ask for it.",
+    "maxReasoningChars 0: the card designs every Gemma 4 as a reasoner with a switchable thinking channel, so long thinking is a feature, not a runaway - keep the repetition sentinel, drop the character cap.",
+    "compactTriggerTokens 200000: the card states a 256k window for this class; quantized local engines often serve less, so correct it in the config menu to match the -c the engine actually booted.",
+    "dsml false: native function calling per the card, and the card's channel mark-up has the pipe at the WRONG end of the closer (thinking streams as <|channel>thought ... <channel|>, calls as <|tool_call>call:NAME {json}<tool_call|>) - outside the DeepSeek dialect, so no wire scraping."
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "ds4-1017",
+  "label": "DeepSeek V4.1 Flash 1017, local Maya/GSQ engines",
+  "patterns": [
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash"
+  ],
+  "dsml": true,
+  "dsmlDialect": "1017",
+  "set": {
+    "maxReasoningChars": 0,
+    "compactTriggerTokens": 0
+  },
+  "addendum": "Model profile \"ds4-1017\": this local DeepSeek V4.1 Flash 1017 engine uses the 1017 DSML tool-call dialect (DSML invoke/parameter blocks). Work inside that: (1) prefer one tool call per turn when the engine is slow; (2) build large files through successive small edit_file appends (~100 lines each); (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.",
+  "notes": [
+    "The original DSML dialect was calibrated for 1017; kept separate from 1214 so a checkpoint-specific parser/addendum does not bleed across.",
+    "maxReasoningChars 0 and compactTriggerTokens 0 follow the DS4 measurements: no length cap, compaction by the configured percent."
+  ]
+}

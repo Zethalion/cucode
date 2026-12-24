@@ -22,8 +22,10 @@ menu; `/help` prints the same summary in the terminal.
 /model [name]      show the model, or set it; with no argument cucode also
                    asks the provider which model it serves and adopts that id
 /models            list the models the provider exposes
-/profile [id|none|auto]  list profiles and the active one; bind <id>; "none"
-                         opts out of auto-binding (values kept); "auto" re-arms
+/profile [id|none|auto|reload]  list the profile files and the active one; bind
+                                <id>; "none" opts out of auto-binding (values
+                                kept); "auto" re-arms; "reload" re-scans the
+                                profiles folders after hand-edits
 /url <url>         set the provider base URL
 /key <key|clear>   set or clear the API key
 /system <text>     set the system prompt

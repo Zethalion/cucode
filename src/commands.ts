@@ -14,7 +14,7 @@ import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines,
 import { McpServerConfig } from "./mcp";
 import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, addMemory, countMemories, deleteMemory, getMemory, listMemories, memoryEvents, memoryPaths, memoryStats, noteMemory, parseMemoryArgs, searchMemories, setMemorySource, setPinned, syncMemoryMd, updateMemory } from "./memory";
 import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
-import { applyProfile, listProfiles, profileById, profileForModel } from "./modelProfiles";
+import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
 import { openUndoPopup, performUndo, resumeSession, setFileIndex } from "./pickers";
 import { listProviderModels } from "./provider";
 import { bumpTranscript, drawNow, rows } from "./render";
@@ -41,7 +41,7 @@ export function handleSlash(line: string): void {
           "  /config            open the config menu (same as ESC)",
           "  /reload            reload config and settings from disk/environment",
           "  /model [name]      show the model, or set it; no arg also asks the provider which model it serves and adopts it",
-          "  /profile [name]    list model profiles, or apply one by id ('none' clears)",
+          "  /profile [args]    list the profile files, apply one by id ('none'/'auto'/'reload')",
           "  /models            list the models the provider exposes",
           "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
           "  /url <url>         set the provider base URL",
@@ -230,6 +230,25 @@ export function handleSlash(line: string): void {
               ? `none (opted out${guess ? `; this model would match "${guess.id}"` : ""} - "/profile auto" re-arms)`
               : config.modelProfileId;
         info(`Active: ${active}; current model matches ${guess ? `profile "${guess.id}"` : "no profile"}.`);
+        // Profiles are files (profiles/*.json, ~/.cucode/profiles, .cucode/profiles):
+        // name the ones that were skipped so a typo in one is not invisible.
+        for (const problem of profileProblems()) {
+          info(`Profile file skipped: ${problem.file} - ${problem.message}`);
+        }
+        return;
+      }
+      if (word === "reload") {
+        // Pick up hand-edits to the profile files without restarting the tab.
+        const loaded = reloadProfiles();
+        const problems = profileProblems();
+        info(`Reloaded ${loaded.length} model profile${loaded.length === 1 ? "" : "s"} from the profiles folders.`);
+        for (const problem of problems) info(`Profile file skipped: ${problem.file} - ${problem.message}`);
+        const bound = profileById(config.modelProfileId);
+        if (bound && applyProfile(config, bound)) {
+          saveConfig(config);
+          applySystemPrompt(state, true);
+          info(`Active profile "${bound.id}" re-applied: the file's knobs changed.`);
+        }
         return;
       }
       if (word === "none" || word === "auto") {

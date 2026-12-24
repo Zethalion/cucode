@@ -1,3 +1,7 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Config } from "./config";
 
 /**
@@ -7,6 +11,17 @@ import type { Config } from "./config";
  * model id is adopted, at startup while no profile decision has been
  * recorded (reconcileProfile), or via /profile; it never rewrites values
  * behind the user's back afterwards - later knob edits belong to the user.
+ *
+ * Profiles are DATA, not code: every one lives in a `.json` file of its own,
+ * so adding a model needs no TypeScript edit. Three roots are scanned, each
+ * overriding the previous by id:
+ *
+ *   <repo>/profiles/<id>.json                    shipped defaults
+ *   ~/.cucode/profiles/<id>.json                 this machine ($CUCODE_HOME aware)
+ *   <cwd>/.cucode/profiles/<id>.json             this workspace
+ *
+ * A malformed file never breaks a start: it is skipped and reported through
+ * profileProblems(), and /profile lists what did load.
  */
 export type ProfileKnob =
   | "maxReasoningChars"
@@ -15,8 +30,39 @@ export type ProfileKnob =
   | "topK"
   | "minP"
   | "repeatPenalty"
+  | "compactTriggerPercent"
   | "compactTriggerTokens"
-  | "compactKeepTokens";
+  | "compactKeepTokens"
+  | "reasoningInContext"
+  | "maxContext"
+  | "contextReserve"
+  | "maxSteps"
+  | "maxToolCalls"
+  | "maxToolOutputChars";
+
+/** Each knob's value type, so a file that puts "0" where 0 belongs is a
+ *  reported problem instead of a string riding into the request body. */
+const KNOWN_KNOBS: Record<string, "number" | "boolean"> = {
+  maxReasoningChars: "number",
+  temperature: "number",
+  topP: "number",
+  topK: "number",
+  minP: "number",
+  repeatPenalty: "number",
+  compactTriggerPercent: "number",
+  compactTriggerTokens: "number",
+  compactKeepTokens: "number",
+  reasoningInContext: "boolean",
+  maxContext: "number",
+  contextReserve: "number",
+  maxSteps: "number",
+  maxToolCalls: "number",
+  maxToolOutputChars: "number",
+};
+
+const DSML_DIALECTS = ["1017", "1214"] as const;
+const TOOL_PARSERS = ["mistral5"] as const;
+const REASONING_FIELDS = ["reasoning_content", "reasoning", "thinking"] as const;
 
 export interface ModelProfile {
   id: string;
@@ -48,8 +94,8 @@ export interface ModelProfile {
    * Text-channel tool-call dialect for engines whose serve writes calls
    * into prose instead of provider tool_calls. "mistral5" is the
    * [TOOL_CALLS]name[ARGS]{json} spelling the Mistral 5 family (NemoChonk)
-   * leaks on the Strata serve; it is parsed by src/mistral.ts, never by
-   * the DS4-only DSML machinery. Absent = no text-channel scraping.
+   * leaks on the Strata serve; it is parsed by src/mistral.ts, never by the
+   * DS4-only DSML machinery. Absent = no text-channel scraping.
    */
   toolParser?: "mistral5";
   /**
@@ -62,164 +108,208 @@ export interface ModelProfile {
    * ChatMessage.reasoning_content; this knob only names the wire dialect.
    */
   reasoningField?: "reasoning_content" | "reasoning" | "thinking";
+  /**
+   * Provenance: what was measured, when, and why a knob sits where it does.
+   * Read by people (`/profile`, the JSON file) and never sent to a provider.
+   */
+  notes?: string[];
+  /** Absolute path the profile was loaded from; set by the loader. */
+  source?: string;
 }
 
-export const BUILTIN_PROFILES: ModelProfile[] = [
-  {
-    id: "ds4-1214",
-    label: "DeepSeek V4.1 Flash 1214, local Maya/GSQ engines (disk-streamed MoE)",
-    patterns: [
-      "deepseek-v4.1-flash-1214",
-      "deepseek-v4.1-flash-uncensored-1214",
-      "deepseek-v4.1-flash-abliterated-1214",
-      "deepseek-v4.1-flash-uncensored-gsq-rco",
-    ],
-    // Served with a raw template: DSML drafts land in the text channel and
-    // must be scraped off the wire. The 1214 checkpoint also leaks plain
-    // <DSML>/<invoke>/to=functions.* spellings and <think>/[analysis] markers.
-    dsml: true,
-    dsmlDialect: "1214",
-    set: {
-      // Measured: 1214-Maya reasons past 24,000 chars on ORDINARY turns; the
-      // generic cap aborted every turn and double-capped for ~16 min per
-      // action on engines whose template ignores thinking kwargs. Keep the
-      // repetition sentinel, drop the length cap.
-      maxReasoningChars: 0,
-      // No absolute pin: compaction follows the configured
-      // compactTriggerPercent rule, so the set percentage is the trigger.
-      compactTriggerTokens: 0,
-    },
-    addendum:
-      'Model profile "ds4-1214": this local DeepSeek V4.1 Flash 1214 engine streams at roughly 11 tokens/s and reasons verbosely on every turn. Work inside that: (1) multiple tool calls per turn are supported - batch independent calls when useful, but avoid redundant parallel calls; (2) build large files through successive small edit_file appends (~100 lines each) instead of one huge write_file response; (3) read targeted line ranges, never whole files; (4) compaction follows the configured percent trigger. Channel hygiene: the 1214 checkpoint can leak <think>/</think>, [analysis], and DSML fragments; keep visible prose free of channel markers and DSML tags, and use DSML only for tool calls.',
-  },
-  {
-    id: "ds4-1017",
-    label: "DeepSeek V4.1 Flash 1017, local Maya/GSQ engines",
-    patterns: ["deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"],
-    // The original DSML dialect was calibrated for 1017; keep it separate from
-    // 1214 so a checkpoint-specific parser/addendum does not bleed across.
-    dsml: true,
-    dsmlDialect: "1017",
-    set: {
-      maxReasoningChars: 0,
-      compactTriggerTokens: 0,
-    },
-    addendum:
-      'Model profile "ds4-1017": this local DeepSeek V4.1 Flash 1017 engine uses the 1017 DSML tool-call dialect (DSML invoke/parameter blocks). Work inside that: (1) prefer one tool call per turn when the engine is slow; (2) build large files through successive small edit_file appends (~100 lines each); (3) read targeted line ranges, never whole files; (4) as context nears the compaction limit, finish the current stage cleanly and state progress in a few lines.',
-  },
-  {
-    id: "mistral5-nemochonk",
-    label: "Mistral 5 family (NemoChonk Ultra), local Strata engine (524k window)",
-    patterns: ["nemochonk"],
-    // NemoChonk is the Mistral 5 family on the Strata serve. Its chat
-    // template translates tool calls natively most of the time, but under
-    // load it writes them into the visible text as
-    // [TOOL_CALLS]name[ARGS]{"json": ...} blocks instead of provider
-    // tool_calls (measured: session f0490756, nemochonk-ultra-uncensored,
-    // 2026-12-22 - eight such turns, each ending in "tool call format
-    // failed, retry"). src/mistral.ts scrapes that dialect from both
-    // channels. This is NOT the DeepSeek DSML dialect: dsml stays false so
-    // src/dsml.ts never touches this engine's stream.
-    dsml: false,
-    toolParser: "mistral5",
-    set: {
-      // Measured: NemoChonk reasons 250-5200 chars per turn on ordinary
-      // work with no runaway loops; the generic 24k cap is dead weight and
-      // only risks cutting a legitimate long plan. Keep the repetition
-      // sentinel, drop the length cap.
-      maxReasoningChars: 0,
-      // The Strata serve boots the Ultra pack at --ctx 524288 (pinned
-      // setup record). Compact near the ceiling of the window it actually
-      // serves, with headroom, instead of inheriting a small engine's pin.
-      compactTriggerTokens: 400_000,
-    },
-    addendum:
-      'Model profile "mistral5-nemochonk": this local Mistral 5 family engine (NemoChonk Ultra, Strata serve) streams with native function calling and a 524k window. Measured on the 2026-12-22 serve: when the template falls back to text, it writes calls as [TOOL_CALLS]name[ARGS]{"arg": "value"} blocks in prose - cucode scrapes those into real tool calls, but the cleanest path is to let the engine emit native tool_calls: end every turn with a real tool call or a finished answer, never a bare plan. Work to its strengths: (1) batch independent tool calls in one turn; (2) a single write_file up to ~15k characters is safe; use edit_file for follow-ups; (3) reasoning runs 250-5000 chars per turn and is healthy - keep it single-pass and decision-oriented; (4) context stays usable until it nears ~400k prompt tokens, where you close the current stage cleanly and state progress in a few lines. Never type literal channel markers ([reasoning], [TOOL_CALLS], [ARGS]) in visible prose: they are engine wiring, not style.',
-  },
-  {
-    id: "qwen38-next",
-    label: "Qwen3.8 Flash Next, local strata engine (IQ3_S abliterated, 524k window)",
-    patterns: ["qwen3.8-flash-next"],
-    // The engine translates tool calls natively; leaked text-channel drafts
-    // use <tool_call|>-style closers the DeepSeek filter can never close,
-    // so wire scraping is off (measured: it swallowed whole stream tails).
-    // Measured 2026-12-18: a draft with a properly closed <tool_call> sat in
-    // the monologue and rendered in the think box while the native call never
-    // fired; finalizeStream now strips closed draft blocks from thought text
-    // for wire-off engines, covering that without the filter's tail risk.
-    dsml: false,
-    set: {
-      // Measured over 336 served responses: reasoning is usually 2-11k chars
-      // but legitimately reaches 24-55k on big turns; the old 24,000 cap
-      // aborted 13 streams at exactly ~24,000 and the repetition sentinel
-      // never fired on its own. Keep the sentinel, drop the length cap.
-      maxReasoningChars: 0,
-      // Measured: tool-call grammar and ~55 tok/s hold steady from 50k past
-      // 500k prompt tokens (zero dead-end turns above 150k). The inherited
-      // 48k trigger shredded ten times more memory than this engine needs;
-      // compact near the ceiling of the 524k window it actually serves.
-      compactTriggerTokens: 400_000,
-      // Sampling per the serving lineage: the quantization-release card
-      // (ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF - the served IQ3_S is
-      // its abliterated derivative) carries no sampler section of its own;
-      // the sampler lives on the Qwen/Qwen3.8-Flash-Next base card, which
-      // recommends temperature 1.0, top_p 0.95, top_k 20, min_p 0 for
-      // THINKING mode (its legacy Qwen3 value was 0.6; the 3.8 card moved
-      // thinking to 1.0). topP stays card-exact at 0.95, and top_k 20 /
-      // min_p 0 are pinned request-side by this profile (they used to be
-      // reachable only through engine boot flags). temperature 0.6 is a deliberate
-      // measured deviation, not a card value: on the 2026-12-17 serve the
-      // card's 1.0 let thinking drift into filler paraphrase loops on
-      // over-deliberated decisions - content turns ended mid-sentence into
-      // fresh thinking blocks, two manual resumes - so this profile keeps
-      // the older 0.6 that measurably dampened them.
-      temperature: 0.6,
-      topP: 0.95,
-      topK: 20,
-      minP: 0,
-    },
-    addendum:
-      'Model profile "qwen38-next": this local Qwen3.8 Flash Next engine streams at roughly 55 tokens/s and keeps both tool-call grammar and speed intact up to ~400k prompt tokens (measured: zero malformed turns above 150k context). Work to those strengths: (1) batch independent tool calls in one turn - parallel calls are field-proven here; (2) a single write_file up to ~15k characters is safe; use edit_file for targeted follow-ups; (3) no one-call-per-turn discipline is needed - finish stages with momentum; (4) context stays usable until it nears ~400k prompt tokens: there, close the current stage cleanly and state progress in a few lines. Hygiene measured 2026-12-17 on this serve: never type literal channel markers ([reasoning] or the end-of-thinking token) in visible prose - if markers appear in the output, the serving template is not translating the thinking channel: that is an engine fault to report, not a style to imitate. End every turn with a real tool call (name plus arguments) or a finished answer - never with a bare plan or a trailing colon, or the turn ends empty and the session stalls. Keep thinking single-pass and decision-oriented: when a question starts paraphrasing itself, adopt the simplest safe reading and act on it.',
-  },
-  {
-    id: "gemma4-26b",
-    label: "Gemma 4 26B A4B, sampling and window straight from the google card",
-    patterns: ["gemma-4-26b", "gemma4-26b"],
-    // Native function calling per the card; reversed-end mark-up likewise
-    // outside the DeepSeek dialect - no wire scraping.
-    dsml: false,
-    set: {
-      // Straight off the publishing source: the google/gemma-4-26B-A4B-it
-      // card (Best Practices) and its bundled generation_config.json agree
-      // on ONE sampling configuration for every use case - temperature=1.0,
-      // top_p=0.95, top_k=64. cucode can only send the first two; top_k is
-      // engine-side and the addendum tells the model to ask for it.
-      temperature: 1.0,
-      topP: 0.95,
-      // The card designs every Gemma 4 as a reasoner with a switchable
-      // thinking channel, so long thinking is a feature, not a runaway:
-      // keep the repetition sentinel, drop the character cap.
-      maxReasoningChars: 0,
-      // The card states a 256k window for this class; compact with
-      // headroom. Quantized local engines often serve less - correct this
-      // in the config menu to match the -c the engine actually booted.
-      compactTriggerTokens: 200_000,
-    },
-    addendum:
-      'Model profile "gemma4-26b": per the originating card (google/gemma-4-26B-A4B-it - the real active-expert size is A4B, not A3B) this is a thinking MoE with native function calling and a 256k window. Card sampling temperature=1.0 and top_p=0.95 are adopted by this profile; the third leg, top_k=64, is engine-side - if the server was not started with it, run llama.cpp with --top-k 64. The wire format from the Google card uses channel mark-up with the pipe at the WRONG end of the closer: thinking streams as <|channel>thought ... <channel|> and tool calls as <|tool_call>call:NAME {json}<tool_call|>. The cucode stream filter speaks the DeepSeek dialect and cannot close those reversed-end tags, so serve the latest Google chat template (early GGUF quants were fixed by re-download) and let the engine translate tool calls natively; raw channel tags leaking into visible output are a template fault, not model chatter. With thinking disabled the model still emits an empty thought block - that is normal. Never feed thoughts from earlier turns back into history; tool-call turns should keep their thinking. Put images before text in multimodal prompts.',
-  },
-];
+/** A profile file that could not be used, with the reason a human can fix. */
+export interface ProfileLoadProblem {
+  file: string;
+  message: string;
+}
+
+/** The three scan roots, in precedence order (later overrides earlier by id). */
+export function profileRoots(cwd: string = process.cwd()): string[] {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return [
+    join(here, "..", "profiles"),
+    join(process.env.CUCODE_HOME || homedir(), ".cucode", "profiles"),
+    join(cwd, ".cucode", "profiles"),
+  ];
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** Read one profile file; null with a recorded problem when it is unusable. */
+function parseProfile(file: string, text: string): { profile: ModelProfile | null; problem: string } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    return { profile: null, problem: `not valid JSON: ${(error as Error).message}` };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { profile: null, problem: "expected a JSON object" };
+  }
+  const doc = raw as Record<string, unknown>;
+  const id = str(doc.id).toLowerCase();
+  if (!id) return { profile: null, problem: 'missing or empty "id"' };
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(id)) {
+    return { profile: null, problem: `id "${id}" takes only letters, digits, dot, dash, underscore` };
+  }
+  const label = str(doc.label);
+  if (!label) return { profile: null, problem: 'missing or empty "label"' };
+  const patterns = Array.isArray(doc.patterns) ? doc.patterns.map(str).filter(Boolean) : [];
+  if (!patterns.length) return { profile: null, problem: '"patterns" needs at least one model-id substring' };
+
+  const problems: string[] = [];
+  const set: Record<string, number | boolean> = {};
+  if (doc.set !== undefined) {
+    if (!doc.set || typeof doc.set !== "object" || Array.isArray(doc.set)) {
+      problems.push('"set" must be an object of knob names to values');
+    } else {
+      for (const [key, value] of Object.entries(doc.set as Record<string, unknown>)) {
+        const kind = KNOWN_KNOBS[key];
+        if (!kind) {
+          problems.push(`unknown knob "${key}"`);
+          continue;
+        }
+        if (typeof value !== kind || (kind === "number" && !Number.isFinite(value as number))) {
+          problems.push(`"${key}" must be a ${kind}`);
+          continue;
+        }
+        set[key] = value as number | boolean;
+      }
+    }
+  }
+  const profile: ModelProfile = { id, label, patterns, set, addendum: typeof doc.addendum === "string" ? doc.addendum : "" };
+  if (doc.dsml !== undefined) {
+    if (typeof doc.dsml !== "boolean") problems.push('"dsml" must be true or false');
+    else profile.dsml = doc.dsml;
+  }
+  if (doc.dsmlDialect !== undefined) {
+    const v = str(doc.dsmlDialect);
+    if (!(DSML_DIALECTS as readonly string[]).includes(v)) problems.push(`"dsmlDialect" takes ${DSML_DIALECTS.join(" / ")}`);
+    else profile.dsmlDialect = v as ModelProfile["dsmlDialect"];
+  }
+  if (doc.toolParser !== undefined) {
+    const v = str(doc.toolParser);
+    if (!(TOOL_PARSERS as readonly string[]).includes(v)) problems.push(`"toolParser" takes ${TOOL_PARSERS.join(" / ")}`);
+    else profile.toolParser = v as ModelProfile["toolParser"];
+  }
+  if (doc.reasoningField !== undefined) {
+    const v = str(doc.reasoningField);
+    if (!(REASONING_FIELDS as readonly string[]).includes(v)) problems.push(`"reasoningField" takes ${REASONING_FIELDS.join(" / ")}`);
+    else profile.reasoningField = v as ModelProfile["reasoningField"];
+  }
+  if (doc.notes !== undefined) {
+    if (!Array.isArray(doc.notes) || doc.notes.some((n) => typeof n !== "string")) problems.push('"notes" must be an array of strings');
+    else profile.notes = doc.notes as string[];
+  }
+  profile.source = file;
+  return { profile, problem: problems.join("; ") };
+}
+
+function loadRoot(dir: string, problems: ProfileLoadProblem[]): ModelProfile[] {
+  let names: string[];
+  try {
+    if (!existsSync(dir)) return [];
+    names = readdirSync(dir).filter((name) => name.toLowerCase().endsWith(".json")).sort();
+  } catch (error) {
+    problems.push({ file: dir, message: `folder unreadable: ${(error as Error).message}` });
+    return [];
+  }
+  const found: ModelProfile[] = [];
+  for (const name of names) {
+    const file = join(dir, name);
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      problems.push({ file, message: `unreadable: ${(error as Error).message}` });
+      continue;
+    }
+    const { profile, problem } = parseProfile(file, text);
+    if (!profile) {
+      problems.push({ file, message: problem });
+      continue;
+    }
+    if (problem) problems.push({ file, message: `${problem} (loaded with the rest ignored)` });
+    if (profile.id !== name.replace(/\.json$/i, "").toLowerCase()) {
+      problems.push({ file, message: `file name does not match its id "${profile.id}"` });
+    }
+    found.push(profile);
+  }
+  return found;
+}
+
+let cache: { profiles: ModelProfile[]; problems: ProfileLoadProblem[] } | null = null;
+
+/**
+ * The loaded profile set: shipped defaults, then the machine's overrides, then
+ * the workspace's, so a later file with the same id replaces an earlier one.
+ * Scanned once per process (or after reloadProfiles()); a bad file is skipped
+ * and listed in profileProblems() rather than failing the start.
+ */
+export function allProfiles(cwd: string = process.cwd()): ModelProfile[] {
+  if (cache) return cache.profiles;
+  const problems: ProfileLoadProblem[] = [];
+  const byId = new Map<string, ModelProfile>();
+  for (const root of profileRoots(cwd)) {
+    for (const profile of loadRoot(root, problems)) {
+      const held = byId.get(profile.id);
+      if (held?.source && profile.source && dirname(held.source) === dirname(profile.source)) {
+        problems.push({ file: profile.source as string, message: `duplicate id "${profile.id}"; this file wins` });
+      }
+      byId.set(profile.id, profile);
+    }
+  }
+  cache = { profiles: [...byId.values()], problems };
+  return cache.profiles;
+}
+
+/** Files that were skipped or only partly used, since the last scan. */
+export function profileProblems(): ProfileLoadProblem[] {
+  allProfiles();
+  return cache?.problems ?? [];
+}
+
+/** Re-scan the roots: after editing a profiles/*.json by hand. */
+export function reloadProfiles(): ModelProfile[] {
+  cache = null;
+  return allProfiles();
+}
+
+/**
+ * The startup snapshot, kept under its old name for callers that imported it
+ * before profiles moved to files. Prefer allProfiles(): this array is not
+ * refreshed by reloadProfiles().
+ */
+export const BUILTIN_PROFILES: ModelProfile[] = allProfiles();
 
 export function profileForModel(
   model: string,
-  profiles: ModelProfile[] = BUILTIN_PROFILES,
+  profiles: ModelProfile[] = allProfiles(),
 ): ModelProfile | null {
   const m = (model || "").trim().toLowerCase();
   if (!m) return null;
+  // Longest matching pattern wins, so a family file and its specific
+  // checkpoint file no longer depend on scan order: "deepseek-v4.1-flash"
+  // (ds4-1017) and "deepseek-v4.1-flash-1214" (ds4-1214) both match a 1214
+  // id, and the more specific pattern is the one that describes it. Ties
+  // keep load order, which is alphabetical inside a root and
+  // shipped → machine → workspace across roots.
+  let best: ModelProfile | null = null;
+  let bestLen = 0;
   for (const p of profiles) {
-    if (p.patterns.some((pattern) => m.includes(pattern.toLowerCase()))) return p;
+    let longest = 0;
+    for (const pattern of p.patterns) {
+      const needle = pattern.toLowerCase();
+      if (m.includes(needle) && needle.length > longest) longest = needle.length;
+    }
+    if (longest > bestLen) {
+      best = p;
+      bestLen = longest;
+    }
   }
-  return null;
+  return best;
 }
 
 /**
@@ -252,7 +342,7 @@ export function toolParserFor(model: string): "mistral5" | null {
 }
 
 /** The pinned thinking-channel wire field for this model, if its profile
- * states one; null means auto-detect (see api.ts REASONING_FIELDS). */
+ *  states one; null means auto-detect (see api.ts REASONING_FIELDS). */
 export function reasoningFieldFor(
   model: string,
 ): "reasoning_content" | "reasoning" | "thinking" | null {
@@ -261,7 +351,7 @@ export function reasoningFieldFor(
 
 export function profileById(
   id: string,
-  profiles: ModelProfile[] = BUILTIN_PROFILES,
+  profiles: ModelProfile[] = allProfiles(),
 ): ModelProfile | null {
   const t = (id || "").trim().toLowerCase();
   if (!t || t === "none") return null;
@@ -283,7 +373,7 @@ export function applyProfile(config: Config, profile: ModelProfile | null): bool
     if (value === undefined) continue;
     if (config[key] !== value) {
       changed = true;
-      config[key] = value;
+      (config as unknown as Record<string, unknown>)[key] = value;
     }
   }
   return changed;
@@ -309,15 +399,26 @@ export function reconcileProfile(config: Config): ModelProfile | null {
   return profile;
 }
 
-/** Lines for `/profile`: active marker, id, label, and the knobs it holds. */
+/** A profile's origin, spelled the way a person would point at it. */
+export function profileSourceLabel(profile: ModelProfile): string {
+  const file = profile.source ?? "";
+  if (!file) return "builtin";
+  const home = join(process.env.CUCODE_HOME || homedir(), ".cucode", "profiles");
+  const shipped = join(dirname(fileURLToPath(import.meta.url)), "..", "profiles");
+  if (file.startsWith(shipped)) return `profiles/${file.slice(shipped.length + 1)}`;
+  if (file.startsWith(home)) return `~/.cucode/profiles/${file.slice(home.length + 1)}`;
+  return file;
+}
+
+/** Lines for `/profile`: active marker, id, label, knobs, and source file. */
 export function listProfiles(
   activeId: string,
-  profiles: ModelProfile[] = BUILTIN_PROFILES,
+  profiles: ModelProfile[] = allProfiles(),
 ): string[] {
   return profiles.map(
     (p) =>
       `${p.id === (activeId || "") ? "*" : " "} ${p.id} - ${p.label} (knobs: ${
         Object.keys(p.set).join(", ") || "none"
-      })`,
+      }) [${profileSourceLabel(p)}]`,
   );
 }
