@@ -47,10 +47,12 @@ export function handleKey(key: Key): void {
     setRmbAnchor(null);
   }
 
-  // The ask_user popup owns the keys while it is open: arrows move, a digit
-  // picks immediately, Enter sends the highlighted option, Esc dismisses -
-  // and a dismissal is an answer ("the person declined to choose"), never a
-  // swallow. Everything else is inert until it closes.
+  // The ask_user popup never takes the keyboard away from a message being
+  // typed. With an empty composer the rows hold the keys (↑↓ move, a digit
+  // picks, Enter sends the highlighted row); the moment there is text, the
+  // composer holds them and Enter sends that text as the person's own answer.
+  // Esc closes the box and stops the turn - the floor went back to the person,
+  // so nothing continues on its own.
   if (state.askUser) {
     const ask = state.askUser;
     const finish = (answer: string | null): void => {
@@ -58,26 +60,41 @@ export function handleKey(key: Key): void {
       ask.resolve(answer);
       drawNow();
     };
-    if (key.kind === "up" || key.kind === "down") {
+    const typed = state.input.trim().length > 0;
+    if (!typed && (key.kind === "up" || key.kind === "down")) {
       const n = ask.options.length;
       ask.index = (ask.index + (key.kind === "up" ? n - 1 : 1)) % n;
       drawNow();
       return;
     }
-    if (key.kind === "char" && /^[1-9]$/.test(key.ch)) {
+    if (!typed && key.kind === "char" && /^[1-9]$/.test(key.ch)) {
       const at = Number(key.ch) - 1;
       if (at < ask.options.length) finish(ask.options[at]);
       return;
     }
     if (key.kind === "enter") {
-      finish(ask.options[Math.min(ask.index, ask.options.length - 1)]);
+      if (typed) {
+        // The typed message IS the answer: it goes to the model as the tool
+        // result, and is not queued a second time as a new prompt.
+        const text = state.input.trim();
+        state.input = "";
+        state.cursor = 0;
+        state.slashCycle = null;
+        finish(text);
+      } else {
+        finish(ask.options[Math.min(ask.index, ask.options.length - 1)]);
+      }
       return;
     }
     if (key.kind === "esc") {
+      // Not "choose for me": mark the dismissal so the turn loop ends after
+      // this tool round instead of letting the model pick a course.
+      state.askUserDismissed = true;
       finish(null);
       return;
     }
-    return;
+    // Any other key (typing, editing, history) falls through: the composer
+    // keeps working underneath the open box.
   }
 
   if (state.confirm) {

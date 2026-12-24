@@ -253,7 +253,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "ask_user",
       description:
-        "Pause the turn and put a concrete choice to the person: a question plus two to six short options, rendered as a selectable popup; the picked option comes back as this tool's result (Esc comes back as a dismissal the model must respect, not re-ask). Use it when a decision genuinely belongs to the person and the options are known; ask in prose when the answer is open-ended.",
+        "Pause the turn and put a concrete choice to the person: a question plus two to six short options, rendered as a selectable popup. cucode appends a final row - \"you decide, proceed on your own judgment\" - and the input box stays live, so the person can type their own answer instead of picking a row; whatever comes back is this tool's result. Esc closes the popup and STOPS the turn: the person took the floor back, so do not pick a course, re-ask, or carry on. Keep each option to one short clause: the box wraps a long one across rows, but a choice that needs a sentence of explanation belongs in the question. Use it when a decision genuinely belongs to the person and the options are known; ask in prose when the answer is open-ended.",
       parameters: {
         type: "object",
         properties: {
@@ -589,10 +589,18 @@ export async function runTool(
       if (!question) throw new Error("ask_user requires a question");
       if (options.length < 2) throw new Error("ask_user needs at least two usable options; ask in prose instead");
       if (!askUser) return "[ask_user: no prompt surface here; ask the question in prose.]";
-      const answer = await askUser(question, options);
-      return answer === null
-        ? "[ask_user: the person dismissed the question (Esc) and declined to choose. Do not re-ask the same way: proceed on your own judgment, note the deferral, or ask differently.]"
-        : `User answered: ${answer}`;
+      const answer = await askUser(question, askUserRows(options));
+      if (answer === null) {
+        // Esc: the box closed and the floor went back to the person. The turn
+        // loop stops on this (see turn.ts); the words here are for the record.
+        return '[ask_user: the person dismissed the question (Esc) without choosing and took the floor back. Do not re-ask the same way and do not pick a course yourself: cucode ends this turn so they can say it in their own words - close with one short line.]';
+      }
+      if (answer === ASK_DECIDE_OPTION) {
+        return '[ask_user: the person chose "you decide" - proceed on your own judgment. Name the course you took and why in one line, then carry on.]';
+      }
+      // Anything else the person typed while the box was open is their own
+      // answer, sent from the input box rather than picked from a row.
+      return `User answered: ${answer}`;
     }
 
     case "shell": {
@@ -668,4 +676,23 @@ export async function runTool(
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
+}
+
+/**
+ * The row every ask_user popup ends with: the person hands the decision back
+ * to the model without dismissing the question, which is a different thing
+ * from Esc (close the box and take the floor back). It is cucode's own row,
+ * never one the model wrote; picking it is turned into words below.
+ */
+export const ASK_DECIDE_OPTION = "You decide - proceed on your own judgment";
+
+/**
+ * The rows the popup shows: the model's options, then the decide row last. A
+ * model that already offered the same escape hatch gets no duplicate.
+ */
+export function askUserRows(options: readonly string[]): string[] {
+  const owned = options.some((option) =>
+    /\b(you decide|your (own )?judgment|up to you|do what you think)\b/i.test(option),
+  );
+  return owned ? [...options] : [...options, ASK_DECIDE_OPTION];
 }

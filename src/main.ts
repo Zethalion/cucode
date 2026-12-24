@@ -263,10 +263,12 @@ interface ConfirmState {
 }
 
 /**
- * The ask_user tool's popup: the model's question with numbered choices and
- * the promise the tool executor waits on. Keys are handled in dispatch.ts;
- * a null answer means the person dismissed the question (an answer in its
- * own right - the model is told, not left hanging).
+ * The ask_user tool's popup: the model's question with numbered choices, the
+ * "you decide" row cucode appends last, and the promise the tool executor
+ * waits on. Keys are handled in dispatch.ts and the composer stays live
+ * underneath the box: text sent with Enter is the person's own answer. A null
+ * answer means the box was closed with Esc - the model is told, and the turn
+ * stops so the floor is genuinely theirs.
  */
 interface AskUserState {
   question: string;
@@ -343,6 +345,13 @@ export interface AppState {
   confirm: ConfirmState | null;
   /** Open ask_user popup (the model's question with choices); see AskUserState. */
   askUser: AskUserState | null;
+  /**
+   * The open (or last closed) ask_user popup was dismissed with Esc instead of
+   * answered. A dismissal is the person taking the floor back, so the turn
+   * loop stops at the end of the tool round rather than letting the model pick
+   * a course and keep working. Cleared when the loop honours it.
+   */
+  askUserDismissed?: boolean;
   /**
    * Set to the served model id after the user declined the "served model
    * changed" gate at a turn start. Queued prompts stay held until a real

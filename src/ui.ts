@@ -1843,8 +1843,8 @@ export function renderAskUser(
   options: readonly string[],
   index: number,
   cols: number,
-): { lines: string[]; left: number; width: number } {
-  const width = Math.max(24, Math.min(64, cols - 4));
+): { lines: string[]; left: number; width: number; optionRows: { start: number; end: number }[] } {
+  const width = Math.max(24, Math.min(96, cols - 4));
   const left = Math.max(0, Math.floor((cols - width) / 2));
   const padL = " ".repeat(left);
   const padR = " ".repeat(Math.max(0, cols - left - width));
@@ -1854,20 +1854,34 @@ export function renderAskUser(
     const pad = Math.max(0, inner - visibleLength(clipped));
     return `${padL}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
   };
+  // Wrap, never clip: an option the person cannot read in full is not a
+  // choice. A wrapped option's continuation rows line up under its own text,
+  // and the whole block belongs to that option for the click target below.
+  const block = (marker: string, text: string): string[] => {
+    const pad = " ".repeat(marker.length);
+    return wrapText(text, Math.max(8, inner - marker.length)).map((line, i) => (i === 0 ? `${marker}${line}` : `${pad}${line}`));
+  };
   const title = " ask ";
-  const lines = [
+  const lines: string[] = [
     `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
-    row(`\x1b[1m${question}${RESET}`, "\x1b[97m"),
-    ...options.map((option, i) =>
-      row(`${index === i ? "▸ " : "  "}${i + 1}. ${option}`, index === i ? "\x1b[35;1m" : "\x1b[97m"),
-    ),
+    ...wrapText(stripControls(question), inner).map((line) => row(`\x1b[1m${line}${RESET}`, "\x1b[97m")),
+  ];
+  const optionRows: { start: number; end: number }[] = [];
+  options.forEach((option, i) => {
+    const hot = index === i;
+    const rows = block(`${hot ? "▸ " : "  "}${i + 1}. `, stripControls(option));
+    const start = lines.length;
+    for (const line of rows) lines.push(row(line, hot ? "\x1b[35;1m" : "\x1b[97m"));
+    optionRows.push({ start, end: lines.length - 1 });
+  });
+  lines.push(
     row(
-      `\x1b[90m↑↓ select · 1-${Math.min(9, options.length)} pick · Enter send · Esc dismiss${RESET}`,
+      `\x1b[90m↑↓ select · 1-${Math.min(9, options.length)} pick · Enter send · type your own · Esc stop${RESET}`,
       "\x1b[90m",
     ),
     `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
-  ];
-  return { lines, left, width };
+  );
+  return { lines, left, width, optionRows };
 }
 
 /**
@@ -3564,18 +3578,19 @@ export function renderScreen(state: ScreenState): {
   if (ask && state.askUser) {
     const askTop = lines.length; // 0-based row of the ask box's top border
     for (const line of askLines) lines.push(line);
-    // Box rows: 0 border, 1 question, then one row per option; a click on an
-    // option row answers immediately, matching the digit shortcut.
-    for (let i = 0; i < state.askUser.options.length; i += 1) {
+    // The renderer reports each option's own rows (a wrapped option owns
+    // several): a click anywhere in that block answers it immediately,
+    // matching the digit shortcut.
+    ask.optionRows.forEach((rows, i) => {
       clickRegions.push({
-        start: askTop + 3 + i,
-        end: askTop + 3 + i,
+        start: askTop + rows.start,
+        end: askTop + rows.end,
         xStart: ask.left + 1,
         xEnd: ask.left + ask.width,
         entryIndex: -1,
         askUserOption: i,
       });
-    }
+    });
   }
 
   const inputStart = lines.length;

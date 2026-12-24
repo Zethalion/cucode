@@ -16,10 +16,22 @@
 | `ask_user` | Pause the turn and put a question with 2-6 choices to the person |
 
 `ask_user` renders cucode's own selectable popup - arrows or a digit pick,
-Enter sends, Esc dismisses - and the answer returns as the tool result
+Enter sends, Esc closes it - and the answer returns as the tool result
 (`User answered: ...`). The box is drawn by cucode, never by the provider, so
-the choice looks and behaves the same on every model; a dismissal is an
-answer in its own right, and the model is told not to re-ask the same way.
+the choice looks and behaves the same on every model, and long options wrap
+across rows instead of being cut off. Three ways out, each meaning something
+different:
+
+- **A row** - the model's own option, sent as the answer.
+- **The last row, always cucode's**: `you decide - proceed on your own
+  judgment`. The decision goes back to the model, which must name the course it
+  took. A model that already offered such an option gets no duplicate row.
+- **The input box**, which stays live under the open box: type and press Enter
+  and your own words become the answer, without queueing a second message.
+
+Esc is a fourth thing again: it closes the box and **stops the turn**, because
+the floor went back to the person. The model is told not to re-ask, not to pick
+a course, and not to carry on.
 
 `/tools` lists them inside the TUI, each with its current on/off state. Every
 one of them can be switched off from the config menu's **Tools** tab (or for a

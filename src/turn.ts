@@ -494,9 +494,11 @@ export function askConfirmation(
 
 /**
  * The ask_user tool's pause: put a concrete choice to the person and wait.
- * Resolves with the picked option, or null on Esc - the executor turns that
- * into words the model must act on, so a dismissal is an answer, not a
- * hang. Keys and rendering live in dispatch.ts / ui.ts.
+ * Resolves with the picked row, the text the person typed while the box was
+ * open, or null when Esc closed it - the executor turns each into words, and a
+ * dismissal also ends the turn (see the askUserDismissed check in runTurn), so
+ * the model never continues past a closed box. Keys and rendering live in
+ * dispatch.ts / ui.ts.
  */
 export function askUserQuestion(
   st: AppState,
@@ -1224,6 +1226,14 @@ export async function runTurn(st: AppState = state): Promise<void> {
         }),
       );
 
+      // An ask_user closed with Esc is the person taking the floor back: end
+      // the turn here rather than letting the model pick a course and carry
+      // on. The dismissal is already in context as the tool's result.
+      if (st.askUserDismissed) {
+        st.askUserDismissed = false;
+        stopReason = "Ask dismissed - the turn stopped; the floor is yours.";
+        broke = true;
+      }
       if (broke) break;
       // The tool round is complete (every tool result is in the context):
       // queued messages land here, before the next API call.
