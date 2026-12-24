@@ -6,6 +6,7 @@ dist/
 
 # Local working notes for the agent driving this repo; not part of the project.
 HANDOVER.md
+AUDIT.md
 
 # Scratch space: reference clones (tmp/opencode-ref), probe fixtures, images.
 tmp/
