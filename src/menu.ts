@@ -38,7 +38,7 @@ import { startContextDetection, startUpdateCheck, updateCheck, updateText } from
 import { setAmbiguousWide } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
 import type { AgentMode } from "./mode";
-import { MemoryManagerState, MenuField, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
+import { MemoryManagerState, MenuField, McpFormState, McpFormValues, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
 
@@ -178,13 +178,90 @@ export function mcpServerTools(name: string): McpTool[] {
 }
 
 /**
- * Rows for the config menu's MCP tab. Two views share the tab: the server
- * list, and - after `t` on a server - that server's tools, each with its own
- * switch. A server that offers twelve tools rarely has twelve you want, and
- * closing the whole connection to silence one is the wrong trade.
+ * Rows for the config menu's MCP tab. Four views share the tab: the server
+ * list, a server's management submenu (opened by clicking its name or
+ * pressing Enter on it), that server's tools - from there or via `t` - each
+ * with its own switch, and the add/edit form (opened by "add a server…" or
+ * "edit settings"), which collects the settings in transport-aware input
+ * rows instead of raw JSON. A server that offers twelve tools rarely has
+ * twelve you want, and closing the whole connection to silence one is the
+ * wrong trade.
  */
 export function mcpMenuFields(): MenuField[] {
   const viewed = state.mcpToolsFor;
+  const managed = state.mcpManageFor;
+  if (state.mcpForm) return state.mcpForm.rows;
+  if (managed && !viewed) {
+    const entry = config.mcpServers.find((e) => e.name === managed);
+    if (!entry) {
+      state.mcpManageFor = null;
+    } else {
+      const conn = mcpConns.get(entry.name);
+      const status = conn ? conn.status : entry.enabled ? "idle" : "off";
+      const err = conn?.status === "failed" && conn.error ? `: ${conn.error}` : "";
+      const toolCount = conn?.tools.length ?? 0;
+      const offCount = conn ? conn.tools.filter((t) => !mcpToolEnabled(config, t.name)).length : 0;
+      const rows: MenuField[] = [
+        {
+          key: "mcpState",
+          label: "Connection",
+          value: entry.enabled ? "on" : "off",
+          cycle: ["on", "off"],
+          readonly: true,
+          payload: entry.name,
+          hint:
+            `${entry.name} · ${entry.transport} · ${mcpEndpoint(entry)} · ${status}${err} · ` +
+            `${toolCount} tool(s)${offCount ? `, ${offCount} switched off` : ""}. Click the pill (or press Space) to switch the whole server on/off; the change is written to the settings file at once.`,
+        },
+        {
+          key: "mcpState",
+          label: "edit settings",
+          value: "open",
+          readonly: true,
+          action: "mcpEditOne",
+          payload: entry.name,
+          hint: "Fill in the server's own fields - name, transport, command + args or url + headers - instead of editing JSON.",
+        },
+        {
+          key: "mcpState",
+          label: "reconnect",
+          value: "run",
+          readonly: true,
+          action: "mcpReconnectOne",
+          payload: entry.name,
+          hint: `Redial ${entry.name} without leaving the menu — the list of its tools refreshes when the handshake answers.`,
+        },
+        {
+          key: "mcpState",
+          label: "tools",
+          value: "open",
+          readonly: true,
+          action: "mcpToolsOne",
+          payload: entry.name,
+          hint: "One switch per tool this server offers, so a twelve-tool server does not have to be silenced whole.",
+        },
+        {
+          key: "mcpState",
+          label: "delete server",
+          value: "remove",
+          readonly: true,
+          action: "mcpDeleteOne",
+          payload: entry.name,
+          hint: `Drop ${entry.name} from the settings file now: its connection closes and its per-tool switches are cleared.`,
+        },
+        {
+          key: "mcpState",
+          label: "← servers",
+          value: "",
+          readonly: true,
+          action: "mcpManageBack",
+          payload: entry.name,
+          hint: "Space or click returns to the server list. Esc closes the menu.",
+        },
+      ];
+      return rows;
+    }
+  }
   if (viewed) {
     const tools = mcpServerTools(viewed);
     const rows: MenuField[] = tools.map((t) => ({
@@ -232,7 +309,7 @@ export function mcpMenuFields(): MenuField[] {
       hint:
         `${entry.transport} · ${mcpEndpoint(entry)} · ${status}${err} · ${toolCount} tool(s)` +
         (offCount ? `, ${offCount} switched off` : "") +
-        ". Space switches the connection on/off, e edits its JSON, d deletes it, r reconnects, t lists its tools (Enter saves).",
+        ". Click the name (or press Enter) to open its manage submenu; click the pill or press Space to switch the connection on/off at once.",
     };
   });
   if (!fields.length) {
@@ -241,7 +318,7 @@ export function mcpMenuFields(): MenuField[] {
       label: "Servers",
       value: "none yet",
       readonly: true,
-      hint: 'No MCP connections configured. a creates one, or Space on "add a server…". A connected server contributes its tools to the model automatically, each with its own switch under t.',
+      hint: 'Click "add a server…" (or Space on it) opens the form: name, transport (stdio or http), then command + args or url + headers; a connected server contributes its tools automatically, each with its own switch.',
     });
   }
   fields.push({
@@ -250,7 +327,7 @@ export function mcpMenuFields(): MenuField[] {
     value: "",
     readonly: true,
     action: "mcpAdd",
-    hint: 'Space or click opens a JSON entry to add: {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/your/folder"], "enabled": true} — or an http server with "url" and optional "headers".',
+    hint: 'Space or click opens the add form: name, transport (stdio or http), then command + args or url + headers, then save. No JSON required.',
   });
   return fields;
 }
@@ -325,34 +402,237 @@ export function parseMcpEntry(
   return { entry };
 }
 
-/** Open the JSON editor to add a server. */
-export function openMcpAdd(): void {
-  state.promptEdit = {
-    text: MCP_ADD_TEMPLATE,
-    caret: MCP_ADD_TEMPLATE.length,
-    anchor: 0,
-    scroll: 0,
-    purpose: "mcpAdd",
-    title: "mcp: new server (JSON)",
+/**
+ * The MCP add/edit form. It replaces the raw-JSON window: one input row per
+ * setting, and the rows that exist depend on the transport picked - command +
+ * args for stdio, url + headers for http(s). The full draft lives in
+ * `values` (including the fields the other transport would show); the rows
+ * are its visible slice, and typing edits them in place. Nothing is
+ * validated or written until "save server" runs.
+ */
+function mcpFormValuesFrom(entry: McpServerConfig | null): McpFormValues {
+  return {
+    name: entry?.name ?? "",
+    transport: entry?.transport ?? "stdio",
+    command: entry?.command ?? "",
+    args: entry?.args?.join(" ") ?? "",
+    url: entry?.url ?? "",
+    headers: entry?.headers
+      ? Object.entries(entry.headers)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", ")
+      : "",
+    enabled: (entry?.enabled ?? true) ? "on" : "off",
   };
-  drawNow();
 }
 
-/** Open the same window holding one server's current entry. */
-export function openMcpEdit(name: string): void {
-  const entry = config.mcpServers.find((e) => e.name === name);
-  if (!entry) return;
-  const text = JSON.stringify(entry, null, 2);
-  state.promptEdit = {
-    text,
-    caret: text.length,
-    anchor: 0,
-    scroll: 0,
-    purpose: "mcpEdit",
-    server: name,
-    title: `mcp: ${name} (JSON)`,
-  };
-  drawNow();
+/**
+ * Merge the visible rows back into the full draft, so the hidden transport's
+ * fields survive a round trip: typing has already landed in the rows, and
+ * the switches (transport, enabled) live there too while they are shown.
+ */
+function mcpMergeRows(form: McpFormState): McpFormValues {
+  const v = { ...form.values };
+  for (const r of form.rows) {
+    if (r.key !== "mcpForm" || r.readonly) continue;
+    if (r.label === "name") v.name = r.value;
+    else if (r.label === "command") v.command = r.value;
+    else if (r.label === "args") v.args = r.value;
+    else if (r.label === "url") v.url = r.value;
+    else if (r.label === "headers") v.headers = r.value;
+    else if (r.label === "transport") v.transport = r.value;
+    else if (r.label === "enabled") v.enabled = r.value;
+  }
+  return v;
+}
+
+function mcpFormRows(v: McpFormValues, editing: string | null): MenuField[] {
+  const rows: MenuField[] = [
+    {
+      key: "mcpForm",
+      label: "name",
+      value: v.name,
+      hint:
+        "Server id, one word, unique among servers. Its tools reach the model as mcp_<name>_<tool>, so keep it short. " +
+        "Type to edit this row; Tab moves between rows.",
+    },
+    {
+      key: "mcpForm",
+      label: "transport",
+      value: v.transport,
+      cycle: ["stdio", "http"],
+      hint:
+        "stdio: cucode starts a local command and talks MCP over its stdin/stdout (the usual case, e.g. an npx server). " +
+        "http: an MCP endpoint reached over http:// or https://. Space or a click on the pill switches; the rows below follow this choice.",
+    },
+  ];
+  if (v.transport === "stdio") {
+    rows.push(
+      {
+        key: "mcpForm",
+        label: "command",
+        value: v.command,
+        hint: "The program to start, e.g. npx, node, docker, or a full path to an executable.",
+      },
+      {
+        key: "mcpForm",
+        label: "args",
+        value: v.args,
+        hint:
+          'Arguments separated by spaces; wrap anything containing spaces in quotes. Example: -y @modelcontextprotocol/server-filesystem "C:\\My Files".',
+      },
+    );
+  } else {
+    rows.push(
+      {
+        key: "mcpForm",
+        label: "url",
+        value: v.url,
+        hint: "The MCP endpoint, http:// or https://, e.g. http://127.0.0.1:8787/mcp or https://mcp.example.com/v1.",
+      },
+      {
+        key: "mcpForm",
+        label: "headers",
+        value: v.headers,
+        hint:
+          "Optional request headers as Key=Value pairs separated by commas, e.g. Authorization=Bearer xyz, X-Key=abc. " +
+          "Leave empty for endpoints that need no auth. A header value may itself contain a colon.",
+      },
+    );
+  }
+  rows.push(
+    {
+      key: "mcpForm",
+      label: "enabled",
+      value: v.enabled,
+      cycle: ["on", "off"],
+      hint: "on connects as soon as the form is saved; off stores the server switched off, connectable later from the list.",
+    },
+    {
+      key: "mcpForm",
+      label: "save server",
+      value: editing ? "update" : "add",
+      readonly: true,
+      action: "mcpFormSave",
+      hint: editing
+        ? "Space or click validates the rows and rewrites this server in the settings file at once; its per-tool switches survive a rename. Esc closes the menu and discards the form."
+        : "Space or click validates the rows and adds the server to the settings file at once. Esc closes the menu and discards the form.",
+    },
+    {
+      key: "mcpForm",
+      label: editing ? "← manage" : "← servers",
+      value: "",
+      readonly: true,
+      action: "mcpFormBack",
+      hint: "Space or click discards this form and returns. Enter also saves the form instead.",
+    },
+  );
+  return rows;
+}
+
+/** Split an args string on spaces, honouring single and double quotes. */
+function splitMcpArgs(s: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+/**
+ * Open the form: no argument for a new server, the name to edit an existing
+ * one. The form takes over the MCP tab; the list, manage and tools views are
+ * left behind (back rows return to them).
+ */
+export function openMcpForm(name: string | null): void {
+  const entry = name ? config.mcpServers.find((e) => e.name === name) ?? null : null;
+  if (name && !entry) return;
+  const values = mcpFormValuesFrom(entry);
+  state.mcpForm = { editing: name, values, rows: mcpFormRows(values, name) };
+  state.mcpToolsFor = null;
+  state.mcpManageFor = null;
+  refreshMcpRows();
+}
+
+/** Discard the form; editing a server returns to its manage submenu. */
+export function closeMcpForm(): void {
+  const editing = state.mcpForm?.editing ?? null;
+  state.mcpForm = null;
+  if (editing && config.mcpServers.some((e) => e.name === editing)) state.mcpManageFor = editing;
+  refreshMcpRows();
+}
+
+/** Rebuild the rows after the transport switch, carrying every typed value. */
+export function syncMcpForm(): void {
+  const form = state.mcpForm;
+  if (!form) return;
+  form.values = mcpMergeRows(form);
+  form.rows = mcpFormRows(form.values, form.editing);
+  const menu = state.menu;
+  if (menu) menu.index = Math.min(menu.index, Math.max(0, form.rows.length - 1));
+  refreshMcpRows();
+}
+
+/**
+ * Validate the form rows and apply them: the rules are parseMcpEntry's, fed
+ * from the rows instead of typed JSON, so the form and the settings file can
+ * never disagree. A valid save writes the file and reconnects at once; an
+ * invalid one returns the complaint for the notice strip and changes nothing.
+ */
+export function saveMcpForm(): string {
+  const form = state.mcpForm;
+  if (!form) return "No MCP form is open.";
+  const v = mcpMergeRows(form);
+  const obj: Record<string, unknown> = { name: v.name.trim(), transport: v.transport };
+  if (v.transport === "stdio") {
+    obj.command = v.command.trim();
+    const args = splitMcpArgs(v.args);
+    if (args.length) obj.args = args;
+  } else {
+    obj.url = v.url.trim();
+    const h = v.headers.trim();
+    if (h) {
+      const headers: Record<string, string> = {};
+      for (const part of h.split(/[;,]/)) {
+        const at = part.indexOf("=");
+        if (at < 1 || !part.slice(at + 1).trim()) {
+          return `Headers must be Key=Value pairs separated by commas; "${part.trim()}" is not one.`;
+        }
+        headers[part.slice(0, at).trim()] = part.slice(at + 1).trim();
+      }
+      obj.headers = headers;
+    }
+  }
+  obj.enabled = v.enabled.trim().toLowerCase() !== "off";
+  const { entry, error } = parseMcpEntry(JSON.stringify(obj), form.editing ?? undefined);
+  if (!entry) return error ?? "The form is not valid yet.";
+
+  const oldName = form.editing;
+  if (oldName) {
+    const at = config.mcpServers.findIndex((e) => e.name === oldName);
+    if (at === -1) return `MCP server "${oldName}" disappeared; the form was not saved.`;
+    if (oldName !== entry.name) {
+      // A rename must not orphan the per-tool switches: rekey the prefix.
+      const from = `mcp_${oldName}_`;
+      const to = `mcp_${entry.name}_`;
+      for (const key of Object.keys(config.mcpToolStates)) {
+        if (!key.startsWith(from)) continue;
+        config.mcpToolStates[to + key.slice(from.length)] = config.mcpToolStates[key];
+        delete config.mcpToolStates[key];
+      }
+    }
+    config.mcpServers[at] = entry;
+    closeMcpOne(oldName);
+  } else {
+    config.mcpServers.push(entry);
+  }
+  saveConfig(config);
+  if (entry.enabled) connectMcpOne(entry);
+  else closeMcpOne(entry.name);
+  state.mcpForm = null;
+  if (entry.enabled) state.mcpManageFor = entry.name;
+  refreshMcpRows();
+  return `MCP "${entry.name}" ${oldName ? "updated" : "added"} (${entry.transport}${entry.enabled ? "" : ", switched off"}) — saved to ${settingsFileFor(config)}.`;
 }
 
 /** Delete a server: its config entry, its live connection and its tool switches. */
@@ -366,6 +646,8 @@ export function deleteMcpServer(name: string): string {
   saveConfig(config);
   closeMcpOne(name);
   if (state.mcpToolsFor === name) state.mcpToolsFor = null;
+  if (state.mcpManageFor === name) state.mcpManageFor = null;
+  if (state.mcpForm?.editing === name) state.mcpForm = null;
   refreshMcpRows();
   return `MCP "${name}" removed: connection closed, its tool switches cleared. Enter saves nothing further - the file is written.`;
 }
@@ -383,7 +665,43 @@ export function reconnectMcpServer(name: string): string {
 export function openMcpTools(name: string): void {
   if (!config.mcpServers.some((e) => e.name === name)) return;
   state.mcpToolsFor = name;
+  state.mcpForm = null;
   refreshMcpRows();
+}
+
+/**
+ * Open one server's management submenu (connection switch, edit, reconnect,
+ * tools, delete). This is what clicking the server's name in the list does;
+ * the switch pill on the list row toggles without entering the submenu.
+ */
+export function openMcpManage(name: string): void {
+  if (!config.mcpServers.some((e) => e.name === name)) return;
+  state.mcpManageFor = name;
+  state.mcpToolsFor = null;
+  state.mcpForm = null;
+  refreshMcpRows();
+}
+
+export function closeMcpManage(): void {
+  state.mcpManageFor = null;
+  refreshMcpRows();
+}
+
+/**
+ * Switch a server on or off and make it stick right away: the settings file
+ * is rewritten and the connection opened or dropped, exactly like /mcp on|off.
+ * A server toggle is an action, not a pending edit, so neither Enter nor Esc
+ * can silently undo it.
+ */
+export function setMcpEnabled(name: string, want: boolean): string {
+  const entry = config.mcpServers.find((e) => e.name === name);
+  if (!entry) return `No MCP server named "${name}".`;
+  entry.enabled = want;
+  saveConfig(config);
+  if (want) connectMcpOne(entry);
+  else closeMcpOne(name);
+  refreshMcpRows();
+  return `MCP "${name}" ${want ? "enabled" : "disabled"} — saved to ${settingsFileFor(config)}.`;
 }
 
 export function closeMcpTools(): void {
@@ -398,22 +716,90 @@ export function closeMcpTools(): void {
 export function handleMcpMenuKey(key: Key, selected: MenuField): boolean {
   if (key.kind !== "char") return false;
   const ch = key.ch.toLowerCase();
+  // The add/edit form: Space runs the save and back rows, and switches the
+  // transport (which reshapes the rows). Everything else - letters, digits,
+  // Space inside a text row - belongs to the generic handler, which types
+  // into the selected row or cycles the enabled pill.
+  if (state.mcpForm) {
+    if (ch === " " && selected.action === "mcpFormSave") {
+      const menu = state.menu;
+      if (menu) menu.notice = saveMcpForm();
+      return true;
+    }
+    if (ch === " " && selected.action === "mcpFormBack") {
+      closeMcpForm();
+      return true;
+    }
+    if (ch === " " && selected.key === "mcpForm" && selected.label === "transport" && selected.cycle) {
+      cycleMenuField(selected);
+      syncMcpForm();
+      return true;
+    }
+    return false;
+  }
   if (ch === " " && selected.action === "mcpAdd") {
-    openMcpAdd();
+    openMcpForm(null);
     return true;
   }
-  if (ch === " " && selected.action === "mcpBack") {
+  if (ch === " " && (selected.action === "mcpBack" || selected.action === "mcpManageBack")) {
     closeMcpTools();
+    closeMcpManage();
     return true;
   }
-  const server = state.mcpToolsFor ?? (selected.key === "mcpState" ? selected.payload ?? "" : "");
-  if (ch === "a" && !state.mcpToolsFor) {
-    openMcpAdd();
+  // The management submenu's rows are buttons: Space runs the one under the
+  // cursor instead of cycling or typing.
+  if (ch === " " && selected.action === "mcpEditOne") {
+    openMcpForm(selected.payload ?? state.mcpManageFor ?? "");
+    return true;
+  }
+  if (ch === " " && selected.action === "mcpReconnectOne") {
+    const menu = state.menu;
+    if (menu) menu.notice = reconnectMcpServer(selected.payload ?? state.mcpManageFor ?? "");
+    return true;
+  }
+  if (ch === " " && selected.action === "mcpToolsOne") {
+    openMcpTools(selected.payload ?? state.mcpManageFor ?? "");
+    return true;
+  }
+  if (ch === " " && selected.action === "mcpDeleteOne") {
+    const menu = state.menu;
+    if (menu) menu.notice = deleteMcpServer(selected.payload ?? state.mcpManageFor ?? "");
+    return true;
+  }
+  // Space on the Connection row of the management submenu: the switch flips
+  // and sticks (the file is written), unlike the pending edits elsewhere.
+  if (
+    ch === " " &&
+    state.mcpManageFor &&
+    !state.mcpToolsFor &&
+    selected.label === "Connection"
+  ) {
+    const menu = state.menu;
+    const want = selected.value.trim().toLowerCase() !== "on";
+    if (menu) menu.notice = setMcpEnabled(state.mcpManageFor, want);
+    return true;
+  }
+  // Space on a server row in the list toggles the connection the same way.
+  if (ch === " " && !state.mcpToolsFor && !state.mcpManageFor && selected.key === "mcpState" && !selected.readonly) {
+    const menu = state.menu;
+    const want = selected.value.trim().toLowerCase() !== "on";
+    if (menu) menu.notice = setMcpEnabled(selected.payload ?? "", want);
+    return true;
+  }
+  // Enter on a server row opens its management submenu; that is intercepted
+  // in handleMenuKey before saveMenu, because Enter is not a char key.
+  const server =
+    state.mcpToolsFor ??
+    ((selected.key === "mcpState" || selected.action?.startsWith("mcp")) && selected.payload
+      ? selected.payload
+      : state.mcpManageFor ?? "");
+  if (ch === "a" && !state.mcpToolsFor && !state.mcpManageFor) {
+    openMcpForm(null);
     return true;
   }
   if (!server || selected.readonly) return false;
   if (ch === "e") {
-    openMcpEdit(server);
+    openMcpForm(server);
     return true;
   }
   if (ch === "d") {
@@ -426,7 +812,7 @@ export function handleMcpMenuKey(key: Key, selected: MenuField): boolean {
     if (menu) menu.notice = reconnectMcpServer(server);
     return true;
   }
-  if (ch === "t" && !state.mcpToolsFor) {
+  if (ch === "t" && !state.mcpToolsFor && !state.mcpManageFor) {
     openMcpTools(server);
     return true;
   }
@@ -537,6 +923,8 @@ export function openMenu(): void {
   if (updateCheck.status === "failed") startUpdateCheck();
   // The MCP tab always starts on the server list, wherever it was left.
   state.mcpToolsFor = null;
+  state.mcpManageFor = null;
+  state.mcpForm = null;
   state.menu = {
     open: true,
     groups: [
@@ -1007,31 +1395,6 @@ export function editorOffsetAt(ed: PromptEditorState, x: number, y: number): num
 export function applyPromptEditor(): void {
   const ed = state.promptEdit;
   if (!ed) return;
-  if (ed.purpose === "mcpAdd" || ed.purpose === "mcpEdit") {
-    const editing = ed.purpose === "mcpEdit" ? ed.server ?? "" : "";
-    const { entry, error } = parseMcpEntry(ed.text, editing || undefined);
-    if (!entry) {
-      // The window stays open with its text intact: losing minutes of typing
-      // over a typo in a name is the worse failure.
-      info(`MCP entry not applied: ${error ?? "unknown problem"}`);
-      drawNow();
-      return;
-    }
-    const at = editing ? config.mcpServers.findIndex((e) => e.name === editing) : -1;
-    if (at >= 0) {
-      if (editing !== entry.name) closeMcpOne(editing);
-      config.mcpServers[at] = entry;
-    } else {
-      config.mcpServers.push(entry);
-    }
-    saveConfig(config);
-    if (entry.enabled) connectMcpOne(entry);
-    else closeMcpOne(entry.name);
-    state.promptEdit = null;
-    refreshMcpRows();
-    info(`MCP "${entry.name}" ${at >= 0 ? "updated" : "added"} (${entry.transport}${entry.enabled ? "" : ", switched off"}).`);
-    return;
-  }
   const field = state.menu?.groups
     .flatMap((g) => g.fields)
     .find((f) => f.key === "systemPrompt");
@@ -1556,8 +1919,10 @@ export function saveMenu(): void {
     return;
   }
   // MCP rows share the mcpState key; the label carries the connection name.
-  // Space flips enabled; the connect/disconnect happens right after the
-  // config is saved so the live map and the file agree.
+  // Clicking a server's pill (or Space on it) already applied and saved the
+  // toggle through setMcpEnabled; this loop is the safety net for any row
+  // whose value drifted from the entry (hand-edited, restored tab), so the
+  // live map and the file agree after a save.
   const mcpToggles = new Map<string, boolean>();
   for (const field of allFields) {
     if (field.key !== "mcpState" || field.readonly) continue;
@@ -1665,6 +2030,8 @@ export function handleMenuKey(key: Key): void {
   if (key.kind === "esc") {
     state.menu = null;
     state.mcpToolsFor = null;
+    state.mcpManageFor = null;
+    state.mcpForm = null;
     info("Config menu closed. Changes discarded.");
     return;
   }
@@ -1686,6 +2053,26 @@ export function handleMenuKey(key: Key): void {
   }
 
   if (key.kind === "enter") {
+    const menuGroup = menu.groups[menu.groupIndex];
+    // In the MCP add/edit form Enter is the form's save button: the rows are
+    // validated and applied at once, and the view returns to the list (or
+    // the manage submenu when a server was edited).
+    if (menuGroup?.name === "MCP" && state.mcpForm) {
+      menu.notice = saveMcpForm();
+      drawNow();
+      return;
+    }
+    // On the MCP tab, Enter on a server row drills into that server's
+    // management submenu — the same thing clicking its name does. Enter
+    // anywhere else (and on the "add a server…" row) still saves.
+    if (menuGroup?.name === "MCP" && !state.mcpToolsFor && !state.mcpManageFor) {
+      const sel = menuGroup.fields[menu.index];
+      if (sel && sel.key === "mcpState" && !sel.readonly && !sel.action) {
+        openMcpManage(sel.payload ?? "");
+        drawNow();
+        return;
+      }
+    }
     saveMenu();
     return;
   }

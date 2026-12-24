@@ -80,9 +80,10 @@ const afterDebugTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const debugTabSwitched =
   afterDebugTab.includes("Debug log") && afterDebugTab.includes("append protocol events");
 
-// Click the "Debug log" switch row (row 6): the click itself flips the
-// default "off" to "on"; typing is ignored on switch rows. Save with Enter.
-proc.terminal!.write(click(40, 6));
+// Click the "Debug log" switch pill (row 6, the ● value at x≈41-45): the
+// click itself flips the default "off" to "on"; typing is ignored on switch
+// rows. Save with Enter. Clicking the name instead would only select.
+proc.terminal!.write(click(43, 6));
 await wait(200);
 proc.terminal!.write("\x7f\x7f\x7f");
 await wait(100);

@@ -175,6 +175,7 @@ import {
   type FilePopupState,
   type MenuField,
   type MenuState,
+  type McpFormState,
   type MemoryManagerState,
   type PromptEditorState,
   type PromptLine,
@@ -392,6 +393,18 @@ export interface AppState {
    * the server list itself. Per-tab, because the menu is per-tab.
    */
   mcpToolsFor: string | null;
+  /**
+   * The MCP server whose management submenu the config menu is showing, or
+   * null when the tab is on the server list (or the tools view). Per-tab,
+   * like `mcpToolsFor`.
+   */
+  mcpManageFor: string | null;
+  /**
+   * The MCP add/edit form the config menu is showing (transport-aware input
+   * rows instead of raw JSON), or null when the tab is on one of its other
+   * views. Per-tab, like `mcpToolsFor`.
+   */
+  mcpForm: McpFormState | null;
   /**
    * Context estimate of the messages sent with the current request, taken
    * right before each streamChat call. While streaming the status bar shows

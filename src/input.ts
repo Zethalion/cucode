@@ -9,7 +9,7 @@ import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
-import { bumpMenuField, closeMemoryManager, closeMcpTools, cycleMenuField, openMemoryManager, openMcpAdd, openMenu, openPromptEditor, runMemoryAction } from "./menu";
+import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, openMemoryManager, openMcpForm, openMcpManage, openMenu, openPromptEditor, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
 import { acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
@@ -284,20 +284,61 @@ export function handleMouse(key: {
     if (region.menuField !== undefined && region.menuField >= 0) {
       menu.groupIndex = region.menuGroup;
       menu.index = region.menuField;
-      // A click on a switch row flips it immediately (still needs Enter to
-      // save, like every other edit).
       const clicked = menu.groups[region.menuGroup]?.fields[region.menuField];
-      if (clicked?.cycle) cycleMenuField(clicked);
-      else if (clicked?.action === "memory") openMemoryManager();
-      else if (clicked?.action === "mcpAdd") openMcpAdd();
-      else if (clicked?.action === "mcpBack") closeMcpTools();
+      // A click anywhere on the row only selects it. Only a click on the
+      // switch pill itself flips the value — and an MCP server switch is an
+      // action, so it is written and applied at once rather than waiting
+      // for Enter.
+      if (clicked && region.fieldSwitch && clicked.cycle) {
+        if (clicked.key === "mcpState") {
+          const name = clicked.payload ?? clicked.label;
+          menu.notice = setMcpEnabled(name, clicked.value.trim().toLowerCase() !== "on");
+        } else if (clicked.key === "mcpForm") {
+          // A form switch (transport, enabled) flips in place; switching the
+          // transport reshapes the rows around the values typed so far.
+          cycleMenuField(clicked);
+          if (clicked.label === "transport") syncMcpForm();
+          menu.notice = "";
+        } else {
+          cycleMenuField(clicked);
+          menu.notice = "Switch flipped — Enter saves.";
+        }
+      } else if (clicked?.action === "memory") openMemoryManager();
+      else if (clicked?.action === "mcpAdd") openMcpForm(null);
+      else if (clicked?.action === "mcpFormSave") menu.notice = saveMcpForm();
+      else if (clicked?.action === "mcpFormBack") {
+        closeMcpForm();
+        menu.notice = "";
+      }
+      else if (clicked?.action === "mcpBack") {
+        closeMcpTools();
+        menu.notice = "";
+      }
+      else if (clicked?.action === "mcpManageBack") {
+        closeMcpManage();
+        menu.notice = "";
+      }
+      // Clicking a server's name in the MCP list opens its manage submenu;
+      // clicking any other name (or a name inside the tools / manage / form
+      // views) just selects the row.
+      else if (
+        clicked?.key === "mcpState" &&
+        !clicked.readonly &&
+        !clicked.action &&
+        !state.mcpToolsFor &&
+        !state.mcpManageFor &&
+        !state.mcpForm
+      ) {
+        openMcpManage(clicked.payload ?? clicked.label);
+      }
       else if (clicked?.key === "systemPrompt") openPromptEditor();
+      else menu.notice = "";
     } else {
       if (menu.groupIndex === region.menuGroup) return;
       menu.groupIndex = region.menuGroup;
       menu.index = 0;
+      menu.notice = "";
     }
-    menu.notice = "";
     drawNow();
     return;
   }

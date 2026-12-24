@@ -89,6 +89,8 @@ export interface ClickRegion {
   headerAction?: "new" | "left" | "right" | "config";
   /** Second bar's Chat/Stats view selector. */
   sessionView?: "chat" | "stats";
+  /** Config menu: the region is a row's switch pill, not its name. */
+  fieldSwitch?: boolean;
   /** Optional inclusive 1-based column range; rows without these are full-width. */
   xStart?: number;
   xEnd?: number;
@@ -114,6 +116,7 @@ export type MenuFieldKey =
   | "diffMode"
   | "mcpState"
   | "mcpTool"
+  | "mcpForm"
   | "mouseCapture"
   | "extendedSessionView"
   | "maxSteps"
@@ -171,7 +174,17 @@ export interface MenuField {
    */
   numeric?: { min: number; max: number; step?: number; unlimited?: number };
   /** Button row: Space or a click runs this instead of editing a value. */
-  action?: "memory" | "mcpAdd" | "mcpBack";
+  action?:
+    | "memory"
+    | "mcpAdd"
+    | "mcpBack"
+    | "mcpManageBack"
+    | "mcpEditOne"
+    | "mcpReconnectOne"
+    | "mcpToolsOne"
+    | "mcpDeleteOne"
+    | "mcpFormSave"
+    | "mcpFormBack";
   /**
    * Extra id the row's key needs beyond its label: the prefixed tool name for
    * an MCP tool switch, so the label can stay readable.
@@ -192,6 +205,32 @@ export interface MenuState {
   /** Index of the selected field within the current group. */
   index: number;
   notice: string;
+}
+
+/**
+ * The MCP add/edit form the config menu's MCP tab shows in place of the
+ * server list: transport-aware input rows (command + args for stdio,
+ * url + headers for http). `editing` carries the server being edited, or
+ * null for a new one; `values` is the full draft, including the fields the
+ * current transport hides, and `rows` are its visible slice - typing edits
+ * the rows, and each rebuild merges them back into `values`, so switching
+ * the transport back and forth never throws away what was typed. Nothing is
+ * written until "save server" runs.
+ */
+export interface McpFormValues {
+  name: string;
+  transport: string;
+  command: string;
+  args: string;
+  url: string;
+  headers: string;
+  enabled: string;
+}
+
+export interface McpFormState {
+  editing: string | null;
+  values: McpFormValues;
+  rows: MenuField[];
 }
 
 export interface FilePopupState {
@@ -2050,6 +2089,9 @@ export interface MenuRegion {
   group: number;
   /** Field index within the group, or -1 for the submenu tab strip. */
   field: number;
+  /** True when the region is the switch pill of a row, not its name. Only a
+   * click here cycles the value; clicking the name just selects the row. */
+  fieldSwitch?: boolean;
 }
 
 /** Word-wrap plain text into lines no wider than `width` cells. */
@@ -2091,14 +2133,12 @@ export interface PromptEditorState {
   /** First visible wrapped row. */
   scroll: number;
   /**
-   * What this window edits, so one editor serves several jobs: the system
-   * prompt (the default) or an MCP server's JSON entry.
+   * What this window edits: the system prompt, the only wall of text the
+   * menu edits in a full window (MCP servers got their own form rows).
    */
-  purpose?: "systemPrompt" | "mcpAdd" | "mcpEdit";
+  purpose?: "systemPrompt";
   /** The box title without the surrounding spaces; defaults to "system prompt". */
   title?: string;
-  /** For mcpEdit: the server being edited, so the save knows what to replace. */
-  server?: string;
 }
 
 /** One wrapped row of the editor, with its span in the source text. */
@@ -2392,7 +2432,24 @@ function renderMenu(
         : "\x1b[35;1m"
       : "\x1b[90m";
     lines.push(row(text, color, rowInView, rowInView >= thumbTop && rowInView < thumbTop + thumbLen));
-    regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: left + width, group: groupIndex, field: i });
+    if (field.cycle) {
+      // Split the hit area: clicking the name only selects the row, only a
+      // click on the pill itself flips the switch. The pill starts one cell
+      // after the padded label and is as wide as the rendered value.
+      const nameEnd = left + 3 + displayWidth(prefix) + MENU_LABEL_WIDTH;
+      regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: nameEnd, group: groupIndex, field: i });
+      const pillWidth = Math.max(1, Math.min(visibleLength(valueText), Math.max(0, left + width - 1 - nameEnd)));
+      regions.push({
+        row: lines.length - 1,
+        xStart: nameEnd + 1,
+        xEnd: nameEnd + pillWidth,
+        group: groupIndex,
+        field: i,
+        fieldSwitch: true,
+      });
+    } else {
+      regions.push({ row: lines.length - 1, xStart: left + 1, xEnd: left + width, group: groupIndex, field: i });
+    }
     if (selected) {
       cursorRow = lines.length - 1;
       cursorCol = Math.min(left + width - 2, left + 3 + displayWidth(prefix) + MENU_LABEL_WIDTH + 1 + visibleLength(valueText));
@@ -3326,7 +3383,7 @@ export function renderScreen(state: ScreenState): {
     }
     while (lines.length < rows - 2) lines.push("");
     lines.push(
-      `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · Space / click switches options · Enter save · Esc close", cols)}${RESET}`,
+      `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · click a name selects, click the ● switch flips · Enter save · Esc close", cols)}${RESET}`,
     );
     lines.push(renderStatus(state, cols, segs));
 
@@ -3343,6 +3400,7 @@ export function renderScreen(state: ScreenState): {
         entryIndex: -1,
         menuGroup: region.group,
         menuField: region.field,
+        fieldSwitch: region.fieldSwitch,
       });
     }
 
