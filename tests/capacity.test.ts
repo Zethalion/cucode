@@ -11,7 +11,6 @@ import {
   workerBudget,
 } from "../src/capacity";
 
-
 describe("batch capability", () => {
   test("batchProbeUrls covers slots, metrics and props", () => {
     const urls = batchProbeUrls("http://127.0.0.1:8080/v1");

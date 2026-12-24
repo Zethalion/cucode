@@ -14,6 +14,7 @@
 | `recall` | Search the cross-session memory store |
 | `skill` | Load one installed skill's full instructions by exact name |
 | `ask_user` | Pause the turn and put a question with 2-6 choices to the person |
+| `subagent` | Hand one bounded reading task to a fresh conversation and take back its report |
 
 `ask_user` renders cucode's own selectable popup - arrows or a digit pick,
 Enter sends, Esc closes it - and the answer returns as the tool result

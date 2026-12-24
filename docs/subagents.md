@@ -59,21 +59,29 @@ four-slot server offers three workers and a two-slot server offers exactly one.
 
 ## What a worker gets, and what it owes
 
-- **Task, not history.** A one-paragraph brief plus the paths it may touch. It
-  does not inherit this conversation, which is the whole point.
-- **Read-mostly permissions.** `glob`, `grep`, `read_file`, and shell commands
-  that do not write, by default. A task that must write says so and is limited
-  to the paths named in its brief.
-- **No user surface.** It cannot ask a question (`ask_user` has no popup in a
-  headless session), cannot save to memory, and cannot delegate further - one
-  level deep, always, so a fan-out cannot nest into a storm.
-- **Hard budgets.** A step cap, a tool-call cap and a token ceiling, all lower
-  than the main thread's. A worker that hits one returns what it has with the
-  shortfall named, rather than being truncated mid-sentence.
-- **A fixed report shape.** Findings, the evidence lines that back them (path
-  and line for each claim), files it changed, and what it could not determine.
-  The main thread reads the report and nothing else, so the report is capped in
-  characters and the evidence is the part that must survive cutting.
+Built in `src/subagents.ts`, called by the `subagent` tool in `src/tools.ts`.
+
+- **Task, not history.** The worker's whole conversation is its own system brief
+  plus the brief it was sent: four messages on its first follow-up request, and
+  none of this conversation's history. A test asserts exactly that, because it
+  is the point of the layer.
+- **A reader's tool set.** `read_file`, `glob`, `grep`, `shell`. The allowlist is
+  enforced in the runner that executes the worker's calls, not only in the list
+  it is shown, so a hallucinated `write_file` comes back as a refusal instead of
+  touching the repo. Plan mode is not the guard: it counts `shell` as a write,
+  and a worker that cannot run `rg` or `bun test` is a worker that cannot finish.
+- **No user surface.** No `ask_user` (no popup in a headless run), no `remember`,
+  no `skill`, and no `subagent` - one level deep, always, so a fan-out cannot
+  nest into a storm.
+- **Hard budgets.** Twelve tool rounds by default, twenty-four at most; the
+  report is capped (6 000 characters by default). A worker that runs out of
+  rounds returns what it has, with the shortfall named, rather than being cut
+  off mid-sentence.
+- **The provider's limit, enforced.** A semaphore in `subagents.ts` takes one
+  slot per worker and queues the rest, sized by `workerBudget()` - the slots the
+  server states, minus this thread. Two workers asked for on a two-slot server
+  run one at a time; the test watches the fake server's own concurrency counter
+  to prove it.
 
 ## Cost math, before it is turned on
 
@@ -86,29 +94,40 @@ lands. So delegation wins when
 
 which is the usual case for search-and-report tasks and the wrong case for one
 quick read. The tool description states this so the model delegates reading, not
-thinking, and the stats view shows worker tokens separately so the trade is
-visible rather than assumed.
+thinking.
+
+The measured price on this machine's MoE is worth stating plainly: with
+`--batch 2`, one conversation alone decoded at 36.5 tok/s, while two together
+each ran at 8-9 tok/s. The second slot also cost 1 563 expert-cache slots. Two
+conversations finish sooner than one after the other; neither finishes fast.
 
 ## Cancelling
 
-Esc stops the workers along with the main thread. On a `handoff` server a stop
-mid-worker is harmless - the main conversation is parked, not lost. On an engine
-that resets its slot on cancellation (the Glimmer log line "KV cache invalidated
-by previous cancellation; start from pos0=0") delegation is already `off`, so
-there is nothing to reset.
+Esc aborts the worker's stream through the same signal the main thread uses, and
+a queued worker gives up waiting rather than starting late into a dead turn. On
+an engine that resets its slot on cancellation (the Glimmer log line "KV cache
+invalidated by previous cancellation; start from pos0=0") delegation is already
+`off`, so there is nothing to reset.
 
-## Build order
+## What is built, and what is not
 
-1. The runner: a headless session with its own message list, the existing turn
-   loop, and a restricted tool set. Reuse the tab machinery, minus the terminal.
-2. The report contract: a fixed shape, length-capped, evidence-first.
-3. The tool: `delegate` with a task, the paths in scope, and a batch form that
-   fans out several tasks at once up to `delegationSlots()`.
-4. The live view: one line per worker in the strip already used for background
-   shell jobs - task, step count, tokens, state.
-5. Accounting: worker tokens folded into the session totals and shown apart, so
-   a delegation that does not pay for itself is visible.
+Built: capacity detection and the gate (`src/capacity.ts`), the worker runner and
+its semaphore (`src/subagents.ts`), the `subagent` tool (`src/tools.ts`), and the
+rule that the tool is only *offered* when a slot exists - a model that is never
+shown a tool cannot call it.
 
-`delegationMode()` and `delegationSlots()` are the only provider knowledge the
+Not built:
+
+1. The live view: one line per worker in the strip that shows background shell
+   jobs - task, step count, tokens, state. Today the main thread simply waits.
+2. Accounting: worker tokens are not yet folded into the session totals, and
+   `/context` does not show the provider's slot count even though both are
+   detected and saved.
+3. A batch form that fans out several briefs at once up to `workerBudget()`.
+4. The report contract as structure: today it is prose with a character cap; the
+   fixed shape (findings, evidence lines, what it could not determine) is asked
+   for in the brief, not validated.
+
+`delegationMode()` and `workerBudget()` are the only provider knowledge the
 runner needs; everything else is the same machinery the main thread already
 uses.

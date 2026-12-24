@@ -22,6 +22,7 @@ export const SHELL_GRACE_MS = Math.max(
 );
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
 import { loadSkill } from "./skills";
+import { SUBAGENT_TOOLS, runSubagent, subagentBudget } from "./subagents";
 import { diffBlock } from "./diff";
 import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
 
@@ -268,6 +269,40 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "subagent",
+      description:
+        "Hand one bounded reading task to a fresh conversation and take back only its report. The worker " +
+        "starts with no memory of this chat, reads with its own tools (read_file, glob, grep, shell) and " +
+        "cannot write, so the grep output and file scrolls it wades through never enter this " +
+        "conversation's prompt. cucode offers it only while the provider decodes two or more " +
+        "conversations at once - it reads the server's own slot count, and one spare slot means one " +
+        "worker at a time. Use it for \"where is X handled\", \"which of these files writes Y\", or a " +
+        "survey whose raw output you would rather not carry: not for a change you are about to make " +
+        "yourself. The brief must be self-contained - the worker cannot see this conversation - so name " +
+        "the paths, the question and the shape of the answer.",
+      parameters: {
+        type: "object",
+        properties: {
+          task: {
+            type: "string",
+            description: "The whole brief: what to find out, and what the report should say.",
+          },
+          scope: {
+            type: "string",
+            description: "Paths, symbols or names to start from (optional).",
+          },
+          maxSteps: {
+            type: "integer",
+            description: "Tool rounds the worker may use (default 12, ceiling 24).",
+          },
+        },
+        required: ["task"],
+      },
+    },
+  },
 ] as const;
 
 /** Every built-in tool name, in registry order. */
@@ -277,11 +312,20 @@ export const BUILTIN_TOOL_NAMES: string[] = TOOL_DEFINITIONS.map((tool) => tool.
  * The built-ins to offer the model: everything except the tools switched off in
  * settings (config menu, Tools tab). MCP servers bring their own enabled flag,
  * handled where their tools are collected.
+ *
+ * `subagent` answers to the provider as well as to settings: it is offered only
+ * while the server has a decode slot to run a worker in (two or more at once,
+ * this thread keeping one). A model that is never shown the tool cannot call it,
+ * which is the point - on a single-slot server a "worker" would only queue behind
+ * this conversation and slow both.
  */
 export function enabledToolDefinitions(config: Config, mode: AgentMode = "build") {
-  return TOOL_DEFINITIONS.filter(
-    (tool) => toolEnabled(config, tool.function.name) && modeAllowsTool(mode, tool.function.name),
-  );
+  return TOOL_DEFINITIONS.filter((tool) => {
+    const name = tool.function.name;
+    if (!toolEnabled(config, name) || !modeAllowsTool(mode, name)) return false;
+    if (name === "subagent") return subagentBudget(config) >= 1;
+    return true;
+  });
 }
 
 /** The built-ins a config switches off, in registry order. */
@@ -601,6 +645,46 @@ export async function runTool(
       // Anything else the person typed while the box was open is their own
       // answer, sent from the input box rather than picked from a row.
       return `User answered: ${answer}`;
+    }
+
+    case "subagent": {
+      const task = String(args.task ?? "").trim();
+      if (!task) throw new Error("subagent requires a task");
+      const budget = subagentBudget(config);
+      if (budget < 1) {
+        // The tool is only offered when a slot exists, so arriving here means
+        // the provider moved under the session, or the model called a tool it
+        // was never shown. Either way: say what the server can do, not a error.
+        return (
+          `[subagent did not run: the provider decodes ${config.providerParallel || "an unknown number of"} ` +
+          "conversation(s) at a time, so there is no slot for a worker. Do the reading yourself, or ask the " +
+          "user to start the server with two or more batch slots.`]"
+        );
+      }
+      // A worker reads. The allowlist is enforced in the injected runner, not
+      // just in the list it is shown: a hallucinated write_file comes back as a
+      // refusal instead of touching the repo. (Plan mode is not the guard here -
+      // it counts `shell` as a write, and a worker that cannot run `rg` or
+      // `bun test` is a worker that cannot finish.)
+      const workerTools = TOOL_DEFINITIONS.filter((tool) =>
+        (SUBAGENT_TOOLS as readonly string[]).includes(tool.function.name),
+      );
+      const result = await runSubagent(
+        { task, scope: String(args.scope ?? ""), maxSteps: Number(args.maxSteps ?? 0) || undefined },
+        {
+          config,
+          cwd,
+          tools: workerTools,
+          runTool: async (workerName, rawArguments, workerConfig, workerCwd) => {
+            if (!(SUBAGENT_TOOLS as readonly string[]).includes(workerName)) {
+              return `[${workerName} is not available to a subagent: it reads and searches, it does not change things]`;
+            }
+            return runTool(workerName, rawArguments, workerConfig, workerCwd, undefined, outside, "build");
+          },
+        },
+      );
+      if (result.refused) return `[subagent did not run: ${result.refused}. Work without it.]`;
+      return `[subagent report - ${result.steps} round(s), ${result.toolCalls} tool call(s)]\n${result.report}`;
     }
 
     case "shell": {

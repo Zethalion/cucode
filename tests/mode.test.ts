@@ -52,8 +52,12 @@ describe("plan mode restricts tools, build mode restores them", () => {
   });
 
   test("build mode offers every built-in", () => {
-    const names: string[] = enabledToolDefinitions(config, "build").map((t) => t.function.name);
+    // A subagent needs a provider slot to run in, so the full registry appears
+    // only where the server decodes more than one conversation at a time.
+    const roomy: Config = { ...config, providerParallel: 2 };
+    const names: string[] = enabledToolDefinitions(roomy, "build").map((t) => t.function.name);
     expect(names).toEqual([...BUILTIN_TOOL_NAMES]);
+    expect(enabledToolDefinitions(config, "build").map((t) => t.function.name)).not.toContain("subagent");
   });
 
   test("a write call arriving in plan mode is refused in words", async () => {

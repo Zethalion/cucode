@@ -23,6 +23,10 @@ const scratch = mkdtempSync(join(tmpdir(), "cucfg-tools-"));
 const withTools = (toolStates: Record<string, boolean>): Config => ({
   ...loadConfig(scratch),
   toolStates,
+  // `subagent` answers to the provider as well as to the switches, so these
+  // fixtures start from a server with a spare slot: what follows is about the
+  // switches. The capacity rule has its own test (tests/subagents.test.ts).
+  providerParallel: 2,
 });
 
 describe("the tool list follows the switches", () => {
