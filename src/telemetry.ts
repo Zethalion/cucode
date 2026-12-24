@@ -12,7 +12,15 @@ import { drawNow, requestRender } from "./render";
 import { appVersion, fetchLatestRelease, isNewer } from "./about";
 import { estimateContextTokens, type ProviderTimings } from "./api";
 import { saveConfig } from "./config";
-import { detectContextSize, detectThinkingCapabilities, type ThinkingCapabilities } from "./provider";
+import {
+  delegationMode as providerDelegationMode,
+  detectBatchCapability,
+  detectContextSize,
+  detectThinkingCapabilities,
+  type BatchCapability,
+  type DelegationMode,
+  type ThinkingCapabilities,
+} from "./provider";
 import { debugCall } from "./debug";
 import { sessionAverage } from "./speedworker";
 import { Worker } from "node:worker_threads";
@@ -247,6 +255,74 @@ export function startContextDetection(): void {
     drawNow();
   });
   startModelDetection();
+  startBatchDetection();
+}
+
+/**
+ * Provider capability detected at startup and on provider change: how many
+ * conversations the server decodes at once, and how many it parks between
+ * turns. Delegation to subagents is gated on both - on a one-slot engine with
+ * nothing parked, a second request costs the main conversation its whole
+ * prompt, which is more than the delegated work saves.
+ */
+export let batchCapability: BatchCapability | null = null;
+
+/** How the numbers were learned, for the status line and the delegation guard. */
+export function batchMethodText(): string {
+  const cap = batchCapability;
+  if (!cap) {
+    return config.providerParallel > 0 || config.providerParked > 0
+      ? `${config.providerParallel} at a time, ${config.providerParked} parked (set)`
+      : "not detected";
+  }
+  return `${cap.parallel} at a time, ${cap.parked} parked (${cap.method})`;
+}
+
+/** Whether work may be delegated to a second conversation at all. */
+export function delegationMode(): DelegationMode {
+  return providerDelegationMode(batchCapability ?? { parallel: config.providerParallel, parked: config.providerParked });
+}
+
+/**
+ * Conversations a delegation layer may occupy. The main thread keeps one, so a
+ * server that decodes four hands out three; in handoff mode only one worker
+ * runs at a time, since the single slot is the queue.
+ */
+export function delegationSlots(): number {
+  const mode = delegationMode();
+  if (mode === "off") return 0;
+  const cap = batchCapability ?? { parallel: config.providerParallel, parked: config.providerParked };
+  return mode === "batch" ? Math.max(0, cap.parallel - 1) : 1;
+}
+
+export function startBatchDetection(): void {
+  const probedUrl = config.providerUrl;
+  const probedModel = config.model.trim();
+  void detectBatchCapability(probedUrl, probedModel).then((cap) => {
+    // The provider or model may have moved on while the probe was in flight.
+    if (config.providerUrl !== probedUrl) return;
+    batchCapability = cap;
+    const changed =
+      cap.parallel !== config.providerParallel ||
+      cap.parked !== config.providerParked ||
+      cap.method !== config.providerBatchMethod;
+    config.providerParallel = cap.parallel;
+    config.providerParked = cap.parked;
+    config.providerBatchMethod = cap.method;
+    if (!changed) return;
+    saveConfig(config);
+    const mode = providerDelegationMode(cap);
+    info(
+      mode === "batch"
+        ? `Provider decodes ${cap.parallel} conversations at once: subagents can run beside this one.`
+        : mode === "handoff"
+          ? `Provider decodes one conversation at a time and parks ${cap.parked} caches: subagents run one at a time, this session's cache stays.`
+          : cap.parallel === 1
+            ? "Provider decodes one conversation and parks no caches: subagents stay off - a second request would drop this session's cache."
+            : "Provider batch capability unknown: subagents stay off until it is measured.",
+    );
+    drawNow();
+  });
 }
 
 /** Thinking capabilities detected from the provider at startup/model change. */

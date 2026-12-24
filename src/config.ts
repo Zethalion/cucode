@@ -40,6 +40,18 @@ export interface Config {
   apiKey: string;
   model: string;
   maxContext: number;
+  /**
+   * How many conversations the provider decodes at the same time, learned at
+   * startup and on provider change (0 = not learned). Work is delegated to a
+   * second request only when this is 2 or more, or when it is 1 and
+   * providerParked is 2 or more - meaning the server parks this conversation's
+   * cache while a worker runs instead of dropping it.
+   */
+  providerParallel: number;
+  /** How many conversations' caches the server parks between turns (0 = none). */
+  providerParked: number;
+  /** How those numbers were learned: "", "declared", "timed", "declared+timed", "unknown". */
+  providerBatchMethod: string;
   shell: ShellChoice;
   systemPrompt: string;
   /**
@@ -292,6 +304,9 @@ const DEFAULTS: Config = {
   apiKey: "",
   model: DEFAULT_MODEL,
   maxContext: DEFAULT_MAX_CONTEXT,
+  providerParallel: 0,
+  providerParked: 0,
+  providerBatchMethod: "",
   shell: "bash",
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   reasoningInContext: true,
@@ -412,6 +427,20 @@ function applyConfigFile(config: Config, file: string): void {
   if (typeof saved.model === "string" && saved.model.trim()) config.model = saved.model.trim();
   if (typeof saved.maxContext === "number" && Number.isFinite(saved.maxContext) && saved.maxContext > 0) {
     config.maxContext = Math.floor(saved.maxContext);
+  }
+  // Hand-set capacity numbers are a decision, so they survive until detection
+  // learns something better; nonsense falls back to "not learned".
+  if (typeof saved.providerParallel === "number" && Number.isFinite(saved.providerParallel) && saved.providerParallel >= 0) {
+    config.providerParallel = Math.min(64, Math.floor(saved.providerParallel));
+  }
+  if (typeof saved.providerParked === "number" && Number.isFinite(saved.providerParked) && saved.providerParked >= 0) {
+    config.providerParked = Math.min(64, Math.floor(saved.providerParked));
+  }
+  if (
+    typeof saved.providerBatchMethod === "string" &&
+    ["", "declared", "timed", "declared+timed", "unknown"].includes(saved.providerBatchMethod)
+  ) {
+    config.providerBatchMethod = saved.providerBatchMethod;
   }
   if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
   if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) {

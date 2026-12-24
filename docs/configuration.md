@@ -73,6 +73,25 @@ is printed; a model you picked by hand is never overwritten. `/model` with
 no argument forces the same detection and adoption, and `/models` lists
 every model id the provider exposes.
 
+**Provider capacity is detected too.** The same probe reads how many
+conversations the server can hold, as two separate numbers, because servers
+publish two separate things: how many it **decodes at once** (llama.cpp's
+`GET /slots` answers one entry per slot; other servers state `n_parallel` or
+`slot_count` on `/props`) and how many it **parks** between turns, whose cache
+comes back without a re-read (a Strata serve states
+`conversation_cache_slots` on `GET /metrics`). A loopback server that declares
+no decode count is measured instead: three one-token requests fired together,
+timed against one fired alone. Both numbers are saved as `providerParallel` and
+`providerParked` — hand-settable, and never guessed at for a hosted API — and
+the announcement says what may be delegated: `batch` when two or more decode at
+once, `handoff` when one decodes while two or more caches are parked, and off
+otherwise. On a single-slot engine with nothing parked, a second request drops
+this conversation's cache and the next turn re-reads the whole prompt, so
+delegating there costs more than it saves. Measured on this machine: the Qwen
+serve declares one decoder and four parked caches (handoff); a Glimmer serve
+started `--parallel 1` with `paged_pages=0` declares neither, so subagents stay
+off. See [Subagents](subagents.md).
+
 **The System prompt row opens an edit window.** The prompt is a wall of
 text, so its menu row is not edited inline: Space or a click on the row
 opens a full-screen editor over the menu, with the **whole text
