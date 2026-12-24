@@ -13,14 +13,17 @@ import { appVersion, fetchLatestRelease, isNewer } from "./about";
 import { estimateContextTokens, type ProviderTimings } from "./api";
 import { saveConfig } from "./config";
 import {
-  delegationMode as providerDelegationMode,
-  detectBatchCapability,
   detectContextSize,
   detectThinkingCapabilities,
-  type BatchCapability,
-  type DelegationMode,
   type ThinkingCapabilities,
 } from "./provider";
+import {
+  delegationMode as providerDelegationMode,
+  detectBatchCapability,
+  workerBudget,
+  type BatchCapability,
+  type DelegationMode,
+} from "./capacity";
 import { debugCall } from "./debug";
 import { sessionAverage } from "./speedworker";
 import { Worker } from "node:worker_threads";
@@ -284,15 +287,12 @@ export function delegationMode(): DelegationMode {
 }
 
 /**
- * Conversations a delegation layer may occupy. The main thread keeps one, so a
- * server that decodes four hands out three; in handoff mode only one worker
- * runs at a time, since the single slot is the queue.
+ * Conversations a delegation layer may occupy. The provider's limit minus this
+ * thread: a server that decodes four hands out three, and a server that decodes
+ * one hands out none - parked caches or not.
  */
 export function delegationSlots(): number {
-  const mode = delegationMode();
-  if (mode === "off") return 0;
-  const cap = batchCapability ?? { parallel: config.providerParallel, parked: config.providerParked };
-  return mode === "batch" ? Math.max(0, cap.parallel - 1) : 1;
+  return workerBudget(batchCapability ?? { parallel: config.providerParallel, parked: config.providerParked });
 }
 
 export function startBatchDetection(): void {
@@ -314,9 +314,9 @@ export function startBatchDetection(): void {
     const mode = providerDelegationMode(cap);
     info(
       mode === "batch"
-        ? `Provider decodes ${cap.parallel} conversations at once: subagents can run beside this one.`
-        : mode === "handoff"
-          ? `Provider decodes one conversation at a time and parks ${cap.parked} caches: subagents run one at a time, this session's cache stays.`
+        ? `Provider decodes ${cap.parallel} conversations at once: ${workerBudget(cap)} subagent slot(s) beside this one.`
+        : cap.parked >= 2
+          ? `Provider decodes one conversation at a time. It parks ${cap.parked} caches, which saves a re-read but fills no slot: subagents stay off until it decodes two.`
           : cap.parallel === 1
             ? "Provider decodes one conversation and parks no caches: subagents stay off - a second request would drop this session's cache."
             : "Provider batch capability unknown: subagents stay off until it is measured.",

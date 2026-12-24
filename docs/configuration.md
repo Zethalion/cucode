@@ -75,26 +75,27 @@ every model id the provider exposes.
 
 **Provider capacity is detected too.** The same probe reads how many
 conversations the server can hold, as two separate numbers, because servers
-publish two separate things: how many it **decodes at once** (llama.cpp's
-`GET /slots` answers one entry per slot; other servers state `n_parallel` or
-`slot_count` on `/props`) and how many it **parks** between turns, whose cache
-comes back without a re-read (a Strata serve states
-`conversation_cache_slots` on `GET /metrics`). A loopback server that declares
-no decode count is measured instead: three one-token requests fired together,
-timed against one fired alone. Both numbers are saved as `providerParallel` and
-`providerParked` — hand-settable, and never guessed at for a hosted API — and
-the announcement says what may be delegated: `batch` when two or more decode at
-once, `handoff` when one decodes while two or more caches are parked, and off
-otherwise. On a single-slot engine with nothing parked, a second request drops
-this conversation's cache and the next turn re-reads the whole prompt, so
-delegating there costs more than it saves. The scan is the only authority:
-cucode reads what the running server declares and what it admits to while
-requests are in flight — never a launch file, a model card or an operator's
-intent, because a server can be started with one setting and report another.
-Measured on this machine: the Qwen serve declares one decoder and four parked
-caches (handoff), and keeps exactly one slot busy while two conversations are
-sent together; the Glimmer serve declares neither number, so subagents stay off
-there. See [Subagents](subagents.md).
+publish two separate things: how many it **decodes at once** (a Strata engine
+states `batch_slots` on `GET /metrics`; llama.cpp's `GET /slots` answers one
+entry per slot; other servers state `n_parallel` or `slot_count` on `/props`)
+and how many it **parks** between turns, whose cache comes back without a
+re-read (`conversation_cache_slots` on `/metrics`). A loopback server that
+declares only a single decode count is watched instead: short requests fired
+together while the server's own busy-slot state is polled. Both numbers are
+saved as `providerParallel` and `providerParked` — hand-settable, and never
+guessed at for a hosted API — and the announcement says what may be delegated:
+subagents are on when the server decodes **two or more at once**, and off at
+one, whatever it parks. A parked cache saves the re-read this conversation
+would pay afterwards; it does not make a place for a second conversation now.
+The scan is the only authority: cucode reads what the running server declares
+and what it admits to while requests are in flight — never a launch file, a
+model card or an operator's intent, because a server can be started with one
+setting and report another. Measured on this machine: with `--batch 2` the Qwen
+serve says `total_slots: 1` on `/props` and `batch_slots: 2` on `/metrics` at
+the same time — the engine's own field wins, and the log agreed ("batch windows
+of up to 2 sequences"); without it, one decoder and four parked caches measured
+as one slot shared in turn, so subagents stayed off. The Glimmer serve declares
+neither number. See [Subagents](subagents.md).
 
 **The System prompt row opens an edit window.** The prompt is a wall of
 text, so its menu row is not edited inline: Space or a click on the row

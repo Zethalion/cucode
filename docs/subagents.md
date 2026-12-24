@@ -1,8 +1,9 @@
 # Subagents: delegating work to keep this conversation lean
 
-Design notes for the layer that uses the provider capability cucode now detects
-(`src/provider.ts` → `detectBatchCapability`, surfaced by `telemetry.ts` as
-`delegationMode()` and `delegationSlots()`).
+Design notes for the layer that uses the provider capacity cucode now detects
+(`src/capacity.ts` → `detectBatchCapability`, surfaced by `telemetry.ts` as
+`delegationMode()` and `delegationSlots()`, with `workerBudget()` as the ceiling
+a pool sizes itself by).
 
 ## The problem delegation solves
 
@@ -17,41 +18,44 @@ A subagent is a separate conversation with its own context, given one bounded
 task, that reports back a short answer. The reading happens over there; only the
 report comes here.
 
-## The gate: two numbers, not one
+## The gate: the provider's slot count, and nothing else
 
-Delegation is only cheap when the server can hold more than one conversation
-without forgetting the first. Both numbers come from scanning the running
+Delegation needs a place to put a second conversation, and the provider states
+how many places it has. Two or more decoded at once opens the door; one keeps it
+shut. Parked caches do not open it. The number comes from scanning the running
 server — its capacity endpoints, and its own busy-slot report while requests are
 in flight. A launch setting, a config file or a model card is never consulted:
-the server's answer is the spec. Detected at startup and on provider change:
+the server's answer is the spec. Detected at startup and on provider change.
 
-| Detected | Meaning | Mode |
-| --- | --- | --- |
-| decodes 2+ at once | true batch: a worker runs beside this conversation | `batch` |
-| decodes 1, parks 2+ caches | this conversation's cache is parked while a worker runs, then restored without a re-read | `handoff` |
-| decodes 1, parks nothing | a second request displaces this conversation's cache | `off` |
+| Detected | Meaning | Mode | Workers |
+| --- | --- | --- | --- |
+| decodes 2+ at once | a worker shares the engine with this conversation | `batch` | parallel − 1 |
+| decodes 1, whatever it parks | no place for a second conversation right now | `off` | 0 |
 
-Measured on the two engines on this machine, 2026-12-24:
+Measured on this machine's engines, 2026-12-24:
 
-- Qwen serve: `/props` declares `total_slots: 1`, `/slots` lists one entry, and
-  with two conversations sent together the server never reported more than one
-  slot processing — `live.active` peaked at 1, and the pair came back at 2.0 s
-  and 1.1 s, which is a queue, not a batch. `/metrics` states four parked
-  conversation caches → `handoff`. Workers run one at a time, and the main
-  thread loses nothing.
-- Glimmer serve: one decode slot, nothing parked → `off`. Delegating there
-  makes the next turn re-read the whole prompt, which costs more than the work
-  saved.
+- Qwen serve started with `--batch 2`: `/props` declares `total_slots: 1` and
+  `/slots` lists one entry, while `/metrics` states `batch_slots: 2` — and the
+  engine's own log said *"batch windows of up to 2 sequences"*. The engine's
+  field wins, because the endpoint's count is the HTTP server's view, not the
+  engine's. → `batch`, one worker.
+- The same serve without `--batch`: one decode slot and four parked conversation
+  caches. Two conversations sent together came back at 26.6 s and 32.0 s,
+  against 7.0 s for one alone — they shared the single slot in turn. → `off`.
+  The park saves the re-read afterwards; it makes no room now.
+- Glimmer serve: one decode slot, nothing parked → `off`. Delegating there makes
+  the next turn re-read the whole prompt, which costs more than the work saved.
 
-A declared single slot is not taken at its word — it is confirmed by watching
-the server's own slot state under load, because an endpoint can describe a
-narrower view than the engine behind it. Timing alone was tried first and is not
-trustworthy: the same serve measured as three concurrent, then as one, seconds
-apart, because a one-token request measures prefill pipelining rather than slot
-concurrency.
+A stated single slot is still watched under load before it is allowed to close
+the door, because an endpoint can report a narrower view than the engine behind
+it. Timing alone was tried first and is not trustworthy: the same serve measured
+as three concurrent, then as one, seconds apart, because a one-token request
+measures prefill pipelining rather than slot concurrency. When a stated "1" is
+overturned the count becomes 2 and no further — the watch proves that more than
+one runs at once, it does not count them.
 
-Handing out slots leaves one for the main thread: a four-slot server offers
-three, `handoff` offers exactly one at a time.
+What the provider gives is what gets spent: one slot stays with this thread, so a
+four-slot server offers three workers and a two-slot server offers exactly one.
 
 ## What a worker gets, and what it owes
 
