@@ -7,7 +7,7 @@ import { compactMessages, compactionReport, compactionTriggerTokens, contextToke
 import { isShellNotice, parseFileReferences } from "./dispatch";
 import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
-import { Config, DEFAULT_MODEL, saveConfig } from "./config";
+import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
 import { debugCall } from "./debug";
 import { splitDiffBlock } from "./diff";
 import { VISION_DETAIL_SIDE, imageCropFor, isImagePath, loadImage, loadVisionImage, parseImageCrop, parseVisionSide, peekImage } from "./image";
@@ -1204,6 +1204,15 @@ export async function runTurn(st: AppState = state): Promise<void> {
         pending.map(async ({ call, args }) => {
           const exec = async (): Promise<string> => {
             try {
+              // A tool switched off per server is refused in words, the way a
+              // switched-off built-in is: the model reads a sentence it can act
+              // on instead of a stack trace, in case it calls the name anyway.
+              if (isMcpToolName(call.function.name) && !mcpToolEnabled(config, call.function.name)) {
+                return (
+                  `Tool "${call.function.name}" is switched off in cucode's settings (config menu, MCP tab, ` +
+                  "the server's tools), so it is unavailable this session. Work without it, or ask the user to enable it."
+                );
+              }
               return isMcpToolName(call.function.name)
                 ? await callMcpTool(mcpConns, call.function.name, args)
                 : await runTool(

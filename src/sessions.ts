@@ -72,6 +72,7 @@ export function createState(name?: string): AppState {
     promptTokens: 0,
     memoryPopup: null,
     promptEdit: null,
+    mcpToolsFor: null,
     entriesRev: 0,
     pagedBase: 0,
     compacting: false,

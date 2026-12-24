@@ -113,6 +113,7 @@ export type MenuFieldKey =
   | "ambiguousWide"
   | "diffMode"
   | "mcpState"
+  | "mcpTool"
   | "mouseCapture"
   | "extendedSessionView"
   | "maxSteps"
@@ -170,7 +171,12 @@ export interface MenuField {
    */
   numeric?: { min: number; max: number; step?: number; unlimited?: number };
   /** Button row: Space or a click runs this instead of editing a value. */
-  action?: "memory";
+  action?: "memory" | "mcpAdd" | "mcpBack";
+  /**
+   * Extra id the row's key needs beyond its label: the prefixed tool name for
+   * an MCP tool switch, so the label can stay readable.
+   */
+  payload?: string;
 }
 
 export interface MenuGroup {
@@ -2084,6 +2090,15 @@ export interface PromptEditorState {
   anchor: number | null;
   /** First visible wrapped row. */
   scroll: number;
+  /**
+   * What this window edits, so one editor serves several jobs: the system
+   * prompt (the default) or an MCP server's JSON entry.
+   */
+  purpose?: "systemPrompt" | "mcpAdd" | "mcpEdit";
+  /** The box title without the surrounding spaces; defaults to "system prompt". */
+  title?: string;
+  /** For mcpEdit: the server being edited, so the save knows what to replace. */
+  server?: string;
 }
 
 /** One wrapped row of the editor, with its span in the source text. */
@@ -2198,7 +2213,7 @@ export function renderPromptEditor(
 
   const padLeft = " ".repeat(left);
   const padRight = " ".repeat(Math.max(0, cols - left - width));
-  const title = " system prompt ";
+  const title = ` ${(ed.title ?? "system prompt").trim()} `;
   const lines: string[] = [];
   lines.push(
     `${padLeft}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padRight}`,

@@ -9,7 +9,7 @@ import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
-import { bumpMenuField, closeMemoryManager, cycleMenuField, openMemoryManager, openMenu, openPromptEditor, runMemoryAction } from "./menu";
+import { bumpMenuField, closeMemoryManager, closeMcpTools, cycleMenuField, openMemoryManager, openMcpAdd, openMenu, openPromptEditor, runMemoryAction } from "./menu";
 import { acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
@@ -289,6 +289,8 @@ export function handleMouse(key: {
       const clicked = menu.groups[region.menuGroup]?.fields[region.menuField];
       if (clicked?.cycle) cycleMenuField(clicked);
       else if (clicked?.action === "memory") openMemoryManager();
+      else if (clicked?.action === "mcpAdd") openMcpAdd();
+      else if (clicked?.action === "mcpBack") closeMcpTools();
       else if (clicked?.key === "systemPrompt") openPromptEditor();
     } else {
       if (menu.groupIndex === region.menuGroup) return;

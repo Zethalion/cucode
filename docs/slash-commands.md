@@ -42,9 +42,14 @@ menu; `/help` prints the same summary in the terminal.
 /mcp remove <name>         drop the connection and its config entry
 /mcp on|off <name>         enable/disable without deleting
 /mcp reconnect [name]      retry a failed connection (one or all)
+/mcp tools <name>          the tools it offered, and each one's on/off switch
+/mcp tool <name> <tool> on|off
+                           switch one tool off while the server stays connected
 ```
 
 Connected servers contribute their tools to the model as `mcp_<name>_<tool>`.
+The `ESC` config menu's MCP tab adds, edits, deletes and reconnects servers,
+and lists each server's tools with a switch of their own.
 See [MCP tool servers](mcp.md).
 
 ## Interface and shell

@@ -40,7 +40,9 @@ text. Submenus and their fields:
   (see docs/skills.md)
 - **MCP**: one switch row per configured MCP tool server (Space toggles
   enabled/disabled; the hint shows transport, endpoint, live connection
-  status and tool count). Add or remove connections with `/mcp`, see
+  status and tool count). On the selected server: `a` add, `e` edit its
+  JSON, `d` delete, `r` reconnect, `t` list its tools with a switch each.
+  Enter saves, Esc discards. `/mcp` does the same from the prompt; see
   [MCP tool servers](mcp.md)
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
@@ -251,6 +253,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `diffMode` | `merged` |
 | `extendedSessionView` | true (second Chat/Stats/shell-tab bar) |
 | `mcpServers` | `[]` (see [MCP tool servers](mcp.md)) |
+| `mcpToolStates` | `{}` (every MCP tool on; `mcp_<server>_<tool>` mapped to `false` switches that one off) |
 | `toolStates` | `{}` (every built-in tool on; a name mapped to `false` switches it off, see [Built-in tool switches](#built-in-tool-switches)) |
 | `settingsScope` | `global` (see [Global and project settings](#global-and-project-settings)) |
 | `topK` / `minP` | 0 (omitted from the request; the engine default or its boot flags then apply) |

@@ -8,12 +8,12 @@ import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./d
 import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchMode, systemPromptText } from "./sessions";
 import { estimateContextTokens } from "./api";
 import { existsSync } from "node:fs";
-import { CONFIG_FILE, configFileProblem, loadConfig, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
+import { CONFIG_FILE, configFileProblem, loadConfig, mcpToolEnabled, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
 import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
 import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines, clearActionLog, clearDebugLog, debugCall, debugLines } from "./debug";
-import { McpServerConfig } from "./mcp";
+import { McpServerConfig, mcpToolName } from "./mcp";
 import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
-import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
+import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpConns, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
 import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
 import { openUndoPopup, performUndo, resumeSession, setFileIndex } from "./pickers";
 import { listProviderModels } from "./provider";
@@ -301,7 +301,9 @@ export function handleSlash(line: string): void {
 
     case "mcp": {
       const usage =
-        "Usage: /mcp · /mcp add <name> stdio <command> [args...] · /mcp add <name> http <url>\n/mcp remove <name> · /mcp on|off <name> · /mcp reconnect [name]";
+        "Usage: /mcp · /mcp add <name> stdio <command> [args...] · /mcp add <name> http <url>\n" +
+        "/mcp remove <name> · /mcp on|off <name> · /mcp reconnect [name]\n" +
+        "/mcp tools <name> · /mcp tool <name> <tool> on|off  (per-tool switches)";
       const parts = rest.length ? rest.split(/\s+/) : [];
       const sub = (parts[0] ?? "").toLowerCase();
       if (!sub || sub === "list") {
@@ -361,6 +363,51 @@ export function handleSlash(line: string): void {
         info(`MCP "${name}" ${entry.enabled ? "enabled" : "disabled"}.`);
         return;
       }
+      if (sub === "tools") {
+        const name = parts[1] ?? "";
+        const entry = config.mcpServers.find((s) => s.name === name);
+        if (!entry) {
+          info("Usage: /mcp tools <name> - the tools a server offered, and whether each is switched on.");
+          return;
+        }
+        const conn = mcpConns.get(name);
+        if (!conn || !conn.tools.length) {
+          info(`MCP "${name}" is not connected (status: ${conn?.status ?? "off"}). /mcp reconnect ${name} to ask it for its tools.`);
+          return;
+        }
+        info(
+          [
+            `${conn.tools.length} tool(s) from "${name}" (on/off is per tool, not per server):`,
+            ...conn.tools.map(
+              (t) =>
+                `  ${mcpToolEnabled(config, t.name) ? "on " : "off"} ${t.tool.padEnd(24)} ${t.description
+                  .split("\n")[0]
+                  .slice(0, 72)}`,
+            ),
+            "  /mcp tool <name> <tool> on|off  ·  config menu, MCP tab: tools",
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "tool") {
+        const name = parts[1] ?? "";
+        const tool = parts[2] ?? "";
+        const want = (parts[3] ?? "").toLowerCase();
+        const entry = config.mcpServers.find((s) => s.name === name);
+        if (!entry || !tool || (want !== "on" && want !== "off")) {
+          info("Usage: /mcp tool <name> <tool> on|off");
+          return;
+        }
+        // Accept the bare tool name or the prefixed one the model sees.
+        const prefixed = tool.startsWith(`mcp_${name}_`) ? tool : mcpToolName(name, tool);
+        config.mcpToolStates = { ...config.mcpToolStates, [prefixed]: want === "on" };
+        saveConfig(config);
+        // The tool list is rebuilt per request, so the next one already reflects it.
+        info(`MCP tool "${prefixed}" ${want === "on" ? "enabled" : "disabled"}.`);
+        return;
+      }
+
       if (sub === "reconnect") {
         const name = parts[1] ?? "";
         const targets = name

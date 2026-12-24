@@ -26,12 +26,30 @@ From the command line:
 /mcp remove <name>                    drop the connection and the config entry
 /mcp on|off <name>                    enable/disable without deleting
 /mcp reconnect [name]                 retry a failed connection (or all)
+/mcp tools <name>                     the tools it offered, and each one's switch
+/mcp tool <name> <tool> on|off        switch one tool, leaving the server connected
 ```
 
-Or from the `ESC` config menu's **MCP** tab: one switch row per connection
-(Space toggles enabled/disabled, the hint line shows transport, endpoint,
-live status and tool count). Enter saves; newly enabled servers connect
-right away, disabled ones are dropped.
+The **MCP** tab of the `ESC` config menu manages the same list without
+leaving the popup. One row per connection, with the transport, endpoint,
+live status and tool count in the hint strip:
+
+| key | on the selected server |
+|---|---|
+| `Space` | switch the whole connection on/off |
+| `a` | add a server (opens a JSON entry to fill in) |
+| `e` | edit that server's JSON in the same window |
+| `d` | delete it: entry, connection and its tool switches |
+| `r` | reconnect — what a failed server needs after you fixed its command |
+| `t` | list its tools, each with its own `Space` switch |
+| `Enter` | save every switch on the tab to the settings file |
+| `Esc` | close and discard what is unsaved |
+
+Add and edit open the same window the system prompt uses: one JSON object,
+validated before it lands (`name`, `transport` of `stdio`/`http`, a
+`command` for stdio, a `url` for http, no name already taken). A rejected
+entry keeps the window open with its text — a typo in a name should not
+cost you the typing. `headers` for an http server is edited in that JSON.
 
 Connections persist in `~/.cucode/config.json` under `mcpServers`:
 
@@ -45,8 +63,32 @@ Connections persist in `~/.cucode/config.json` under `mcpServers`:
 ]
 ```
 
-`headers` is only editable here (not through `/mcp add`); everything else
+`headers` is easiest in that JSON editor (the menu's `e`); everything else
 round-trips between the file, the menu and the commands.
+
+## Per-tool switches
+
+A server that offers twelve tools rarely has twelve you want, and closing
+the whole connection to silence one is the wrong trade. So each tool has its
+own switch, under `t` on the MCP tab or with `/mcp tool <name> <tool>
+on|off`. Switched-off tools are not offered to the model at all, and a call
+that arrives anyway — from an older conversation, or a model that guesses
+the name — is answered in words rather than executed:
+
+```text
+Tool "mcp_files_write_file" is switched off in cucode's settings (config menu, MCP tab, the server's tools), so it is unavailable this session. Work without it, or ask the user to enable it.
+```
+
+The switches live in `config.json` under `mcpToolStates`, keyed by the
+prefixed name the model sees; a missing entry means **on**, so a server that
+gains tools keeps working without a settings edit:
+
+```json
+"mcpToolStates": { "mcp_files_write_file": false }
+```
+
+Deleting a server clears its switches. Turning a whole connection off leaves
+them alone — the point is to silence one tool, not to forget you set it.
 
 ## Lifecycle
 

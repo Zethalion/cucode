@@ -20,6 +20,7 @@ import {
   DiffMode,
   SKILL_STATES,
   SkillState,
+  mcpToolEnabled,
   projectConfigFile,
   projectOverrides,
   saveConfig,
@@ -29,7 +30,7 @@ import {
 import { DEBUG_CHANNELS, DebugChannel } from "./debug";
 import { DEBUG_CHANNEL_HINTS } from "./helptext";
 import { Key } from "./keys";
-import { McpConnection, McpServerConfig, closeMcpConnection, connectMcpServer, mcpEndpoint, mcpToolDefinitions } from "./mcp";
+import { McpConnection, McpServerConfig, McpTool, closeMcpConnection, connectMcpServer, mcpEndpoint, mcpToolDefinitions } from "./mcp";
 import { MEMORY_KINDS, MemoryRow, addMemory, deleteMemory, listMemories, setPinned, updateMemory } from "./memory";
 import { cols, drawNow, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
@@ -53,9 +54,15 @@ export type ToolDefinition = {
   function: { name: string; description: string; parameters: unknown };
 };
 
-/** Tool definitions contributed by every connected MCP server. */
+/**
+ * Tool definitions contributed by every connected MCP server, minus the tools
+ * switched off per server. The filter lives here so the model is never offered
+ * a tool cucode would refuse it for.
+ */
 export function mcpToolDefs(): ToolDefinition[] {
-  return [...mcpConns.values()].flatMap((c) => mcpToolDefinitions(c));
+  return [...mcpConns.values()]
+    .flatMap((c) => mcpToolDefinitions(c))
+    .filter((t) => mcpToolEnabled(config, t.function.name));
 }
 
 /** The full tool list for a request: the built-ins that are switched on, plus
@@ -160,34 +167,270 @@ export function mcpStatusLine(entry: McpServerConfig): string {
   const conn = mcpConns.get(entry.name);
   const status = conn ? conn.status : entry.enabled ? "idle" : "off";
   const err = conn?.status === "failed" && conn.error ? ` — ${conn.error}` : "";
-  const tools = conn ? `, ${conn.tools.length} tool(s)` : "";
+  const offCount = conn ? conn.tools.filter((t) => !mcpToolEnabled(config, t.name)).length : 0;
+  const tools = conn ? `, ${conn.tools.length} tool(s)${offCount ? `, ${offCount} switched off` : ""}` : "";
   return `${entry.name}  ${entry.enabled ? "on" : "off"}  ${entry.transport}  ${mcpEndpoint(entry)}  ${status}${err}${tools}`;
 }
 
-/** Rows for the config menu's MCP tab: one switch per connection. */
+/** The tools a connected server contributed, in the order it listed them. */
+export function mcpServerTools(name: string): McpTool[] {
+  return mcpConns.get(name)?.tools ?? [];
+}
+
+/**
+ * Rows for the config menu's MCP tab. Two views share the tab: the server
+ * list, and - after `t` on a server - that server's tools, each with its own
+ * switch. A server that offers twelve tools rarely has twelve you want, and
+ * closing the whole connection to silence one is the wrong trade.
+ */
 export function mcpMenuFields(): MenuField[] {
+  const viewed = state.mcpToolsFor;
+  if (viewed) {
+    const tools = mcpServerTools(viewed);
+    const rows: MenuField[] = tools.map((t) => ({
+      key: "mcpTool" as const,
+      label: t.tool,
+      payload: t.name,
+      value: mcpToolEnabled(config, t.name) ? "on" : "off",
+      cycle: ["on", "off"],
+      hint:
+        `${t.name}: ${(t.description || "no description").split("\n")[0].slice(0, 160)} — ` +
+        "Space switches this tool only; the server stays connected and its other tools stay offered. Enter saves.",
+    }));
+    if (!tools.length) {
+      rows.push({
+        key: "mcpTool",
+        label: viewed,
+        value: "not connected",
+        readonly: true,
+        hint: `MCP "${viewed}" is not connected, so its tools are unknown. r reconnects it; the list appears once the handshake answers.`,
+      });
+    }
+    rows.push({
+      key: "mcpTool",
+      label: "← servers",
+      value: "",
+      readonly: true,
+      action: "mcpBack",
+      hint: "Space or click returns to the server list. Enter saves the switches you set; Esc closes the menu and discards them.",
+    });
+    return rows;
+  }
+
   const fields: MenuField[] = config.mcpServers.map((entry) => {
     const conn = mcpConns.get(entry.name);
     const status = conn ? conn.status : entry.enabled ? "idle" : "off";
     const err = conn?.status === "failed" && conn.error ? `: ${conn.error}` : "";
+    const toolCount = conn?.tools.length ?? 0;
+    const offCount = conn ? conn.tools.filter((t) => !mcpToolEnabled(config, t.name)).length : 0;
     return {
       key: "mcpState" as const,
       label: entry.name,
       value: entry.enabled ? "on" : "off",
       cycle: ["on", "off"],
-      hint: `${entry.transport} · ${mcpEndpoint(entry)} · ${status}${err}. Space toggles this connection on/off (Enter saves); /mcp add and /mcp remove manage the list, /mcp reconnect retries a failed one.`,
+      payload: entry.name,
+      hint:
+        `${entry.transport} · ${mcpEndpoint(entry)} · ${status}${err} · ${toolCount} tool(s)` +
+        (offCount ? `, ${offCount} switched off` : "") +
+        ". Space switches the connection on/off, e edits its JSON, d deletes it, r reconnects, t lists its tools (Enter saves).",
     };
   });
   if (!fields.length) {
     fields.push({
       key: "mcpState",
       label: "Servers",
-      value: "none",
+      value: "none yet",
       readonly: true,
-      hint: "No MCP connections configured. Add one with /mcp add <name> stdio <command> [args...] or /mcp add <name> http <url>; a connected server contributes its tools to the model automatically.",
+      hint: 'No MCP connections configured. a creates one, or Space on "add a server…". A connected server contributes its tools to the model automatically, each with its own switch under t.',
     });
   }
+  fields.push({
+    key: "mcpState",
+    label: "add a server…",
+    value: "",
+    readonly: true,
+    action: "mcpAdd",
+    hint: 'Space or click opens a JSON entry to add: {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/your/folder"], "enabled": true} — or an http server with "url" and optional "headers".',
+  });
   return fields;
+}
+
+/**
+ * Rebuild the MCP tab's rows in place, after anything that changes the list
+ * (add, delete, switching to the tools view). The menu holds a snapshot of
+ * fields, so a structural change has to redraw it or the rows go stale under
+ * the cursor.
+ */
+function refreshMcpRows(): void {
+  const menu = state.menu;
+  if (!menu) return;
+  const group = menu.groups.find((g) => g.name === "MCP");
+  if (!group) return;
+  group.fields = mcpMenuFields();
+  menu.index = Math.min(menu.index, Math.max(0, group.fields.length - 1));
+  drawNow();
+}
+
+/** The blank entry the add window starts from: a stdio server, the common case. */
+export const MCP_ADD_TEMPLATE = JSON.stringify(
+  {
+    name: "files",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/your/folder"],
+    enabled: true,
+  },
+  null,
+  2,
+);
+
+/**
+ * One editor buffer to a server entry, with the complaint spelled out when it
+ * is not one. The rules match loadConfig's, so what the window accepts the
+ * settings file accepts - and a saved file an older cucode can still read.
+ */
+export function parseMcpEntry(
+  text: string,
+  replacing?: string,
+): { entry?: McpServerConfig; error?: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { error: `not valid JSON: ${(error as Error).message}` };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { error: "expected one JSON object, like {\"name\": \"files\", ...}" };
+  }
+  const s = parsed as Record<string, unknown>;
+  const name = typeof s.name === "string" ? s.name.trim() : "";
+  if (!name) return { error: '"name" is required' };
+  if (s.transport !== "stdio" && s.transport !== "http") {
+    return { error: '"transport" must be "stdio" or "http"' };
+  }
+  const entry: McpServerConfig = { name, transport: s.transport, enabled: s.enabled !== false };
+  if (typeof s.command === "string" && s.command.trim()) entry.command = s.command.trim();
+  if (Array.isArray(s.args)) entry.args = s.args.map((a) => String(a));
+  if (typeof s.url === "string" && s.url.trim()) entry.url = s.url.trim();
+  if (s.headers && typeof s.headers === "object" && !Array.isArray(s.headers)) {
+    entry.headers = Object.fromEntries(
+      Object.entries(s.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+    );
+  }
+  if (entry.transport === "stdio" && !entry.command) return { error: 'a stdio server needs "command"' };
+  if (entry.transport === "http" && !entry.url) return { error: 'an http server needs "url"' };
+  if (config.mcpServers.some((e) => e.name === name && e.name !== replacing)) {
+    return { error: `a server named "${name}" already exists` };
+  }
+  return { entry };
+}
+
+/** Open the JSON editor to add a server. */
+export function openMcpAdd(): void {
+  state.promptEdit = {
+    text: MCP_ADD_TEMPLATE,
+    caret: MCP_ADD_TEMPLATE.length,
+    anchor: 0,
+    scroll: 0,
+    purpose: "mcpAdd",
+    title: "mcp: new server (JSON)",
+  };
+  drawNow();
+}
+
+/** Open the same window holding one server's current entry. */
+export function openMcpEdit(name: string): void {
+  const entry = config.mcpServers.find((e) => e.name === name);
+  if (!entry) return;
+  const text = JSON.stringify(entry, null, 2);
+  state.promptEdit = {
+    text,
+    caret: text.length,
+    anchor: 0,
+    scroll: 0,
+    purpose: "mcpEdit",
+    server: name,
+    title: `mcp: ${name} (JSON)`,
+  };
+  drawNow();
+}
+
+/** Delete a server: its config entry, its live connection and its tool switches. */
+export function deleteMcpServer(name: string): string {
+  const at = config.mcpServers.findIndex((e) => e.name === name);
+  if (at === -1) return `No MCP server named "${name}".`;
+  config.mcpServers.splice(at, 1);
+  for (const key of Object.keys(config.mcpToolStates)) {
+    if (key.startsWith(`mcp_${name}_`)) delete config.mcpToolStates[key];
+  }
+  saveConfig(config);
+  closeMcpOne(name);
+  if (state.mcpToolsFor === name) state.mcpToolsFor = null;
+  refreshMcpRows();
+  return `MCP "${name}" removed: connection closed, its tool switches cleared. Enter saves nothing further - the file is written.`;
+}
+
+/** Retry a failed or changed connection without leaving the menu. */
+export function reconnectMcpServer(name: string): string {
+  const entry = config.mcpServers.find((e) => e.name === name);
+  if (!entry) return `No MCP server named "${name}".`;
+  if (!entry.enabled) return `MCP "${name}" is switched off; Space turns it on first.`;
+  connectMcpOne(entry);
+  return `MCP "${name}" reconnecting: ${mcpEndpoint(entry)}.`;
+}
+
+/** Show one server's tool switches; Space returns to the server list. */
+export function openMcpTools(name: string): void {
+  if (!config.mcpServers.some((e) => e.name === name)) return;
+  state.mcpToolsFor = name;
+  refreshMcpRows();
+}
+
+export function closeMcpTools(): void {
+  state.mcpToolsFor = null;
+  refreshMcpRows();
+}
+
+/**
+ * Keys the MCP tab answers beyond the usual menu ones. Returns false when the
+ * key belongs to the generic handler, so navigation and typing keep working.
+ */
+export function handleMcpMenuKey(key: Key, selected: MenuField): boolean {
+  if (key.kind !== "char") return false;
+  const ch = key.ch.toLowerCase();
+  if (ch === " " && selected.action === "mcpAdd") {
+    openMcpAdd();
+    return true;
+  }
+  if (ch === " " && selected.action === "mcpBack") {
+    closeMcpTools();
+    return true;
+  }
+  const server = state.mcpToolsFor ?? (selected.key === "mcpState" ? selected.payload ?? "" : "");
+  if (ch === "a" && !state.mcpToolsFor) {
+    openMcpAdd();
+    return true;
+  }
+  if (!server || selected.readonly) return false;
+  if (ch === "e") {
+    openMcpEdit(server);
+    return true;
+  }
+  if (ch === "d") {
+    const menu = state.menu;
+    if (menu) menu.notice = deleteMcpServer(server);
+    return true;
+  }
+  if (ch === "r") {
+    const menu = state.menu;
+    if (menu) menu.notice = reconnectMcpServer(server);
+    return true;
+  }
+  if (ch === "t" && !state.mcpToolsFor) {
+    openMcpTools(server);
+    return true;
+  }
+  return false;
 }
 
 /** Drop a connection (kill a stdio server, fail pending calls). */
@@ -292,6 +535,8 @@ export function skillMenuFields(): MenuField[] {
 }
 export function openMenu(): void {
   if (updateCheck.status === "failed") startUpdateCheck();
+  // The MCP tab always starts on the server list, wherever it was left.
+  state.mcpToolsFor = null;
   state.menu = {
     open: true,
     groups: [
@@ -762,6 +1007,31 @@ export function editorOffsetAt(ed: PromptEditorState, x: number, y: number): num
 export function applyPromptEditor(): void {
   const ed = state.promptEdit;
   if (!ed) return;
+  if (ed.purpose === "mcpAdd" || ed.purpose === "mcpEdit") {
+    const editing = ed.purpose === "mcpEdit" ? ed.server ?? "" : "";
+    const { entry, error } = parseMcpEntry(ed.text, editing || undefined);
+    if (!entry) {
+      // The window stays open with its text intact: losing minutes of typing
+      // over a typo in a name is the worse failure.
+      info(`MCP entry not applied: ${error ?? "unknown problem"}`);
+      drawNow();
+      return;
+    }
+    const at = editing ? config.mcpServers.findIndex((e) => e.name === editing) : -1;
+    if (at >= 0) {
+      if (editing !== entry.name) closeMcpOne(editing);
+      config.mcpServers[at] = entry;
+    } else {
+      config.mcpServers.push(entry);
+    }
+    saveConfig(config);
+    if (entry.enabled) connectMcpOne(entry);
+    else closeMcpOne(entry.name);
+    state.promptEdit = null;
+    refreshMcpRows();
+    info(`MCP "${entry.name}" ${at >= 0 ? "updated" : "added"} (${entry.transport}${entry.enabled ? "" : ", switched off"}).`);
+    return;
+  }
   const field = state.menu?.groups
     .flatMap((g) => g.fields)
     .find((f) => f.key === "systemPrompt");
@@ -1299,6 +1569,19 @@ export function saveMenu(): void {
     }
     mcpToggles.set(field.label, value === "on");
   }
+  // Per-tool switches. The row carries the prefixed name the model sees in
+  // `payload`, so its label can stay the bare tool name the server gave it.
+  const mcpToolStates = { ...config.mcpToolStates };
+  for (const field of allFields) {
+    if (field.key !== "mcpTool" || field.readonly || !field.payload) continue;
+    const value = field.value.trim().toLowerCase();
+    if (value !== "on" && value !== "off") {
+      menu.notice = `MCP tool "${field.label}" must be on or off.`;
+      drawNow();
+      return;
+    }
+    mcpToolStates[field.payload] = value === "on";
+  }
 
   const providerChanged = config.providerUrl !== providerUrl;
   config.providerUrl = providerUrl;
@@ -1320,6 +1603,7 @@ export function saveMenu(): void {
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
   config.diffMode = diffValue as DiffMode;
+  config.mcpToolStates = mcpToolStates;
   config.mouseCapture = mouseValue === "on";
   config.extendedSessionView = extendedSessionValue === "on";
   config.imageVision = visionValue === "on";
@@ -1380,6 +1664,7 @@ export function handleMenuKey(key: Key): void {
 
   if (key.kind === "esc") {
     state.menu = null;
+    state.mcpToolsFor = null;
     info("Config menu closed. Changes discarded.");
     return;
   }
@@ -1433,6 +1718,15 @@ export function handleMenuKey(key: Key): void {
 
   const field = currentField();
   if (!field) return;
+
+  // The MCP tab answers keys of its own beyond the usual menu ones: a add ·
+  // e edit · d delete · r reconnect · t tools, and Space on the "add a
+  // server…" / "← servers" rows. Asked before the read-only guard, because
+  // those rows are read-only by design and still have to act.
+  if (menu.groups[menu.groupIndex]?.name === "MCP" && handleMcpMenuKey(key, field)) {
+    drawNow();
+    return;
+  }
 
   if (field.readonly) {
     menu.notice = "Read-only info.";

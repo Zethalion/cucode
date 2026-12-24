@@ -146,6 +146,13 @@ export interface Config {
    */
   mcpServers: McpServerConfig[];
   /**
+   * Per-tool switches for MCP servers, keyed by the prefixed name the model
+   * sees (`mcp_<server>_<tool>`). A missing entry means on, so a server that
+   * gains tools keeps working without a settings edit, and one noisy tool can
+   * be turned off without turning off the connection that serves it.
+   */
+  mcpToolStates: Record<string, boolean>;
+  /**
    * Display name for your messages in the transcript (set with /nick).
    * Empty means the default "user".
    */
@@ -267,6 +274,16 @@ export function toolEnabled(config: Config, name: string): boolean {
 }
 
 /**
+ * Whether one MCP tool is available: on unless switched off by its prefixed
+ * name. The switch is per tool rather than per server because a server that
+ * offers twelve tools rarely has twelve you want, and closing the whole
+ * connection to silence one is the wrong trade.
+ */
+export function mcpToolEnabled(config: Config, name: string): boolean {
+  return config.mcpToolStates?.[name] !== false;
+}
+
+/**
  * The switches this folder's own settings file still decides, in words fit for
  * a notice: keys it pins to a value other than the one in `config`. Saving to
  * the global file cannot outvote the project layer, so a caller that just saved
@@ -340,6 +357,7 @@ const DEFAULTS: Config = {
   ambiguousWide: false,
   diffMode: "merged",
   mcpServers: [],
+  mcpToolStates: {},
   userNick: "",
   mouseCapture: true,
   extendedSessionView: true,
@@ -536,6 +554,15 @@ function applyConfigFile(config: Config, file: string): void {
         return entry;
       })
       .filter((s): s is McpServerConfig => s !== null);
+  }
+  if (saved.mcpToolStates && typeof saved.mcpToolStates === "object" && !Array.isArray(saved.mcpToolStates)) {
+    // Only real booleans survive: a typo in the settings file reads as "on",
+    // the same way the built-in tool switches do.
+    config.mcpToolStates = Object.fromEntries(
+      Object.entries(saved.mcpToolStates as Record<string, unknown>).filter(
+        (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
+      ),
+    );
   }
   if (typeof saved.userNick === "string") config.userNick = saved.userNick.trim();
   if (typeof saved.mouseCapture === "boolean") config.mouseCapture = saved.mouseCapture;

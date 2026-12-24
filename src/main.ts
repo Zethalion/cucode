@@ -388,6 +388,11 @@ export interface AppState {
   /** System-prompt edit window, opened from the config menu. */
   promptEdit: PromptEditorState | null;
   /**
+   * The MCP server whose tool switches the config menu is listing, or null for
+   * the server list itself. Per-tab, because the menu is per-tab.
+   */
+  mcpToolsFor: string | null;
+  /**
    * Context estimate of the messages sent with the current request, taken
    * right before each streamChat call. While streaming the status bar shows
    * promptTokens + outputTokens, so the ctx readout grows with the answer
