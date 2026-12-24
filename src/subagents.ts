@@ -180,6 +180,32 @@ export async function runSubagent(req: SubagentRequest, deps: SubagentDeps): Pro
         messages.push({ role: "tool", content: output, tool_call_id: call.id, name: call.function.name });
       }
     }
+    if (!report && step >= maxSteps) {
+      // The rounds are spent and the report is still owed. Ask once with no
+      // tools at all: the worker cannot call again, so it answers from what it
+      // read. Measured on the live serve, a worker given six rounds used all six
+      // on tool calls and came back with an empty report - the shortfall was
+      // named and nothing else, which is not what a worker is for.
+      try {
+        const wrap = await streamChat({
+          config: deps.config,
+          messages: [
+            ...messages,
+            {
+              role: "user",
+              content: `That was your last round: ${toolCalls} tool call(s) over ${step} round(s), and no report. Write the report now from what you have already read - paths, line numbers, what you could not determine. No more tool calls.`,
+            },
+          ],
+          tools: [],
+          signal: deps.signal,
+        });
+        if (wrap.content.trim()) {
+          report = `${wrap.content.trim()}\n[written after the worker used its ${step} rounds; it could not continue reading]`;
+        }
+      } catch {
+        // An aborted or failed wrap-up leaves the shortfall note below.
+      }
+    }
     if (!report) {
       report =
         toolCalls > 0

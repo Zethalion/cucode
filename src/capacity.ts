@@ -364,8 +364,3 @@ export function workerBudget(cap: Pick<BatchCapability, "parallel" | "parked"> |
   if (!cap || delegationMode(cap) !== "batch") return 0;
   return Math.max(0, cap.parallel - 1);
 }
-
-/** Whether a second request may run beside the main one at this slot count. */
-export function batchCapable(slots: number): boolean {
-  return Number.isFinite(slots) && slots >= 2;
-}

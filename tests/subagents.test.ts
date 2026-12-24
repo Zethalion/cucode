@@ -213,12 +213,37 @@ describe("subagents", () => {
     }
   });
 
-  test("a worker that runs out of rounds still answers", async () => {
-    const fake = scripted(43295, [() => call("grep", { pattern: "again" })]);
+  test("a worker that runs out of rounds still writes the report", async () => {
+    // Rounds are the budget for reading, not for answering: when they run out
+    // the worker is asked once more with no tools, and what it knows comes back.
+    const fake = scripted(43295, [
+      () => call("grep", { pattern: "again" }),
+      () => answer("src/capacity.ts:331 decides it; I stopped reading there."),
+    ]);
+    try {
+      const result = await runSubagent(
+        { task: "loop", maxSteps: 1 },
+        { config: mockConfig(43295, 2), cwd: "/tmp", tools: [], runTool: async () => "same output" },
+      );
+      expect(result.steps).toBe(1);
+      expect(result.toolCalls).toBe(1);
+      expect(result.report).toContain("src/capacity.ts:331 decides it");
+      expect(result.report).toContain("used its 1 rounds");
+      // Request 0 was asked with the worker's tools and answered with a tool
+      // call; request 1 is the wrap-up, sent with none, so reading is over.
+      const wrap = fake.bodies[1] as { tools: unknown[] };
+      expect(wrap.tools).toEqual([]);
+    } finally {
+      fake.server.stop();
+    }
+  });
+
+  test("a worker that answers nothing says so", async () => {
+    const fake = scripted(43296, [() => call("grep", { pattern: "again" })]);
     try {
       const result = await runSubagent(
         { task: "loop", maxSteps: 2 },
-        { config: mockConfig(43295, 2), cwd: "/tmp", tools: [], runTool: async () => "same output" },
+        { config: mockConfig(43296, 2), cwd: "/tmp", tools: [], runTool: async () => "same output" },
       );
       expect(result.steps).toBe(2);
       expect(result.report).toContain("produced no report");

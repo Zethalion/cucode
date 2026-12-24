@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  batchCapable,
   batchProbeUrls,
   delegationMode,
   detectBatchCapability,
@@ -67,8 +66,6 @@ describe("batch capability", () => {
     expect(delegationMode({ parallel: 0, parked: 0 })).toBe("off");
     expect(delegationMode(null)).toBe("off");
     expect(workerBudget(null)).toBe(0);
-    expect(batchCapable(1)).toBe(false);
-    expect(batchCapable(2)).toBe(true);
   });
 
   test("the engine's own batch_slots beats a narrower endpoint count", async () => {
