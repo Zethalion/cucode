@@ -20,7 +20,10 @@ report comes here.
 ## The gate: two numbers, not one
 
 Delegation is only cheap when the server can hold more than one conversation
-without forgetting the first. Detected at startup and on provider change:
+without forgetting the first. Both numbers come from scanning the running
+server — its capacity endpoints, and its own busy-slot report while requests are
+in flight. A launch setting, a config file or a model card is never consulted:
+the server's answer is the spec. Detected at startup and on provider change:
 
 | Detected | Meaning | Mode |
 | --- | --- | --- |
@@ -30,12 +33,22 @@ without forgetting the first. Detected at startup and on provider change:
 
 Measured on the two engines on this machine, 2026-12-24:
 
-- Qwen serve (`strata-iq3_s-hip-abliterated-yarn2`): `/slots` answers **one**
-  entry, `/metrics` states **four** parked conversation caches → `handoff`.
-  Workers run one at a time; the main thread loses nothing.
-- Glimmer serve (`--parallel 1`, `paged_pages=0`): one slot, nothing parked →
-  `off`. Delegating there would make the next turn re-read the whole prompt,
-  which costs more than the work saved.
+- Qwen serve: `/props` declares `total_slots: 1`, `/slots` lists one entry, and
+  with two conversations sent together the server never reported more than one
+  slot processing — `live.active` peaked at 1, and the pair came back at 2.0 s
+  and 1.1 s, which is a queue, not a batch. `/metrics` states four parked
+  conversation caches → `handoff`. Workers run one at a time, and the main
+  thread loses nothing.
+- Glimmer serve: one decode slot, nothing parked → `off`. Delegating there
+  makes the next turn re-read the whole prompt, which costs more than the work
+  saved.
+
+A declared single slot is not taken at its word — it is confirmed by watching
+the server's own slot state under load, because an endpoint can describe a
+narrower view than the engine behind it. Timing alone was tried first and is not
+trustworthy: the same serve measured as three concurrent, then as one, seconds
+apart, because a one-token request measures prefill pipelining rather than slot
+concurrency.
 
 Handing out slots leaves one for the main thread: a four-slot server offers
 three, `handoff` offers exactly one at a time.

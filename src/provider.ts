@@ -305,7 +305,15 @@ export async function listProviderModels(
  */
 
 /** Keys that name how many conversations run at once, most specific first. */
-const PARALLEL_KEYS = ["slot_count", "n_parallel", "max_slots", "parallel", "slots_total"] as const;
+const PARALLEL_KEYS = [
+  "total_slots",
+  "slot_count",
+  "n_parallel",
+  "max_slots",
+  "n_slots",
+  "parallel",
+  "slots_total",
+] as const;
 
 /** Keys that name how many conversations' caches are kept between turns. */
 const PARKED_KEYS = ["conversation_cache_slots", "parked_slots", "cache_slots", "prompt_cache_slots"] as const;
@@ -389,8 +397,13 @@ export function isLocalProvider(providerUrl: string): boolean {
   }
 }
 
-/** One one-token completion, timed. Throws when the server refuses or stalls. */
-async function timedSingleRequest(providerUrl: string, model: string, timeoutMs: number): Promise<number> {
+/** One short completion, timed. `maxTokens` keeps decode work long enough to overlap. */
+async function timedSingleRequest(
+  providerUrl: string,
+  model: string,
+  timeoutMs: number,
+  maxTokens = 1,
+): Promise<number> {
   const base = providerUrl.replace(/\/+$/, "");
   const at = performance.now();
   const res = await fetch(`${base}/chat/completions`, {
@@ -398,8 +411,8 @@ async function timedSingleRequest(providerUrl: string, model: string, timeoutMs:
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       model,
-      messages: [{ role: "user", content: "Reply with the single character ok." }],
-      max_tokens: 1,
+      messages: [{ role: "user", content: "Reply with the single character ok, then nothing else." }],
+      max_tokens: maxTokens,
       temperature: 0,
       stream: false,
     }),
@@ -410,10 +423,58 @@ async function timedSingleRequest(providerUrl: string, model: string, timeoutMs:
   return performance.now() - at;
 }
 
+/** How many slots a /slots array or a /metrics payload says are busy now. */
+function processingCount(json: unknown): number | null {
+  if (Array.isArray(json)) {
+    return json.filter((slot) => slot !== null && typeof slot === "object" && (slot as Record<string, unknown>).is_processing === true).length;
+  }
+  if (json === null || typeof json !== "object") return null;
+  const record = json as Record<string, unknown>;
+  const live = record.live;
+  if (live !== null && typeof live === "object") {
+    const active = (live as Record<string, unknown>).active;
+    if (typeof active === "number") return active;
+  }
+  if (Array.isArray(record.slots)) {
+    return record.slots.filter((slot) => slot !== null && typeof slot === "object" && (slot as Record<string, unknown>).is_processing === true).length;
+  }
+  return null;
+}
+
+/** The busiest moment any capacity endpoint reported, or null if none answered. */
+async function pollBusySlots(providerUrl: string): Promise<number | null> {
+  let best: number | null = null;
+  const base = providerUrl.replace(/\/+$/, "");
+  let origin = base;
+  try {
+    origin = new URL(base).origin;
+  } catch {
+    // Leave origin as the base: a relative probe is still worth trying.
+  }
+  for (const url of new Set([`${origin}/slots`, `${origin}/metrics`, `${base}/metrics`])) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
+      if (!res.ok) continue;
+      const count = processingCount(await res.json());
+      if (count !== null && (best === null || count > best)) best = count;
+    } catch {
+      // Another endpoint may answer.
+    }
+  }
+  return best;
+}
+
 /**
- * Measure how many requests the server really serves at once: one alone, then
- * `probes` together. Overlap shows as a wall time about equal to the slowest
- * member; a queue shows as roughly probes times the single request.
+ * How many conversations the server runs at once, watched rather than
+ * inferred. Fire `probes` short requests together while polling the server's
+ * own per-slot state (/slots is_processing, /metrics live.active): the busiest
+ * moment it admits to is the answer.
+ *
+ * Timing alone was tried first and is not trustworthy. A one-token request
+ * measures prefill pipelining, not slot concurrency, and a warm baseline
+ * against cold concurrent requests swings the result - the same live serve
+ * measured as 3, then as 1, seconds apart. The wall clock is kept only as the
+ * fallback for servers that publish no per-slot state.
  */
 export async function measureProviderConcurrency(
   providerUrl: string,
@@ -422,19 +483,38 @@ export async function measureProviderConcurrency(
 ): Promise<number> {
   const timeoutMs = opts.timeoutMs ?? 30_000;
   const probes = Math.max(2, opts.probes ?? 3);
+  let peak = 0;
+  let sawState = false;
+  const watching = setInterval(() => {
+    void pollBusySlots(providerUrl).then((count) => {
+      if (count === null) return;
+      sawState = true;
+      if (count > peak) peak = count;
+    });
+  }, 100);
   try {
+    // Warm the path twice and keep the second number: the first request on a
+    // cold server is slower than itself, which would flatter the batch.
+    await timedSingleRequest(providerUrl, model, timeoutMs);
     const single = await timedSingleRequest(providerUrl, model, timeoutMs);
     const started = performance.now();
-    const each = await Promise.all(
-      Array.from({ length: probes }, () => timedSingleRequest(providerUrl, model, timeoutMs)),
+    await Promise.all(
+      Array.from({ length: probes }, () => timedSingleRequest(providerUrl, model, timeoutMs, 48)),
     );
     const wall = performance.now() - started;
-    const slowest = Math.max(...each);
-    if (wall <= slowest * 1.35 && wall <= single * 1.4) return probes;
-    if (wall <= single * 2.2) return 2;
-    return 1;
+    // What the server admits to, and what the wall clock proves, are two
+    // different scans and either can be the truer one: an engine can fold
+    // several conversations into the one slot it reports, and a server can
+    // report two slots while pipelining prefill so that requests still queue.
+    // A queue is recognised by wall time growing with the number of requests -
+    // comparing against the slowest member proves nothing, because in a queue
+    // the slowest member IS the wall.
+    const overlapped = wall <= single * 1.6 ? probes : wall <= single * 2.2 ? 2 : 1;
+    return Math.max(peak, overlapped);
   } catch {
-    return 0;
+    return sawState ? Math.max(1, peak) : 0;
+  } finally {
+    clearInterval(watching);
   }
 }
 
@@ -473,18 +553,28 @@ export async function detectBatchCapability(
   opts: { timeoutMs?: number; measure?: boolean } = {},
 ): Promise<BatchCapability> {
   const declared = await detectDeclaredCapability(providerUrl, opts.timeoutMs);
-  if (declared.parallel > 0) {
+  // Two or more declared is worth believing; one is only a claim. A declared
+  // number can describe a narrower endpoint than the server itself, so a single
+  // declared slot is confirmed by watching the server run before it is allowed
+  // to switch delegation off. Nothing outside the live scan decides this: not a
+  // launch file, not a model card, not an operator's intent.
+  if (declared.parallel > 1) {
     return { parallel: declared.parallel, parked: declared.parked, method: "declared" };
   }
   if (opts.measure === false || !isLocalProvider(providerUrl)) {
-    return { parallel: declared.parallel, parked: declared.parked, method: "unknown" };
+    return {
+      parallel: declared.parallel,
+      parked: declared.parked,
+      method: declared.parallel > 0 ? "declared" : "unknown",
+    };
   }
   const measured = await measureProviderConcurrency(providerUrl, model, { timeoutMs: opts.timeoutMs });
-  if (measured <= 0) return { parallel: 0, parked: declared.parked, method: "unknown" };
+  const parallel = Math.max(measured, declared.parallel);
+  if (parallel <= 0) return { parallel: 0, parked: declared.parked, method: "unknown" };
   return {
-    parallel: measured,
+    parallel,
     parked: declared.parked,
-    method: declared.parked > 0 ? "declared+timed" : "timed",
+    method: declared.parallel > 0 || declared.parked > 0 ? "declared+timed" : "timed",
   };
 }
 

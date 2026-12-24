@@ -87,10 +87,14 @@ the announcement says what may be delegated: `batch` when two or more decode at
 once, `handoff` when one decodes while two or more caches are parked, and off
 otherwise. On a single-slot engine with nothing parked, a second request drops
 this conversation's cache and the next turn re-reads the whole prompt, so
-delegating there costs more than it saves. Measured on this machine: the Qwen
-serve declares one decoder and four parked caches (handoff); a Glimmer serve
-started `--parallel 1` with `paged_pages=0` declares neither, so subagents stay
-off. See [Subagents](subagents.md).
+delegating there costs more than it saves. The scan is the only authority:
+cucode reads what the running server declares and what it admits to while
+requests are in flight — never a launch file, a model card or an operator's
+intent, because a server can be started with one setting and report another.
+Measured on this machine: the Qwen serve declares one decoder and four parked
+caches (handoff), and keeps exactly one slot busy while two conversations are
+sent together; the Glimmer serve declares neither number, so subagents stay off
+there. See [Subagents](subagents.md).
 
 **The System prompt row opens an edit window.** The prompt is a wall of
 text, so its menu row is not edited inline: Space or a click on the row
