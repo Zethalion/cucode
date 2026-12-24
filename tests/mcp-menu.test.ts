@@ -2,7 +2,38 @@ import { describe, expect, test } from "bun:test";
 import { config } from "../src/main";
 import { state } from "../src/sessions";
 import { McpConnection } from "../src/mcp";
+import { renderScreen } from "../src/ui";
 import { MCP_ADD_TEMPLATE, handleMcpMenuKey, mcpConns, mcpMenuFields, mcpToolDefs, parseMcpEntry } from "../src/menu";
+
+const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+
+/** The minimum the menu renderer reads from the app state. */
+const menuShell = () => ({
+  cols: 140,
+  rows: 30,
+  config,
+  entries: [{ kind: "assistant", text: "hi" }],
+  input: "",
+  cursor: 0,
+  speed: null,
+  usedTokens: 10,
+  streaming: false,
+  activeJobs: 0,
+  scrollOffset: 0,
+  queueCount: 0,
+  queued: null,
+  confirm: null,
+  filePopup: null,
+  suggestions: null,
+  transcript: null,
+  statusNote: "",
+  imagePopup: null,
+  tabs: [{ kind: "session", label: "new", index: 0, active: true, streaming: false }],
+  tabScroll: 0,
+  sessionPopup: null,
+  memoryPopup: null,
+  promptEdit: null,
+});
 
 const fakeConn = (name: string, tools: [string, string][]): McpConnection => ({
   config: { name, transport: "stdio", command: "true", enabled: true },
@@ -171,6 +202,50 @@ describe("mcp tab keys", () => {
         }
       },
     );
+  });
+});
+
+describe("mcp tab on screen", () => {
+  test("server rows, the add row and the tool switches fit the box", () => {
+    mcpConns.set("demo", fakeConn("demo", [["read_file", "Read a file"], ["write_file", "Write a file"]]));
+    const savedMenu = state.menu;
+    const savedView = state.mcpToolsFor;
+    const savedStates = config.mcpToolStates;
+    const savedServers = config.mcpServers;
+    config.mcpServers = [{ name: "demo", transport: "stdio", command: "npx", enabled: true }];
+    config.mcpToolStates = { mcp_demo_write_file: false };
+    try {
+      const render = (view: string | null) => {
+        state.mcpToolsFor = view;
+        const groups = [{ name: "MCP", fields: mcpMenuFields() }];
+        const screen = renderScreen({
+          ...menuShell(),
+          menu: { open: true, groups, groupIndex: 0, index: 0, notice: "" },
+        } as any);
+        return strip(screen.lines.join("\n"));
+      };
+      const servers = render(null);
+      expect(servers).toContain("demo");
+      expect(servers).toContain("add a server");
+      // The hint strip names the keys for the row under the cursor.
+      expect(servers).toContain("t lists");
+      const tools = render("demo");
+      expect(tools).toContain("read_file");
+      expect(tools).toContain("write_file");
+      expect(tools).toContain("servers");
+      // Nothing spills past the box on either view.
+      for (const screen of [servers, tools]) {
+        for (const line of screen.split("\n")) {
+          expect(line.replace(/\s+$/, "").length).toBeLessThanOrEqual(140);
+        }
+      }
+    } finally {
+      state.menu = savedMenu;
+      state.mcpToolsFor = savedView;
+      config.mcpToolStates = savedStates;
+      config.mcpServers = savedServers;
+      mcpConns.delete("demo");
+    }
   });
 });
 
