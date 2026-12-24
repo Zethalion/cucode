@@ -1,8 +1,10 @@
 # Cross-session memory
 
-The store as it runs today. For the proposed v2 (summary index in the prompt,
-ranked search, replacement and expiry, merge-on-write) see
-[Memory system design (v2)](memory-design.md).
+The store as it runs today. It is **v2**: the prompt carries an index of one
+line per record, `recall` returns the full text, search is ranked by word, and
+facts can be replaced or given an expiry date. The design and its reasoning are
+in [Memory system design (v2)](memory-design.md); the stages not yet built
+(links, embedding search, a review list) are listed there.
 
 Sessions end, facts should not. cucode keeps a persistent memory store that is
 injected into the system prompt of every session.
@@ -22,7 +24,9 @@ an audit row, so `/memory show <id>` reports who changed what and when.
 ## Shape of the store
 
 ```text
-memories(id, kind, title, content, tags, source, pinned, created, updated)
+memories(id, kind, title, content, tags, source, pinned, created, updated,
+         summary, topic, replaces, replaced_by, valid_until, stale, words,
+         hits, last_hit)
 memory_events(n, mid, at, what)          -- audit trail
 ```
 
@@ -33,9 +37,21 @@ memory_events(n, mid, at, what)          -- audit trail
 | `content` | the fact itself; empty content is refused |
 | `tags` | comma-separated, lower-cased, `#` stripped |
 | `source` | provenance; defaults to the name of the session that wrote it |
-| `pinned` | pinned entries are always injected first |
+| `pinned` | pinned entries are always listed first |
+| `summary` | the one line the prompt carries; the first sentence, capped at 120 characters, derived at write time |
+| `topic` | grouping key: what the caller named, else the first tag |
+| `replaces` / `replaced_by` | the two sides of a supersession; both rows stay, the old one leaves the index |
+| `valid_until` | ISO date the record stops being carried - for facts that age on their own |
+| `stale` | set aside: kept on disk, not injected |
+| `words` | word count, kept for scoring |
+| `hits` / `last_hit` | retrieval feedback: what `recall` has returned, and when |
 
-An unknown kind or empty content is rejected rather than silently stored.
+An unknown kind or empty content is rejected rather than silently stored. The
+v2 columns are added by a `pragma user_version` ladder the first time the store
+is opened: each column arrives in its own statement, the backfill is mechanical
+(no model call), and an older cucode build still reads the result because every
+change is an added column it ignores. `/memory index` reports the version it
+found, so a silent migration can be checked rather than trusted.
 
 ## Injection into the system prompt
 
@@ -56,24 +72,73 @@ The memory block rides in the system prompt and then goes still:
   config-menu save rebuild the prompt on purpose (you asked for it, the
   cache rebuild is the price).
 
-Pinned entries come first, then most recently updated, capped by
-`memoryMaxChars` so the store can never crowd out the task. Entries that did
-not fit are reported as a count.
+What is injected is an **index**, not the records: pinned first, then by
+recency, one line each, capped by `memoryMaxChars` so the store can never crowd
+out the task. A line carries the id, the kind, whether it is pinned, the topic
+and the summary - enough to decide whether to `recall` it:
+
+```text
+* #367 [decision/pinned] Strata core update landed in the terminal folder (#strata #engines)
+* #41 [fact/glimmer] Glimmer re-reads its whole prompt every turn (#glimmer)
+(161 more records not listed — /memory list, or recall by topic)
+```
+
+The budget therefore spends itself on summaries, so a store ten times larger
+costs about the same to inject, and a tight budget degrades to fewer lines
+instead of cutting a record mid-sentence. Records that are superseded, marked
+stale, or past their `valid_until` are not listed at all: they stay on disk for
+audit and stop being stated as if they were current.
+
+`/memory index` prints exactly what the prompt carries, with its character
+count, so the cost is a number you can see rather than a claim.
+
+## Writing: merge, replace, expire
+
+- **Exact duplicate** of an existing record → merged into it (updated bumped, a
+  late pin honoured), not stacked.
+- **Near duplicate** — same kind, same topic or a shared tag, and word overlap
+  past `MERGE_OVERLAP` — is merged the same way, and the tool says `Merged into
+  memory #367` so the model learns not to file the thought a third time. This
+  store's real failure was one thought written twice, both copies then paid for
+  in every prompt.
+- **`replaces: <id>`** (tool) or `/memory replace <id> "<text>"` (command)
+  retires a fact: the old row keeps its place for audit and leaves the index. A
+  deliberate replacement opts out of the merge, or the new fact would be
+  appended under the old one instead of superseding it.
+- **`valid_until: YYYY-MM-DD`** ages a fact out. The store marks it `stale` when
+  the date passes, `/memory stale` lists what is set aside, and `/memory revive
+  <id>` brings it back.
+
+## Searching
+
+`recall` and `/memory search` score each query word where it lands: title, tags
+and topic count three, the summary two, the body one; a record that answers every
+word outranks one that answers some; ties break by pin, then retrieval count, then
+recency. Words are matched at a crude root and by prefix, so "engine update"
+reaches a record written "engines updated via signed feed" - the exact miss the
+old single-substring search could not get past. A quoted query still searches as
+a phrase, and a query nothing scores falls back to the substring test, so the old
+behaviour remains the floor rather than the only door.
 
 ## Commands
 
 ```text
 /memory                       summary, paths, and usage
 /memory manage                open the memory manager popup (see below)
+/memory index                 what the prompt carries: the index lines and their cost
 /memory list [kind]           list memories (pinned first, then newest)
 /memory show <id>             one memory plus its change history
-/memory add "<text>" [--kind=note|preference|decision|fact|reference] [--title=…] [--tags=a,b] [--pin]
+/memory add "<text>" [--kind=…] [--title=…] [--tags=a,b] [--summary=…] [--topic=…]
+                             [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]
 /memory note <id> "<text>"    append a line to an existing memory
 /memory set <id> field=value  edit kind, title, content, tags, source, pinned
-/memory pin <id>              keep a memory at the top of the injected block
+/memory pin <id>              keep a memory at the top of the injected index
 /memory unpin <id>            stop pinning it
 /memory del <id>              delete it
-/memory search <text>         case-insensitive search over every kind
+/memory search <text>         ranked word search over every kind
+/memory stale                 records set aside: expired, marked, or superseded
+/memory revive <id>           carry a set-aside record again
+/memory replace <id> "<text>" retire a fact; it stays on disk for audit
 /memory stats                 counts by kind and last change
 /memory path                  show the database and snapshot paths
 /memory export                regenerate MEMORY.md without touching the DB
@@ -147,11 +212,17 @@ CUCODE_MEMORY_MAX_CHARS injection budget in characters
 
 ## Limits
 
-- Search is a plain SQL `LIKE` substring match over title, content, tags, and
-  kind. It is case-insensitive but not semantic, and a multi-word query only
-  matches when the words appear together in order.
-- `/memory del` also deletes that memory's audit rows, and there is no undo and
-  no duplicate check: the model can save the same fact twice.
-- The memory block is part of `messages[0]`, which compaction always keeps, so a
-  large store with a generous budget permanently reduces the room left for
-  conversation. `/memory limit` and `/memory off` are the escape hatches.
+- Search is lexical. It ranks by word and matches at a crude root, but it holds
+  no meaning: a query of "not working" still scores on *working*. Embedding
+  search is designed and not built (tier 1 of the design doc), and would be an
+  upgrade rather than a requirement.
+- Summaries are mechanical - the first sentence, capped. A record whose first
+  sentence is its least useful line shows a weak index line; `--summary=` (or
+  the field in the manager) fixes it, and `/memory index` is where you notice.
+- `/memory del` also deletes that memory's audit rows, and there is no undo.
+  Duplicates are caught at the door now - exact and near matches merge - so the
+  model filing one fact twice lands as one record.
+- The index rides in `messages[0]`, which compaction always keeps, so it is
+  frozen for the session like the rest of the head: writes reach the prompt at
+  the next rebuild, not mid-session. `/memory limit` and `/memory off` are the
+  escape hatches, and `/memory index` says what either one is worth.

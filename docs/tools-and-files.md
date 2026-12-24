@@ -10,8 +10,8 @@
 | `glob` | Find files matching a glob pattern |
 | `grep` | Search file contents with a regular expression |
 | `shell` | Run a command through Git Bash or pwsh |
-| `remember` | Save a fact, preference, or decision to the cross-session memory store |
-| `recall` | Search the cross-session memory store |
+| `remember` | Save a fact, preference, or decision to the cross-session memory store (its first sentence becomes the index line the prompt carries) |
+| `recall` | Read the full text behind the memory index, ranked by word rather than by phrase |
 | `skill` | Load one installed skill's full instructions by exact name |
 | `ask_user` | Pause the turn and put a question with 2-6 choices to the person |
 | `subagent` | Hand one bounded reading task to a fresh conversation and take back its report |

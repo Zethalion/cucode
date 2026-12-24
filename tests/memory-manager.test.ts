@@ -15,6 +15,16 @@ const row = (over: Partial<MemoryRow>): MemoryRow => ({
   pinned: 0,
   created: "2025-01-01T00:00:00Z",
   updated: "2025-01-02T03:04:00Z",
+  // The v2 fields: the database always has them, so a fixture says so too.
+  summary: "some stored fact",
+  topic: "",
+  replaces: null,
+  replaced_by: null,
+  valid_until: "",
+  stale: 0,
+  words: 3,
+  hits: 0,
+  last_hit: "",
   ...over,
 });
 

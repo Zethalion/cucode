@@ -43,6 +43,22 @@ export interface MemoryRow {
   pinned: number;
   created: string;
   updated: string;
+  /** The one line the prompt index carries. Derived at write time, never at render. */
+  summary: string;
+  /** The grouping key: an explicit topic, else the first tag. */
+  topic: string;
+  /** Id this record supersedes, and the id that superseded this one. */
+  replaces: number | null;
+  replaced_by: number | null;
+  /** ISO date the record stops being carried, empty = never. */
+  valid_until: string;
+  /** Out of the injected index, still in the database for audit. */
+  stale: number;
+  /** Word count of title + content, kept for scoring. */
+  words: number;
+  /** Retrieval feedback: how often `recall` has returned this record. */
+  hits: number;
+  last_hit: string;
 }
 
 export interface MemoryInput {
@@ -52,6 +68,13 @@ export interface MemoryInput {
   tags?: string;
   source?: string;
   pin?: boolean;
+  /** Short index line. Derived from the content when left empty. */
+  summary?: string;
+  topic?: string;
+  /** Id of the record this one replaces; both rows stay, the old one goes inactive. */
+  replaces?: number;
+  /** ISO date this record stops being carried (engine versions, ports, served models). */
+  validUntil?: string;
 }
 
 const MEMORY_DIR =
@@ -79,6 +102,160 @@ create table if not exists memory_events(
   what text not null);
 `;
 
+/** How long an index line may be before it stops being a line. */
+export const SUMMARY_MAX_CHARS = 120;
+
+/**
+ * The v2 columns. Each is added by its own statement, so a ladder interrupted
+ * halfway leaves a database every cucode build can still read - and an older
+ * build reading a v2 file ignores the extras.
+ */
+const V2_COLUMNS: [string, string][] = [
+  ["summary", "text not null default ''"],
+  ["topic", "text not null default ''"],
+  ["replaces", "integer"],
+  ["replaced_by", "integer"],
+  ["valid_until", "text not null default ''"],
+  ["stale", "integer not null default 0"],
+  ["words", "integer not null default 0"],
+  ["hits", "integer not null default 0"],
+  ["last_hit", "text not null default ''"],
+];
+
+/**
+ * The mechanical summary: the first sentence, capped. Derived once, when the
+ * record is written, so the renderer never has to think - and a record whose
+ * caller wrote no summary still gets a line the index can show.
+ */
+export function deriveSummary(content: string, max = SUMMARY_MAX_CHARS): string {
+  const flat = (content ?? "").replace(/\s+/g, " ").trim();
+  if (!flat) return "";
+  const stop = flat.search(/[.!?](\s|$)/);
+  const first = stop > 0 ? flat.slice(0, stop + 1) : flat;
+  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}…` : first;
+}
+
+/** The grouping key: what the caller named, else the first tag. */
+export function deriveTopic(topic: string, tags: string): string {
+  const named = (topic ?? "").trim().toLowerCase().replace(/\s+/g, "-");
+  if (named) return named;
+  return (tags ?? "").split(",")[0]?.trim().replace(/^#/, "").toLowerCase() ?? "";
+}
+
+function wordCount(text: string): number {
+  return (text ?? "").split(/\s+/).filter(Boolean).length;
+}
+
+/** Words that carry no meaning, so overlap between them proves nothing. */
+const STOP_WORDS = new Set([
+  "a", "an", "and", "at", "for", "from", "in", "into", "is", "it", "of", "on", "or", "that",
+  "the", "their", "them", "then", "there", "this", "to", "was", "were", "when", "with", "without",
+]);
+
+/**
+ * Cut a word to a crude root - no algorithm, just the suffixes this store's
+ * queries actually differ by, with a floor so short words are left whole.
+ * "engines" and "engine" meet; "uses" stays itself rather than becoming "us".
+ */
+function stem(word: string): string {
+  if (word.length <= 4) return word;
+  const cut = word
+    .replace(/ies$/, "y")
+    .replace(/(ations|ation|ements|ement|ings|ing|edly|ed|es|s)$/, "");
+  return cut.length >= 3 ? cut : word;
+}
+
+/** Meaningful words, lowercased and rooted: the unit both dedup and search score on. */
+function contentWords(text: string): Set<string> {
+  return new Set(
+    (text ?? "")
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .map((word) => stem(word))
+      .filter((word) => word.length > 2 && !STOP_WORDS.has(word)),
+  );
+}
+
+/**
+ * A word matches another when one is the other's beginning, provided the short
+ * side is long enough to mean something. This is what lets the query "engine
+ * update" reach a record written "engines updated via signed feed" - the exact
+ * miss the old substring search could not get past.
+ */
+function wordMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  const short = a.length <= b.length ? a : b;
+  const long = a.length <= b.length ? b : a;
+  return short.length >= 5 && long.startsWith(short);
+}
+
+/** Whether any word in the set answers the query word. */
+function setHits(set: Set<string>, word: string): boolean {
+  if (set.has(word)) return true;
+  for (const entry of set) if (wordMatch(entry, word)) return true;
+  return false;
+}
+
+/** Jaccard overlap of two texts' meaningful words, 0..1. */
+export function wordOverlap(a: string, b: string): number {
+  const left = contentWords(a);
+  const right = contentWords(b);
+  if (!left.size || !right.size) return 0;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / (left.size + right.size - shared);
+}
+
+/**
+ * How alike two records have to be to be the same record. High enough that two
+ * distinct facts under one tag stay separate, low enough to catch what this
+ * store actually does wrong: one thought filed as two records, each then paid
+ * for in every prompt afterwards.
+ */
+export const MERGE_OVERLAP = 0.65;
+
+/**
+ * v1 -> v2, in-process and idempotent: add the columns, backfill the derived
+ * ones mechanically (no model call, no network), stamp the version. 178 records
+ * take milliseconds, and the backfill is the whole reason an index-only prompt
+ * is safe to turn on: every existing record already has a line to show.
+ */
+function migrateV2(handle: Database): void {
+  const version = Number((handle.query("pragma user_version").get() as { user_version?: number }).user_version ?? 0);
+  if (version >= 2) return;
+  const have = new Set(
+    (handle.query("pragma table_info(memories)").all() as { name: string }[]).map((column) => column.name),
+  );
+  for (const [name, type] of V2_COLUMNS) {
+    if (!have.has(name)) handle.run(`alter table memories add column ${name} ${type}`);
+  }
+  const rows = handle
+    .query("select id, title, content, tags from memories")
+    .all() as { id: number; title: string; content: string; tags: string }[];
+  const backfill = handle.query("update memories set summary=?, topic=?, words=? where id=?");
+  for (const r of rows) {
+    backfill.run(deriveSummary(r.content), deriveTopic("", r.tags), wordCount(`${r.title} ${r.content}`), r.id);
+  }
+  handle.run("pragma user_version = 2");
+}
+
+/**
+ * Facts that age on their own - engine versions, served model ids, ports. Past
+ * their date they leave the injected index and stay in the database, with an
+ * event saying why, so `/memory stale` can show them for review instead of
+ * cucode quietly contradicting a newer fact every turn.
+ */
+function expireMemories(handle: Database): void {
+  const today = new Date().toISOString().slice(0, 10);
+  const gone = handle
+    .query("select id, valid_until from memories where stale=0 and valid_until<>'' and valid_until<?")
+    .all(today) as { id: number; valid_until: string }[];
+  if (!gone.length) return;
+  handle.run("update memories set stale=1 where stale=0 and valid_until<>'' and valid_until<?", [today]);
+  const event = handle.query("insert into memory_events(mid,at,what) values(?,?,?)");
+  for (const g of gone) event.run(g.id, now(), `expired valid_until=${g.valid_until}`);
+}
+
 let db: Database | null = null;
 
 // Provenance for memories written without an explicit source: the TUI sets this to the
@@ -100,7 +277,12 @@ function getDb(): Database {
   const handle = new Database(MEMORY_DB_PATH, { create: true });
   handle.run("pragma journal_mode = wal");
   handle.run(SCHEMA);
+  // Bound before migrating: the ladder logs events, and logEvent reaches the
+  // database through getDb(). Handing it the same handle back is the whole
+  // difference between one open file and two.
   db = handle;
+  migrateV2(handle);
+  expireMemories(handle);
   return handle;
 }
 
@@ -137,41 +319,97 @@ function mustRow(id: number): MemoryRow {
 
 // ---------------------------------------------------------------- mutations
 
+/** Both sides of a replacement: the old record stays for audit, out of the index. */
+function markReplaced(oldId: number, newId: number): void {
+  getDb().run("update memories set replaced_by=? where id=?", [newId, oldId]);
+  logEvent(newId, `replaced #${oldId}`);
+}
+
 export function addMemory(input: MemoryInput): MemoryRow {
   const content = (input.content ?? "").trim();
   if (!content) throw new Error("memory content is empty");
   const kind = guardKind(input.kind ?? "note");
   const stamp = now();
-  // Same text twice is one memory: merge into the existing row (bump
-  // updated, honour a late pin) instead of stacking duplicates that each
-  // eat a slice of the injection budget.
+  const title = (input.title ?? "").trim();
+  const tags = normalizeTags(input.tags ?? "");
+  // Derived at write time, once: the index line, the grouping key, the word
+  // count search scores against. Nothing here asks a model to be clever -
+  // deriveSummary() takes the first sentence and caps it.
+  const summary = (input.summary ?? "").trim() || deriveSummary(content);
+  const topic = deriveTopic(input.topic ?? "", tags);
+  const words = wordCount(`${title} ${content}`);
+  const validUntil = (input.validUntil ?? "").trim().slice(0, 10);
+  const rows = listMemories();
+
+  // Same text twice is one memory: merge into the existing row (bump updated,
+  // honour a late pin) instead of stacking duplicates that each eat a slice of
+  // the injection budget.
   const norm = content.replace(/\s+/g, " ").toLowerCase();
-  const twin = listMemories().find((r) => r.content.replace(/\s+/g, " ").toLowerCase() === norm);
+  const twin = rows.find((r) => r.content.replace(/\s+/g, " ").toLowerCase() === norm);
   if (twin) {
-    getDb().run("update memories set updated=?, pinned=max(pinned, ?) where id=?", [
-      stamp,
-      input.pin ? 1 : 0,
-      twin.id,
-    ]);
+    getDb().run(
+      "update memories set updated=?, pinned=max(pinned, ?), summary=case when summary='' then ? else summary end, topic=case when topic='' then ? else topic end where id=?",
+      [stamp, input.pin ? 1 : 0, summary, topic, twin.id],
+    );
     logEvent(twin.id, "add merged duplicate");
     syncMemoryMd();
     return mustRow(twin.id);
   }
+
+  // A near-copy is merged too - same kind, same topic or a shared tag, and word
+  // overlap past the threshold. This store's actual failure was one thought
+  // filed as two records, both carried in every prompt afterwards. A deliberate
+  // replacement is never that accident: it opts out of the merge, or the new
+  // fact would be appended under the old one instead of superseding it.
+  const incomingTags = new Set(tags.split(",").filter(Boolean));
+  const near = input.replaces
+    ? undefined
+    : rows.find((r) => {
+        if (r.kind !== kind) return false;
+        const related = (!!topic && r.topic === topic) || r.tags.split(",").some((t) => t && incomingTags.has(t));
+        return related && wordOverlap(r.content, content) >= MERGE_OVERLAP;
+      });
+  if (near) {
+    const merged = `${near.content}\n${content}`;
+    getDb().run(
+      "update memories set content=?, updated=?, pinned=max(pinned, ?), summary=?, words=?, tags=?, topic=case when topic='' then ? else topic end where id=?",
+      [
+        merged,
+        stamp,
+        input.pin ? 1 : 0,
+        near.summary || deriveSummary(merged),
+        wordCount(`${near.title} ${merged}`),
+        normalizeTags(`${near.tags},${tags}`),
+        topic,
+        near.id,
+      ],
+    );
+    logEvent(near.id, `add merged near (${Math.round(wordOverlap(near.content, content) * 100)}%)`);
+    syncMemoryMd();
+    return mustRow(near.id);
+  }
+
   const statement = getDb().run(
-    "insert into memories(kind,title,content,tags,source,pinned,created,updated) values(?,?,?,?,?,?,?,?)",
+    "insert into memories(kind,title,content,tags,source,pinned,created,updated,summary,topic,valid_until,words,replaces) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     [
       kind,
-      (input.title ?? "").trim(),
+      title,
       content,
-      normalizeTags(input.tags ?? ""),
+      tags,
       (input.source ?? "").trim() || currentSource,
       input.pin ? 1 : 0,
       stamp,
       stamp,
+      summary,
+      topic,
+      validUntil,
+      words,
+      Number.isInteger(input.replaces) ? (input.replaces as number) : null,
     ],
   );
   const created = mustRow(Number(statement.lastInsertRowid));
-  logEvent(created.id, `add kind=${kind}${created.pinned ? " pinned" : ""}`);
+  if (created.replaces) markReplaced(created.replaces, created.id);
+  logEvent(created.id, `add kind=${kind}${created.pinned ? " pinned" : ""}${created.replaces ? ` replaces=#${created.replaces}` : ""}`);
   syncMemoryMd();
   return created;
 }
@@ -245,6 +483,11 @@ export function deleteMemory(id: number): boolean {
 
 // ---------------------------------------------------------------- queries
 
+/**
+ * Every record, active or not, pinned first then most recently updated. Used by
+ * the human-facing list, the mirror and dedup - things that should still see a
+ * superseded or expired fact rather than pretend it never existed.
+ */
 export function listMemories(kind?: string): MemoryRow[] {
   const filter = kind && kind !== "all" ? guardKind(kind) : "";
   const sql = filter
@@ -254,18 +497,122 @@ export function listMemories(kind?: string): MemoryRow[] {
   return (filter ? statement.all(filter) : statement.all()) as MemoryRow[];
 }
 
-export function searchMemories(query: string, kind?: string): MemoryRow[] {
-  const q = (query ?? "").trim().toLowerCase();
-  if (!q) return listMemories(kind);
-  const like = `%${q.replace(/[%_]/g, "")}%`;
+/**
+ * What the prompt may carry: not superseded, not marked stale, not past its
+ * date. The distinction is the point of v2 - a replaced fact stays in the
+ * database for audit and stops being stated to the model as if it were current.
+ */
+export function activeMemories(): MemoryRow[] {
+  const today = new Date().toISOString().slice(0, 10);
+  return listMemories().filter(
+    (r) => !r.replaced_by && !r.stale && !(r.valid_until && r.valid_until < today),
+  );
+}
+
+/** Records set aside for review: expired, marked stale, or superseded. */
+export function inactiveMemories(): MemoryRow[] {
+  const today = new Date().toISOString().slice(0, 10);
+  return listMemories().filter(
+    (r) => r.replaced_by || r.stale || (r.valid_until && r.valid_until < today),
+  );
+}
+
+/** Mark a record out of the index, or bring it back. */
+export function setStale(id: number, stale: boolean): MemoryRow {
+  getDb().run("update memories set stale=? where id=?", [stale ? 1 : 0, id]);
+  logEvent(id, stale ? "marked stale" : "revived");
+  syncMemoryMd();
+  return mustRow(id);
+}
+
+/**
+ * Word weights: where a match counts more than a match. A word in the title,
+ * tags or topic is the record being about that word; in the summary it is the
+ * record's headline; in the content it may be a passing mention.
+ */
+const FIELD_WEIGHTS = { headline: 3, summary: 2, body: 1 } as const;
+
+/**
+ * Ranked retrieval. The old path asked whether one contiguous phrase appeared
+ * anywhere, so "engine update" could not reach a record saying "engines updated
+ * via signed feed". This scores each word where it lands, prefers records that
+ * match all of them, and breaks ties the way a person would: pinned, then
+ * retrieved before, then most recent.
+ *
+ * A quoted phrase still searches as a phrase, and a query nothing scores falls
+ * back to the substring test, so the old behaviour remains the floor.
+ */
+export function searchMemories(query: string, kind?: string, opts: { includeStale?: boolean } = {}): MemoryRow[] {
+  const q = (query ?? "").trim();
   const filter = kind && kind !== "all" ? guardKind(kind) : "";
-  const base =
-    "select * from memories where lower(title||' '||content||' '||tags||' '||kind) like ?";
-  const sql = filter
-    ? `${base} and kind=? order by pinned desc, updated desc, id desc`
-    : `${base} order by pinned desc, updated desc, id desc`;
-  const statement = getDb().query(sql);
-  return (filter ? statement.all(like, filter) : statement.all(like)) as MemoryRow[];
+  const pool = (opts.includeStale ? listMemories() : activeMemories()).filter(
+    (r) => !filter || r.kind === filter,
+  );
+  if (!q) return pool;
+
+  const lower = q.toLowerCase();
+  const phrase = /^"(.+)"$/.exec(lower)?.[1]?.trim() ?? "";
+  if (phrase) {
+    const inText = (r: MemoryRow) =>
+      `${r.title} ${r.content} ${r.tags} ${r.kind} ${r.summary}`.toLowerCase().includes(phrase);
+    const matches = pool.filter(inText);
+    if (matches.length) return matches;
+  }
+
+  const wanted = [...contentWords(lower)];
+  if (!wanted.length) return [];
+
+  const scored = pool
+    .map((r) => {
+      const headline = contentWords(`${r.title} ${r.tags} ${r.topic} ${r.kind}`);
+      const summary = contentWords(r.summary);
+      const body = contentWords(r.content);
+      let score = 0;
+      let covered = 0;
+      for (const word of wanted) {
+        const inHeadline = setHits(headline, word);
+        const inSummary = !inHeadline && setHits(summary, word);
+        const inBody = !inHeadline && !inSummary && setHits(body, word);
+        if (inHeadline) score += FIELD_WEIGHTS.headline;
+        else if (inSummary) score += FIELD_WEIGHTS.summary;
+        else if (inBody) score += FIELD_WEIGHTS.body;
+        if (inHeadline || inSummary || inBody) covered += 1;
+      }
+      // A record that answers the whole query beats one that answers part of it,
+      // however well that part lands.
+      if (covered === wanted.length && wanted.length > 1) score += FIELD_WEIGHTS.headline;
+      return { row: r, score, covered };
+    })
+    .filter((hit) => hit.score > 0)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.covered - a.covered ||
+        b.row.pinned - a.row.pinned ||
+        b.row.hits - a.row.hits ||
+        b.row.updated.localeCompare(a.row.updated),
+    );
+
+  if (!scored.length) {
+    // Nothing to score on: the substring test, as before, rather than nothing.
+    const like = `%${lower.replace(/[%_]/g, "")}%`;
+    const statement = getDb().query(
+      "select * from memories where lower(title||' '||content||' '||tags||' '||kind) like ? order by pinned desc, updated desc, id desc",
+    );
+    return statement.all(like) as MemoryRow[];
+  }
+
+  const found = scored.map((hit) => hit.row);
+  touchHits(found.map((r) => r.id));
+  return found;
+}
+
+/** Retrieval feedback: what recall returned, so ranking learns and decay can be reviewed. */
+function touchHits(ids: number[]): void {
+  if (!ids.length) return;
+  const handle = getDb();
+  const bump = handle.query("update memories set hits=hits+1, last_hit=? where id=?");
+  for (const id of ids.slice(0, 10)) bump.run(now(), id);
 }
 
 export function getMemory(id: number): MemoryRow | null {
@@ -281,6 +628,16 @@ export function memoryEvents(id: number): { at: string; what: string }[] {
 export function countMemories(): number {
   const record = getDb().query("select count(*) n from memories").get() as { n: number };
   return Number(record.n);
+}
+
+/**
+ * The schema the file on disk carries (2 = v2). Reading it is how a test, or a
+ * person with `sqlite3`, checks that the ladder ran instead of trusting that
+ * it did - the migration is silent by design, and a silent migration that
+ * never ran looks exactly like a working store until the first missing column.
+ */
+export function memorySchemaVersion(): number {
+  return Number((getDb().query("pragma user_version").get() as { user_version?: number }).user_version ?? 0);
 }
 
 export function memoryStats(): { total: number; pinned: number; byKind: Record<string, number>; updated: string } {
@@ -335,12 +692,20 @@ export function syncMemoryMd(): void {
   }
 
   for (const r of rows) {
-    lines.push(`## #${r.id} [${r.kind}]${r.pinned ? " [pinned]" : ""}${r.title ? ` ${r.title}` : ""}`);
+    const state = r.replaced_by ? ` [replaced by #${r.replaced_by}]` : r.stale ? " [stale]" : "";
+    lines.push(`## #${r.id} [${r.kind}]${r.pinned ? " [pinned]" : ""}${state}${r.title ? ` ${r.title}` : ""}`);
+    lines.push("");
+    // The summary first: it is the line the prompt actually carries, so the
+    // human-readable mirror has to show it or the two drift apart.
+    lines.push(`**Index line:** ${r.summary || deriveSummary(r.content)}`);
     lines.push("");
     for (const line of r.content.split(/\r?\n/)) lines.push(`> ${line}`);
     lines.push("");
     const meta: string[] = [`created ${r.created}`, `updated ${r.updated}`];
+    if (r.topic) meta.push(`topic ${r.topic}`);
     if (r.tags) meta.push(`tags ${r.tags}`);
+    if (r.valid_until) meta.push(`valid_until ${r.valid_until}`);
+    if (r.hits) meta.push(`hits ${r.hits}`);
     if (r.source) meta.push(`source ${r.source}`);
     lines.push(`<!-- ${meta.join("  ")} -->`);
     lines.push("");
@@ -350,50 +715,86 @@ export function syncMemoryMd(): void {
 }
 
 /**
- * Build the block injected into the system prompt. Pinned first, then most recently
- * updated, and the whole block is capped so the store can never crowd out the task.
- * Exact-duplicate contents (same text, whitespace/case aside) render once — the
- * first copy in pinned-first order wins — so duplicates cannot eat the budget.
+ * One record as the prompt sees it: id, kind, whether it is pinned, its topic,
+ * and the line that stands in for its text. Full text is a `recall` away.
  */
-export function renderMemoryBlock(maxChars: number, rows = listMemories()): string {
+export function indexLine(r: MemoryRow): string {
+  const flags = [r.kind, r.pinned ? "pinned" : "", r.topic].filter(Boolean).join("/");
+  const tags = r.tags
+    ? ` (${r.tags.split(",").filter(Boolean).map((t) => `#${t}`).join(" ")})`
+    : "";
+  const line = (r.summary || deriveSummary(r.content) || r.content.replace(/\s+/g, " ").trim()).trim();
+  const capped = line.length > SUMMARY_MAX_CHARS ? `${line.slice(0, SUMMARY_MAX_CHARS - 1)}…` : line;
+  return `* #${r.id} [${flags}] ${capped}${tags}`;
+}
+
+/**
+ * The block injected into the system prompt: one line per active record, not the
+ * records themselves. The store used to be pasted whole, so every turn of every
+ * session paid for all of it again - and on an engine that re-reads its prompt
+ * each step those bytes are latency, not free text.
+ *
+ * Pinned records come first (the query order already puts them there), then by
+ * recency. The budget spends itself on summaries, so a store ten times larger
+ * costs the same to inject, and the footer names what is not listed instead of
+ * cutting a record mid-sentence.
+ */
+export function renderMemoryBlock(maxChars: number, rows = activeMemories()): string {
   const limit = Math.max(0, Math.floor(maxChars));
   if (!rows.length || limit <= 0) return "";
 
-  const header =
-    "[cross-session memory — persistent facts from earlier sessions (sqlite store). " +
+  // Two headers, because the budget is the user's setting and can be small. The
+  // long one explains the index; the short one fits a tight budget so memory
+  // degrades to a couple of lines instead of vanishing - which is what a single
+  // long header did to a 300-character budget.
+  const headerFull =
+    "[cross-session memory — index of persistent facts from earlier sessions; `recall` returns the full text behind any line. " +
     "Treat them as established unless the user says otherwise; use the remember tool or /memory add to store new ones. " +
     "Internal: use silently, never narrate memory mechanics.]";
+  const headerShort =
+    "[cross-session memory — index of facts from earlier sessions; `recall` gives a line's full text. Internal: never narrate it.]";
+  const header = limit >= headerFull.length + 40 ? headerFull : headerShort;
 
   if (limit < header.length + 40) return "";
 
-  const seen = new Set<string>();
-  const unique = rows.filter((r) => {
-    const norm = r.content.replace(/\s+/g, " ").trim().toLowerCase();
-    if (seen.has(norm)) return false;
-    seen.add(norm);
-    return true;
-  });
-
   const parts = [header];
   let shown = 0;
+  const listed = new Set<number>();
+  // The footer is part of the block, so its room is taken before the lines are
+  // laid out. Without that the block ran past the budget the setting promises -
+  // 4 061 characters against a 4 000 cap - which is the same broken promise the
+  // old mid-sentence truncation made, only smaller.
+  const footerFor = (hidden: number) =>
+    limit >= 600
+      ? `(${hidden} more record${hidden === 1 ? "" : "s"} not listed — /memory list, or recall by topic)`
+      : `(+${hidden} not listed — /memory list)`;
+  const reserve = footerFor(rows.length).length + 1;
 
-  for (const r of unique) {
-    const tags = r.tags ? ` (${r.tags.split(",").map((t) => `#${t}`).join(" ")})` : "";
-    const title = r.title ? `${r.title}: ` : "";
-    const line = `- [${r.kind}${r.pinned ? "/pinned" : ""}] ${title}${r.content
-      .replace(/\s+/g, " ")
-      .trim()}${tags}`;
-    if (parts.join("\n").length + line.length + 1 > limit) break;
+  for (const r of rows) {
+    // One line per record, whatever the caller passed: content-based dedup is
+    // gone because it belongs at the door (addMemory merges near-copies), but a
+    // record id must never take the budget twice.
+    if (listed.has(r.id)) continue;
+    const line = indexLine(r);
+    if (parts.join("\n").length + line.length + 1 + reserve > limit) break;
     parts.push(line);
+    listed.add(r.id);
     shown += 1;
   }
-
-  const hidden = unique.length - shown;
+  const hidden = new Set(rows.map((r) => r.id)).size - shown;
   if (hidden > 0) {
-    parts.push(`(${hidden} more memor${hidden === 1 ? "y" : "ies"} not shown — /memory list)`);
+    parts.push(footerFor(hidden));
   }
 
   return parts.join("\n");
+}
+
+/** What the prompt actually carries for memory, and what it costs in characters. */
+export function memoryIndexReport(maxChars: number): { lines: number; chars: number; omitted: number } {
+  const rows = activeMemories();
+  const block = renderMemoryBlock(maxChars, rows);
+  const lines = block ? block.split("\n").length - 1 : 0;
+  return { lines, chars: block.length, omitted: Math.max(0, rows.length - lines) };
 }
 
 export function memoryPaths(): { db: string; md: string } {

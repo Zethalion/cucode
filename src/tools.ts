@@ -195,7 +195,12 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "remember",
       description:
-        "Save a durable fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db), injected into future sessions' system prompts. Do not store anything the repo already records.",
+        "Save a durable fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db). " +
+        "Future sessions carry ONE index line per record - the id, kind, topic and your summary - and use `recall` " +
+        "to read the full text, so write the first sentence to stand alone as that line: the rest is kept, not " +
+        "shown. A near-duplicate of an existing record merges into it instead of being filed twice, and naming " +
+        "`replaces` retires an older fact (it stays for audit, out of the index). Do not store anything the repo " +
+        "already records.",
       parameters: {
         type: "object",
         properties: {
@@ -207,7 +212,23 @@ export const TOOL_DEFINITIONS = [
           },
           title: { type: "string", description: "Short label for the memory. Optional." },
           tags: { type: "string", description: "Comma-separated tags, e.g. build,test. Optional." },
-          pin: { type: "boolean", description: "Pin so it is always injected first. Default false." },
+          pin: { type: "boolean", description: "Pin so it is always listed first. Default false." },
+          summary: {
+            type: "string",
+            description: "The index line (120 chars). Derived from the first sentence when omitted.",
+          },
+          topic: {
+            type: "string",
+            description: "Grouping key for the index. Defaults to the first tag.",
+          },
+          replaces: {
+            type: "integer",
+            description: "Id of a record this one supersedes; it stops being injected, both stay on disk.",
+          },
+          valid_until: {
+            type: "string",
+            description: "ISO date this fact stops being carried (engine versions, ports, served model ids).",
+          },
         },
         required: ["content"],
       },
@@ -218,7 +239,9 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "recall",
       description:
-        "Search the cross-session memory store for older records; the most relevant ones are already in the system prompt.",
+        "Read the cross-session memory store: the system prompt carries only one index line per record, so this " +
+        "is where the full text lives. Search words are ranked by where they match (title, tags and topic first, " +
+        "then the summary, then the body), so a query in different words still reaches the record.",
       parameters: {
         type: "object",
         properties: {
@@ -227,6 +250,11 @@ export const TOOL_DEFINITIONS = [
             type: "string",
             enum: ["note", "preference", "decision", "fact", "reference", "all"],
             description: "Limit to one kind. Default all.",
+          },
+          topic: { type: "string", description: "Limit to one topic, e.g. strata. Optional." },
+          include_stale: {
+            type: "boolean",
+            description: "Include superseded, expired and set-aside records. Default false.",
           },
           limit: { type: "integer", description: "Maximum matches to return. Default 10." },
         },
@@ -717,14 +745,25 @@ export async function runTool(
     case "remember": {
       const content = String(args.content ?? "").trim();
       if (!content) throw new Error("remember requires content");
+      const replaces = Number(args.replaces ?? 0);
       const saved = addMemory({
         content,
         kind: String(args.kind ?? "note"),
         title: String(args.title ?? ""),
         tags: String(args.tags ?? ""),
         pin: Boolean(args.pin),
+        summary: String(args.summary ?? ""),
+        topic: String(args.topic ?? ""),
+        replaces: Number.isInteger(replaces) && replaces > 0 ? replaces : undefined,
+        validUntil: String(args.valid_until ?? ""),
       });
-      return `Saved memory #${saved.id} [${saved.kind}]${saved.pinned ? " pinned" : ""}: ${saved.content}`;
+      // A write that landed on an existing row is a merge, and saying so is how
+      // the model stops filing the same fact a third time.
+      const merged = saved.created !== saved.updated;
+      return (
+        `${merged ? "Merged into" : "Saved"} memory #${saved.id} [${saved.kind}]` +
+        `${saved.pinned ? " pinned" : ""}${saved.replaces ? ` (replaces #${saved.replaces})` : ""}: ${saved.summary}`
+      );
     }
 
     case "recall": {
@@ -734,14 +773,21 @@ export async function runTool(
         throw new Error(`recall: bad kind "${kind}". use: ${MEMORY_KINDS.join("|")}|all`);
       }
       const limit = Math.min(Math.max(1, Number(args.limit ?? 10)), 50);
-      const matches = searchMemories(query, kind).slice(0, limit);
+      const topic = String(args.topic ?? "").trim().toLowerCase();
+      const matches = searchMemories(query, kind, { includeStale: Boolean(args.include_stale) })
+        .filter((m) => !topic || m.topic === topic)
+        .slice(0, limit);
       if (!matches.length) return `(no memories matching "${query}")`;
+      // The prompt carries one line per record, so this is where the text is:
+      // full content, plus the provenance that says whether to trust it.
       return truncate(
         matches
           .map(
             (m) =>
-              `#${m.id} [${m.kind}]${m.pinned ? " pinned" : ""} ${m.title ? `${m.title}: ` : ""}${m.content}` +
-              `${m.tags ? ` (${m.tags})` : ""}  updated ${m.updated}`,
+              `#${m.id} [${m.kind}]${m.pinned ? " pinned" : ""}${m.stale ? " stale" : ""}${m.replaced_by ? ` replaced by #${m.replaced_by}` : ""} ` +
+              `${m.title ? `${m.title}: ` : ""}${m.content}` +
+              `${m.tags ? ` (${m.tags})` : ""}  topic ${m.topic || "-"}  updated ${m.updated}` +
+              `${m.valid_until ? `  valid until ${m.valid_until}` : ""}  retrieved ${m.hits}×`,
           )
           .join("\n"),
         outputLimit,

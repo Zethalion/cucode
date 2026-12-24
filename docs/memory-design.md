@@ -4,6 +4,12 @@ Design notes for improving cross-session memory. The current store
 (`src/memory.ts`, `~/.cucode/memory.db`, mirrored to `MEMORY.md`) stays; this
 document says what to add to it, what to change around it, and why.
 
+**Status, 2026-12-24: stages 1-4 are built** — summary column and index-only
+injection, ranked word search with retrieval feedback, replacement and expiry
+with stale marking, and merge-on-write. Not built: links, the review list, and
+embedding search (tier 1 below), which stays an upgrade rather than a
+requirement. `docs/memory.md` describes the behaviour as it now runs.
+
 Measured starting point, this machine: 178 records, 5 pinned, the injected
 block bounded by `config.memoryMaxChars`, retrieval by one substring test.
 

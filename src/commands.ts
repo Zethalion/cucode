@@ -12,7 +12,7 @@ import { CONFIG_FILE, configFileProblem, loadConfig, projectConfigFile, saveConf
 import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
 import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines, clearActionLog, clearDebugLog, debugCall, debugLines } from "./debug";
 import { McpServerConfig } from "./mcp";
-import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, addMemory, countMemories, deleteMemory, getMemory, listMemories, memoryEvents, memoryPaths, memoryStats, noteMemory, parseMemoryArgs, searchMemories, setMemorySource, setPinned, syncMemoryMd, updateMemory } from "./memory";
+import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
 import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
 import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
 import { openUndoPopup, performUndo, resumeSession, setFileIndex } from "./pickers";
@@ -1034,14 +1034,19 @@ export function handleSlash(line: string): void {
           "Usage: /memory [command]",
           "  (none)                summary and paths",
           "  manage                open the memory manager popup",
+          "  index               what the prompt carries: the index lines and their cost",
           "  list [kind]           list memories (newest/pinned first)",
           "  show <id>             show one memory with its history",
-          '  add "<text>" [--kind=note|preference|decision|fact|reference] [--title=] [--tags=a,b] [--pin]',
+          '  add "<text>" [--kind=note|preference|decision|fact|reference] [--title=] [--tags=a,b]',
+          '                        [--summary=] [--topic=] [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]',
           '  note <id> "<text>"    append a line to a memory',
           "  set <id> field=value  edit kind|title|content|tags|source|pinned",
-          "  pin <id> | unpin <id> keep a memory at the top of the injected block",
+          "  pin <id> | unpin <id> keep a memory at the top of the injected index",
           "  del <id>              delete a memory",
           "  search <text>         search every memory, all kinds",
+          "  stale                 records set aside: expired, marked, or superseded",
+          "  revive <id>           carry a set-aside record again",
+          '  replace <id> "<text>"  retire a fact; it stays on disk for audit',
           "  stats | path | export regenerate MEMORY.md",
           "  on | off              include memory in the system prompt",
           "  limit <chars>         injection budget",
@@ -1118,6 +1123,97 @@ export function handleSlash(line: string): void {
         return;
       }
 
+      if (sub === "index") {
+        // What the prompt actually pays for memory, in the same terms the
+        // setting is written in: lines, characters, and what did not fit.
+        const report = memoryIndexReport(config.memoryMaxChars);
+        info(
+          [
+            `the prompt carries ${report.lines} index line(s), ${report.chars} of ${config.memoryMaxChars} chars; ` +
+              `${activeMemories().length} of ${countMemories()} records are active (schema v${memorySchemaVersion()}, ` +
+              `injection ${config.memoryEnabled ? "on" : "off"}).`,
+            "",
+            renderMemoryBlock(config.memoryMaxChars) ||
+              "(nothing injected: memory is off, the budget is too small, or the store is empty)",
+          ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "stale") {
+        const rows = inactiveMemories();
+        info(
+          rows.length
+            ? [
+                `${rows.length} record(s) set aside - on disk, not in the prompt:`,
+                ...rows
+                  .slice(0, 30)
+                  .map(
+                    (r) =>
+                      `  #${String(r.id).padEnd(4)} ${r.kind.padEnd(11)} ${(r.summary || r.content).replace(/\s+/g, " ").slice(0, 90)}`,
+                  ),
+                rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
+                "  /memory revive <id> carries one again",
+              ]
+                .filter(Boolean)
+                .join("\n")
+            : "Nothing set aside: no expired, marked or superseded records.",
+        );
+        return;
+      }
+
+      if (sub === "revive") {
+        const id = Number(arg);
+        if (!Number.isInteger(id) || id <= 0) {
+          info("Usage: /memory revive <id>");
+          return;
+        }
+        try {
+          const revived = setStale(id, false);
+          memoryChanged("revive", { id });
+          const today = new Date().toISOString().slice(0, 10);
+          info(
+            revived.valid_until && revived.valid_until < today
+              ? `Memory #${id} is no longer marked stale, but its date (${revived.valid_until}) has passed: clear the date too and it is carried again.`
+              : `Memory #${id} is carried again.`,
+          );
+        } catch (error) {
+          info(`memory: ${(error as Error).message}`);
+        }
+        return;
+      }
+
+      if (sub === "replace") {
+        const match = /^(\d+)\s+([\s\S]+)$/.exec(arg);
+        if (!match) {
+          info('Usage: /memory replace <id> "<new text>"');
+          return;
+        }
+        const oldId = Number(match[1]);
+        const previous = getMemory(oldId);
+        if (!previous) {
+          info(`No memory #${oldId}.`);
+          return;
+        }
+        try {
+          const parsed = parseMemoryArgs(match[2]);
+          const saved = addMemory({
+            content: parsed.text,
+            kind: parsed.flags.kind ?? previous.kind,
+            title: parsed.flags.title ?? previous.title,
+            tags: parsed.flags.tags ?? previous.tags,
+            source: parsed.flags.source ?? previous.source,
+            pin: previous.pinned === 1 || parsed.pin,
+            replaces: oldId,
+          });
+          memoryChanged("replace", { id: saved.id, replaces: oldId });
+          info(`Memory #${oldId} replaced by #${saved.id}; #${oldId} stays on disk for audit.`);
+        } catch (error) {
+          info(`memory: ${(error as Error).message}`);
+        }
+        return;
+      }
+
       if (sub === "show") {
         const id = Number(arg);
         if (!Number.isInteger(id) || id <= 0) {
@@ -1132,12 +1228,15 @@ export function handleSlash(line: string): void {
         const events = memoryEvents(id);
         info(
           [
-            `#${found.id}  [${found.kind}]${found.pinned ? "  pinned" : ""}`,
+            `#${found.id}  [${found.kind}]${found.pinned ? "  pinned" : ""}${found.stale ? "  stale" : ""}${found.replaced_by ? `  replaced by #${found.replaced_by}` : ""}`,
             found.title ? `title  : ${found.title}` : "",
+            `index  : ${found.summary || "(derived at render time)"}`,
             `content: ${found.content}`,
+            found.topic ? `topic  : ${found.topic}` : "",
             found.tags ? `tags   : ${found.tags}` : "",
             found.source ? `source : ${found.source}` : "",
             `created: ${found.created}   updated: ${found.updated}`,
+            `${found.valid_until ? `valid until ${found.valid_until}   ` : ""}retrieved ${found.hits}×${found.last_hit ? ` (last ${found.last_hit})` : ""}`,
             events.length ? "history:" : "",
             ...events.map((e) => `  ${e.at}  ${e.what}`),
           ]
@@ -1150,10 +1249,11 @@ export function handleSlash(line: string): void {
       if (sub === "add") {
         const parsed = parseMemoryArgs(arg);
         if (!parsed.text.trim()) {
-          info('Usage: /memory add "<text>" [--kind=...] [--title=...] [--tags=a,b] [--pin]');
+          info('Usage: /memory add "<text>" [--kind=...] [--title=...] [--tags=a,b] [--summary=] [--topic=] [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]');
           return;
         }
         try {
+          const replaces = Number(parsed.flags.replaces ?? 0);
           const saved = addMemory({
             content: parsed.text,
             kind: parsed.flags.kind,
@@ -1161,12 +1261,19 @@ export function handleSlash(line: string): void {
             tags: parsed.flags.tags,
             source: parsed.flags.source,
             pin: parsed.pin,
+            summary: parsed.flags.summary,
+            topic: parsed.flags.topic,
+            validUntil: parsed.flags.valid_until ?? "",
+            replaces: Number.isInteger(replaces) && replaces > 0 ? replaces : undefined,
           });
           memoryChanged("add", { id: saved.id, kind: saved.kind });
           // Keep it out of the frozen block; land the notice at the end of
           // the chat so the model still sees it on the next request.
           memorySavedThisSession(state, saved);
-          info(`Saved memory #${saved.id} [${saved.kind}]${saved.pinned ? " pinned" : ""}.`);
+          info(
+            `${saved.created !== saved.updated ? "Merged into" : "Saved"} memory #${saved.id} [${saved.kind}]` +
+              `${saved.pinned ? " pinned" : ""}: ${saved.summary}`,
+          );
         } catch (error) {
           info(`memory: ${(error as Error).message}`);
         }

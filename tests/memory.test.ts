@@ -103,8 +103,8 @@ describe("cross-session memory store", () => {
     }
 
     const block = memory.renderMemoryBlock(300);
-    expect(block.length).toBeLessThanOrEqual(300 + 80);
-    expect(block).toMatch(/more memor|y not shown/);
+    expect(block.length).toBeLessThanOrEqual(300);
+    expect(block).toContain("not listed");
     expect(memory.renderMemoryBlock(0)).toBe("");
     expect(memory.renderMemoryBlock(10)).toBe("");
   });
@@ -134,6 +134,159 @@ describe("cross-session memory store", () => {
     expect(parsed.flags.title).toBe("My title");
     expect(parsed.pin).toBe(true);
     expect(memory.tokenize('one "two three" four')).toEqual(["one", "two three", "four"]);
+  });
+});
+
+describe("memory v2: the index goes into the prompt, the text stays on disk", () => {
+  test("the file on disk was migrated to v2", () => {
+    // This sandbox database was created from the v1 schema by this very module,
+    // so a 2 here is the ladder having run - not a claim that it did.
+    expect(memory.memorySchemaVersion()).toBe(2);
+  });
+
+  test("a record is summarised once, when it is written", () => {
+    const body =
+      "Strata engines were updated from the signed feed. " +
+      "Detail that keeps going well past what an index line should ever carry, because the body stays on disk. " +
+      "And a second sentence nobody puts in the prompt.";
+    const saved = memory.addMemory({ content: body, kind: "decision", tags: "strata,engines" });
+    expect(saved.summary).toBe("Strata engines were updated from the signed feed.");
+    expect(saved.topic).toBe("strata");
+    expect(saved.words).toBeGreaterThan(20);
+  });
+
+  test("the prompt carries a line, not the record", () => {
+    const saved = memory.addMemory({
+      content:
+        "Glimmer re-reads its whole prompt every turn. Keep the resident prompt short, because those bytes are paid again per step.",
+      kind: "fact",
+      tags: "glimmer",
+    });
+    const block = memory.renderMemoryBlock(4000);
+    expect(block).toContain(`* #${saved.id} [fact/glimmer] Glimmer re-reads its whole prompt every turn.`);
+    expect(block).not.toContain("paid again per step");
+    // The header tells the model where the text went, or the index is a riddle.
+    expect(block).toContain("recall");
+  });
+
+  test("search reaches a record written in different words", () => {
+    const saved = memory.addMemory({
+      content: "Strata engines updated via the signed feed, sequence 162.",
+      kind: "note",
+      tags: "strata-update",
+    });
+    const hits = memory.searchMemories("engine update");
+    expect(hits.some((r) => r.id === saved.id)).toBe(true);
+    // Retrieval is feedback: the record that answered is worth more next time.
+    expect(Number(memory.getMemory(saved.id)?.hits)).toBeGreaterThan(0);
+  });
+
+  test("a near-copy merges into the record it repeats", () => {
+    const before = memory.countMemories();
+    const first = memory.addMemory({
+      content: "Strata Control build 0.1.90 installs into the terminal folder",
+      kind: "decision",
+      tags: "control",
+    });
+    const again = memory.addMemory({
+      content: "Strata Control build 0.1.90 installs into the terminal folder on 2026-12-22",
+      kind: "decision",
+      tags: "control",
+    });
+    expect(again.id).toBe(first.id);
+    expect(memory.countMemories()).toBe(before + 1);
+    expect(memory.getMemory(first.id)?.content).toContain("2026-12-22");
+  });
+
+  test("two different facts under one tag stay two records", () => {
+    const before = memory.countMemories();
+    memory.addMemory({ content: "The VRAM reserve on this card is 1536 MiB", kind: "fact", tags: "strata-hardware" });
+    memory.addMemory({
+      content: "The expert cache shrinks itself when the card is nearly full",
+      kind: "fact",
+      tags: "strata-hardware",
+    });
+    expect(memory.countMemories()).toBe(before + 2);
+  });
+
+  test("replacing a fact keeps the old row and drops it from the index", () => {
+    const old = memory.addMemory({
+      content: "The served model id was qwen37-next-legacy on port 8080",
+      kind: "fact",
+      tags: "served-model",
+    });
+    const next = memory.addMemory({
+      content: "The served model id is qwen38-flash-next-524k after the reload",
+      kind: "fact",
+      tags: "served-model",
+      replaces: old.id,
+    });
+    expect(memory.getMemory(old.id)?.replaced_by).toBe(next.id);
+    // Audit keeps the history; the prompt stops repeating a fact that is over.
+    expect(memory.listMemories().some((r) => r.id === old.id)).toBe(true);
+    expect(memory.activeMemories().some((r) => r.id === old.id)).toBe(false);
+    const block = memory.renderMemoryBlock(8000);
+    expect(block).not.toContain(`* #${old.id} `);
+    expect(block).toContain(`* #${next.id} `);
+  });
+
+  test("an expired fact leaves the index and stays in the store", () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const doomed = memory.addMemory({
+      content: "The engine build was 0.1.84 until the reload happened",
+      kind: "fact",
+      tags: "temporal",
+      validUntil: yesterday,
+    });
+    expect(memory.activeMemories().some((r) => r.id === doomed.id)).toBe(false);
+    expect(memory.inactiveMemories().some((r) => r.id === doomed.id)).toBe(true);
+    expect(memory.renderMemoryBlock(8000)).not.toContain(`* #${doomed.id} `);
+    expect(memory.getMemory(doomed.id)).not.toBeNull();
+  });
+
+  test("a date in the future keeps the record carried", () => {
+    const nextYear = new Date(Date.now() + 31_536_000_000).toISOString().slice(0, 10);
+    const live = memory.addMemory({
+      content: "This fact stays carried well into next year, by its own date",
+      kind: "fact",
+      tags: "temporal-later",
+      validUntil: nextYear,
+    });
+    expect(memory.activeMemories().some((r) => r.id === live.id)).toBe(true);
+  });
+
+  test("a record can be set aside and brought back", () => {
+    const marked = memory.addMemory({ content: "Review me later, this one is set aside", kind: "note", tags: "review" });
+    memory.setStale(marked.id, true);
+    expect(memory.activeMemories().some((r) => r.id === marked.id)).toBe(false);
+    memory.setStale(marked.id, false);
+    expect(memory.activeMemories().some((r) => r.id === marked.id)).toBe(true);
+  });
+
+  test("the human-readable mirror shows the line the prompt carries", () => {
+    memory.addMemory({ content: "Mirror me: the first sentence stays visible. The rest is body.", kind: "note", tags: "mirror" });
+    memory.syncMemoryMd();
+    // Read the path the module itself resolved, not a guess at it: the store is
+    // opened once per process, so the mirror is wherever it says it is.
+    const md = readFileSync(memory.memoryPaths().md, "utf8");
+    expect(md).toContain("**Index line:** Mirror me: the first sentence stays visible.");
+  });
+
+  test("the block never exceeds the budget, footer included", () => {
+    // The budget is a setting the person chose; a block that runs over it is a
+    // promise broken by a few dozen characters.
+    for (const budget of [300, 400, 1000, 4000]) {
+      const block = memory.renderMemoryBlock(budget);
+      expect(block.length).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  test("the index report says what the prompt pays", () => {
+    const report = memory.memoryIndexReport(4000);
+    expect(report.lines).toBeGreaterThan(0);
+    expect(report.chars).toBeGreaterThan(0);
+    expect(report.chars).toBeLessThanOrEqual(4000);
+    expect(report.omitted).toBeGreaterThanOrEqual(0);
   });
 });
 
