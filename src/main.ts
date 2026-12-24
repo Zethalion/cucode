@@ -107,6 +107,7 @@ import {
   type SessionRecord,
 } from "./session";
 import { startWebServer } from "./web";
+import { startAcpServer } from "./acp";
 import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
 import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection } from "./input";
@@ -1030,7 +1031,9 @@ export function start(): void {
   // been recorded: a config that already carries a profile-bearing model id
   // (hand-set, or finalized before the profile existed) otherwise runs with
   // generic sampling forever, since the adopt path never fires for it.
-  autoBindProfile();
+  // ACP owns stdout from process start; the TUI profile notice would otherwise
+  // render a frame before the first JSON-RPC response.
+  if (process.argv[2] !== "acp") autoBindProfile();
 
   if (process.argv[2] === "web") {
     const args = process.argv.slice(3);
@@ -1044,6 +1047,12 @@ export function start(): void {
   if (hasVersionFlag()) {
     process.stdout.write(`cucode ${appVersion()}\n`);
     setTimeout(() => process.exit(0), 150);
+    return;
+  }
+  // `cucode acp`: a headless Agent Client Protocol stdio agent. The editor
+  // owns the process and speaks newline-delimited JSON-RPC on stdin/stdout.
+  if (process.argv[2] === "acp") {
+    startAcpServer({ config });
     return;
   }
 

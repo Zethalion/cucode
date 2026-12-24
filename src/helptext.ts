@@ -13,6 +13,7 @@ export const USAGE = [
   "  -h, --help                   show this help and exit",
   "  -v, --version                print the version and exit",
   "  web [port] [--no-open]       serve the browser UI (default port 13370, opens a browser)",
+  "  acp                          serve the Agent Client Protocol over stdio",
   "",
   "A bare prompt seeds the input box at launch; press Enter to send it.",
   "",

@@ -8,7 +8,7 @@ import { handleSlash } from "./commands";
 import { completeSlashCommand, handlePromptKey, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { config } from "./config";
 import { debugCall } from "./debug";
-import { handleMouse, handleShellPickKey, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick } from "./input";
+import { handleMouse, handleShellPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick } from "./input";
 import { Key } from "./keys";
 import { handleMemoryKey, handleMenuKey, openMenu } from "./menu";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
@@ -22,6 +22,15 @@ import { info, quit, setCursorBlink } from "./main";
 
 
 export function handleKey(key: Key): void {
+  // Raw Ctrl-V is a request to read the clipboard. Bracketed paste arrives
+  // directly as a `paste` key and follows the same insertion path below.
+  if (key.kind === "ctrl-v") {
+    void readFromClipboard().then((text) => {
+      if (text !== null) handleKey({ kind: "paste", text });
+    }).catch(() => {});
+    return;
+  }
+
   // Mouse traffic (wheel, clicks, drag motion) must NOT disarm a pending ESC
   // interrupt: brushing the touchpad between the two ESC presses silently
   // reset the arm, so the second ESC only re-armed instead of aborting. Only

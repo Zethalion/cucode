@@ -135,6 +135,7 @@ transcript, and `Ctrl-C` interrupts or quits.
 | File and shell tools, `@` attachments and the match popup | [Tools and files](docs/tools-and-files.md) |
 | Pictures shown in the terminal (kitty, Sixel or truecolor half-blocks) with zoom and click-to-recheck, and on-the-fly image compression on the way to the model | [Tools and files](docs/tools-and-files.md) |
 | TUI plus a browser app on your own machine: `cucode web`, live two-way config sync | [Web UI](docs/web.md) |
+| Editor integration through the Agent Client Protocol: `cucode acp` over stdio | [Agent Client Protocol](docs/acp.md) |
 | Config menu, `config.json`, environment overrides, guardrails | [Configuration](docs/configuration.md) |
 | Turn loop, reasoning policy, compaction, DSML leak guard | [Context and compaction](docs/context-and-compaction.md) |
 | Action log and debug channels | [Logging](docs/logging.md) |

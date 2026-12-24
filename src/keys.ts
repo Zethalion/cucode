@@ -25,6 +25,7 @@ export type Key =
   | { kind: "ctrl-r" }
   | { kind: "ctrl-a" }
   | { kind: "ctrl-s" }
+  | { kind: "ctrl-v" }
   | { kind: "paste"; text: string }
   | {
       kind: "mouse";
@@ -117,6 +118,7 @@ export function decodeKeys(text: string): Key[] {
             else if (code === "99" && mask & 4) keys.push({ kind: "ctrl-c" });
             else if (code === "100" && mask & 4) keys.push({ kind: "ctrl-d" });
             else if (code === "114" && mask & 4) keys.push({ kind: "ctrl-r" });
+            else if (code === "118" && mask & 4) keys.push({ kind: "ctrl-v" });
           }
           // Ctrl variants (xterm sends CSI 1;5~/4;5~, Windows Terminal sends
           // CSI 1;5H/1;5F): scroll the chat instead of moving the input caret.
@@ -199,6 +201,11 @@ export function decodeKeys(text: string): Key[] {
     }
     if (ch === "\x13") {
       keys.push({ kind: "ctrl-s" });
+      i += 1;
+      continue;
+    }
+    if (ch === "\x16") {
+      keys.push({ kind: "ctrl-v" });
       i += 1;
       continue;
     }

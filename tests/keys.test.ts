@@ -94,6 +94,11 @@ describe("decodeKeys bracketed paste", () => {
   });
 });
 
+test("Ctrl-V decodes in raw and CSI-u forms", () => {
+  expect(decodeKeys("\x16")).toEqual([{ kind: "ctrl-v" }]);
+  expect(decodeKeys("\x1b[118;5u")).toEqual([{ kind: "ctrl-v" }]);
+});
+
 test("bare control bytes: CR submits, LF is the newline, CRLF is one Enter", () => {
   expect(decodeKeys("\r")).toEqual([{ kind: "enter" }]);
   expect(decodeKeys("\n")).toEqual([{ kind: "shift-enter" }]);

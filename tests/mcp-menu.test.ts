@@ -3,7 +3,9 @@ import { config } from "../src/main";
 import { state } from "../src/sessions";
 import { McpConnection } from "../src/mcp";
 import { renderScreen } from "../src/ui";
-import { closeMcpForm, handleMcpMenuKey, handleMenuKey, mcpConns, MCP_ADD_TEMPLATE, mcpMenuFields, mcpToolDefs, openMcpForm, parseMcpEntry, saveMcpForm, syncMcpForm } from "../src/menu";
+import { closeMcpForm, handleMcpMenuKey, handleMenuKey, mcpConns, MCP_ADD_TEMPLATE, mcpMenuFields, mcpToolDefs, openMcpForm, openMcpManage, parseMcpEntry, saveMcpForm, syncMcpForm } from "../src/menu";
+import { handleMouse } from "../src/input";
+import { clickRegions } from "../src/render";
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
@@ -356,6 +358,38 @@ describe("mcp management submenu", () => {
         state.mcpForm = savedForm;
         state.mcpToolsFor = savedView;
         state.mcpManageFor = null;
+      }
+    });
+  });
+
+  test("clicking edit settings opens the settings form", () => {
+    const savedMenu = fakeMenu([]);
+    const savedView = state.mcpToolsFor;
+    const savedForm = state.mcpForm;
+    const savedManage = state.mcpManageFor;
+    withConfig({ mcpServers: demoServers }, () => {
+      try {
+        state.mcpForm = null;
+        state.mcpToolsFor = null;
+        state.mcpManageFor = null;
+        openMcpManage("demo");
+        const editIndex = state.menu!.groups[0].fields.findIndex((f) => f.action === "mcpEditOne");
+        const region = clickRegions.find((r) => r.menuGroup === 0 && r.menuField === editIndex);
+        expect(region).toBeTruthy();
+        handleMouse({
+          kind: "mouse",
+          button: 0,
+          x: region!.xStart ?? 1,
+          y: region!.start,
+          press: true,
+          motion: false,
+        });
+        expect((state.mcpForm as any)?.editing).toBe("demo");
+      } finally {
+        state.mcpForm = savedForm;
+        state.mcpToolsFor = savedView;
+        state.mcpManageFor = savedManage;
+        state.menu = savedMenu;
       }
     });
   });

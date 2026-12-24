@@ -26,6 +26,9 @@ export interface McpServerConfig {
   url?: string;
   /** http(s): extra request headers (auth tokens and the like). */
   headers?: Record<string, string>;
+  /** ACP sessions can supply their own workspace and environment. */
+  cwd?: string;
+  env?: Record<string, string>;
   enabled: boolean;
 }
 
@@ -254,6 +257,8 @@ export async function connectMcpServer(config: McpServerConfig): Promise<McpConn
         stdin: "pipe",
         stdout: "pipe",
         stderr: "ignore",
+        cwd: config.cwd,
+        env: config.env ? { ...process.env, ...config.env } : process.env,
       });
       void readStdio(conn);
     } else if (!config.url) {

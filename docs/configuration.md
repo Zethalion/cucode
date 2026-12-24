@@ -13,7 +13,9 @@ to four lines (a validation error temporarily replaces the hint, in red).
 Boolean and choice settings are **clickable switches**, a `●`/`○` pill shows
 the current state, and `Space` or a click on the row flips it (the change is
 kept on `Enter`, like every other edit). The remaining fields are edited as
-text. Submenus and their fields:
+text. Bracketed paste and `Ctrl-V` insert clipboard text into these fields and
+into the MCP and memory edit forms; pasted line breaks become spaces in the
+single-line rows. Submenus and their fields:
 
 - **Connection**: Provider URL, API key (optional), Model
 - **Files**: Save location (`global` / `local`, the file your changes are

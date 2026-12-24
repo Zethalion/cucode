@@ -35,7 +35,7 @@ import { MEMORY_KINDS, MemoryRow, addMemory, deleteMemory, listMemories, setPinn
 import { cols, drawNow, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
 import { startContextDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
-import { setAmbiguousWide } from "./text";
+import { setAmbiguousWide, stripControls } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
 import type { AgentMode } from "./mode";
 import { MemoryManagerState, MenuField, McpFormState, McpFormValues, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
@@ -714,6 +714,14 @@ export function closeMcpTools(): void {
  * key belongs to the generic handler, so navigation and typing keep working.
  */
 export function handleMcpMenuKey(key: Key, selected: MenuField): boolean {
+  if (key.kind === "paste" && state.mcpForm) {
+    if (!selected.readonly && !selected.cycle && !selected.action) {
+      selected.value += menuPasteText(key.text);
+      const menu = state.menu;
+      if (menu) menu.notice = "";
+      return true;
+    }
+  }
   if (key.kind !== "char") return false;
   const ch = key.ch.toLowerCase();
   // The add/edit form: Space runs the save and back rows, and switches the
@@ -1543,6 +1551,13 @@ export function runMemoryAction(action: "new" | "edit" | "del" | "pin" | "close"
   }
 }
 
+/** Config forms are single-line editors; keep pasted text on one row. */
+function menuPasteText(text: string): string {
+  return stripControls(text.replace(/\r\n?/g, "\n"))
+    .replace(/\n+$/, "")
+    .replace(/\n/g, " ");
+}
+
 export function handleMemoryKey(key: Key): void {
   const mm = state.memoryPopup;
   if (!mm) return;
@@ -1576,6 +1591,15 @@ export function handleMemoryKey(key: Key): void {
       const kinds: readonly string[] = MEMORY_KINDS;
       const at = Math.max(0, kinds.indexOf(mm.editKind));
       mm.editKind = kinds[(at + (key.kind === "right" ? 1 : kinds.length - 1)) % kinds.length];
+      drawNow();
+      return;
+    }
+    if (key.kind === "paste") {
+      const pasted = menuPasteText(key.text);
+      if (mm.editField === 1) mm.editTitle += pasted;
+      else if (mm.editField === 2) mm.editContent += pasted;
+      else if (mm.editField === 3) mm.editTags += pasted;
+      mm.notice = "";
       drawNow();
       return;
     }
@@ -2148,7 +2172,19 @@ export function handleMenuKey(key: Key): void {
   // (pre-selected for copy/paste) instead of editing inline in the row.
   if (field.key === "systemPrompt") {
     if (key.kind === "char" && key.ch === " ") openPromptEditor();
-    else {
+    else if (key.kind === "paste") {
+      // The editor opens with the old value selected, so paste replaces it
+      // just like typing or a bracketed paste inside the editor itself.
+      openPromptEditor();
+      const ed = state.promptEdit;
+      if (ed) {
+        ed.text = stripControls(key.text.replace(/\r\n?/g, "\n"));
+        ed.caret = ed.text.length;
+        ed.anchor = null;
+      }
+      menu.notice = "";
+      drawNow();
+    } else {
       menu.notice = "Space or click opens the prompt editor.";
       drawNow();
     }
@@ -2170,6 +2206,10 @@ export function handleMenuKey(key: Key): void {
 
   if (key.kind === "backspace") {
     field.value = field.value.slice(0, -1);
+    menu.notice = "";
+    drawNow();
+  } else if (key.kind === "paste") {
+    field.value += menuPasteText(key.text);
     menu.notice = "";
     drawNow();
   } else if (key.kind === "char") {

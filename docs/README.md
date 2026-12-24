@@ -7,6 +7,7 @@ the quick start and this index.
 | ------- | -------------- |
 | [Getting started](getting-started.md) | Requirements, running cucode, the Windows launcher, provider and model defaults |
 | [Web UI](web.md) | Running the same agent in a browser tab, `cucode web`, live two-way config sync |
+| [Agent Client Protocol](acp.md) | Headless ACP stdio agent mode for editors, sessions, streaming, tools and cancellation |
 | [Keys and input](keys-and-input.md) | Keyboard map, the multi-line input box, prompt history, Tab completion |
 | [Transcript and scrolling](transcript.md) | Scrolling, the scrollbar, message queue, status row, Markdown rendering, collapsed file reads |
 | [Slash commands](slash-commands.md) | Every `/` command with its arguments |

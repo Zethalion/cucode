@@ -9,7 +9,7 @@ import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
-import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, openMemoryManager, openMcpForm, openMcpManage, openMenu, openPromptEditor, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
+import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
 import { acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
@@ -305,6 +305,10 @@ export function handleMouse(key: {
         }
       } else if (clicked?.action === "memory") openMemoryManager();
       else if (clicked?.action === "mcpAdd") openMcpForm(null);
+      else if (clicked?.action === "mcpEditOne") openMcpForm(clicked.payload ?? state.mcpManageFor ?? "");
+      else if (clicked?.action === "mcpReconnectOne") menu.notice = reconnectMcpServer(clicked.payload ?? state.mcpManageFor ?? "");
+      else if (clicked?.action === "mcpToolsOne") openMcpTools(clicked.payload ?? state.mcpManageFor ?? "");
+      else if (clicked?.action === "mcpDeleteOne") menu.notice = deleteMcpServer(clicked.payload ?? state.mcpManageFor ?? "");
       else if (clicked?.action === "mcpFormSave") menu.notice = saveMcpForm();
       else if (clicked?.action === "mcpFormBack") {
         closeMcpForm();
@@ -641,6 +645,35 @@ export function copySelection(): void {
   logAction("selection_copied", { chars: text.length });
   setStatusNote(`Copied ${text.length} characters`);
   drawNow();
+}
+
+/** Read the system clipboard without writing anything to the TUI stdout. */
+export async function readFromClipboard(): Promise<string | null> {
+  const commands: string[][] = process.platform === "win32"
+    ? [
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+      ]
+    : process.platform === "darwin"
+      ? [["pbpaste"]]
+      : [
+          ["xclip", "-selection", "clipboard", "-o"],
+          ["xsel", "--clipboard", "--output"],
+          ["wl-paste", "--no-newline"],
+        ];
+  for (const command of commands) {
+    try {
+      const proc = Bun.spawn(command, { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      const [text, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        proc.exited,
+      ]);
+      if (code === 0) return text.replace(/\0/g, "");
+    } catch {
+      // Try the next platform clipboard reader.
+    }
+  }
+  return null;
 }
 
 export async function copyToClipboard(text: string): Promise<void> {
