@@ -605,6 +605,10 @@ export function handleKey(key: Key): void {
 export function submit(): void {
   const line = state.input;
   state.slashCycle = null; // the submitted line leaves the input: end the cycle
+  // Whatever leaves the box is no longer a draft. The stash only protects text
+  // that has never been sent, so it is dropped here rather than lingering to
+  // reappear above a prompt that was already processed.
+  state.draft = null;
   if (!line.trim()) {
     drawNow();
     return;

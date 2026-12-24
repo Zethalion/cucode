@@ -289,6 +289,17 @@ export function splitSuggestion(label: string): SuggestionItem {
   return { title: label, detail: "" };
 }
 
+/**
+ * What accepting a suggestion sends. The person's own line comes first and the
+ * suggestion is added under it: cucode adds to a prompt, it does not rewrite
+ * one, so a suggestion picked while a draft was half-typed cannot swallow the
+ * draft. With nothing typed, the suggestion is the whole prompt.
+ */
+export function suggestionText(typed: string, prompt: string): string {
+  const own = typed.trim();
+  return own ? `${own}\n${prompt}` : prompt;
+}
+
 export function acceptSuggestion(index: number): void {
   const popup = state.suggestions;
   if (!popup) return;
@@ -299,8 +310,12 @@ export function acceptSuggestion(index: number): void {
     : selected.title;
   logAction("suggestion_accepted", { index, text: redactSecrets(prompt, config) });
   state.suggestions = null;
-  state.input = prompt;
-  state.cursor = prompt.length;
+  // What the person typed is theirs: an accepted suggestion is added under it,
+  // never swapped in over the top of it. A click on a suggestion row while a
+  // draft was in the box used to replace the draft and send someone else's
+  // sentence in its place.
+  state.input = suggestionText(state.input, prompt);
+  state.cursor = state.input.length;
   submit();
 }
 

@@ -1,0 +1,100 @@
+import { describe, expect, test } from "bun:test";
+import { navigateHistory } from "../src/composer";
+import { state } from "../src/sessions";
+import { suggestionText } from "../src/pickers";
+
+// The input box keeps what the person typed. History recall replaces the box
+// content - that is recall - and it used to take the draft with it: an
+// accidental ↑ deleted a prompt in progress and left an old one sitting in the
+// box, which Enter then processed a second time, in full.
+
+/** A box mid-typing, at the bottom of a history of `history`. */
+function fresh(input: string, history: string[]): void {
+  state.input = input;
+  state.cursor = input.length;
+  state.history = [...history];
+  state.historyIndex = history.length;
+  state.draft = null;
+  state.slashCycle = null;
+}
+
+describe("history recall keeps the draft", () => {
+  test("an accidental Up shows the previous prompt and keeps the draft", () => {
+    fresh("half-typed thoug", ["first prompt", "second prompt"]);
+    navigateHistory(-1);
+    expect(state.input).toBe("second prompt");
+    expect(state.draft).toBe("half-typed thoug");
+  });
+
+  test("coming back down puts the draft back, not a blank box", () => {
+    fresh("half-typed thoug", ["first prompt", "second prompt"]);
+    navigateHistory(-1);
+    navigateHistory(1);
+    expect(state.historyIndex).toBe(2);
+    expect(state.input).toBe("half-typed thoug");
+    expect(state.cursor).toBe(state.input.length);
+  });
+
+  test("the draft survives a walk through every prompt", () => {
+    fresh("my draft", ["one", "two", "three"]);
+    navigateHistory(-1);
+    navigateHistory(-1);
+    navigateHistory(-1);
+    expect(state.input).toBe("one");
+    navigateHistory(1);
+    navigateHistory(1);
+    navigateHistory(1);
+    expect(state.input).toBe("my draft");
+  });
+
+  test("editing a recalled prompt leaves the stashed draft intact", () => {
+    fresh("my draft", ["one", "two"]);
+    navigateHistory(-1);
+    expect(state.input).toBe("two");
+    state.input = `${state.input} and make it stop`;
+    navigateHistory(1);
+    expect(state.input).toBe("my draft");
+  });
+
+  test("Down at the bottom changes nothing", () => {
+    fresh("my draft", ["one"]);
+    navigateHistory(1);
+    expect(state.input).toBe("my draft");
+    expect(state.historyIndex).toBe(1);
+  });
+
+  test("an empty box browses as before, and its draft is the empty box", () => {
+    fresh("", ["one", "two"]);
+    navigateHistory(-1);
+    expect(state.input).toBe("two");
+    expect(state.draft).toBe("");
+    navigateHistory(1);
+    expect(state.input).toBe("");
+  });
+
+  test("Up at the oldest prompt stays there instead of clearing the box", () => {
+    fresh("my draft", ["only"]);
+    navigateHistory(-1);
+    navigateHistory(-1);
+    expect(state.input).toBe("only");
+  });
+
+  test("no history means the keys cannot touch the draft", () => {
+    fresh("still typing", []);
+    navigateHistory(-1);
+    expect(state.input).toBe("still typing");
+    expect(state.draft).toBeNull();
+  });
+});
+
+describe("an accepted suggestion adds to the prompt", () => {
+  test("a suggestion picked over a draft is appended, not swapped in", () => {
+    expect(suggestionText("also add a test", "Fix the composer history recall")).toBe(
+      "also add a test\nFix the composer history recall",
+    );
+  });
+
+  test("with nothing typed the suggestion is the whole prompt", () => {
+    expect(suggestionText("   ", "Fix the composer history recall")).toBe("Fix the composer history recall");
+  });
+});

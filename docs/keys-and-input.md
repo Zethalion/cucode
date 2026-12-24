@@ -68,9 +68,21 @@ which keeps typing and streaming flicker-free. See
 ## Prompt history
 
 Outside the config menu, `↑` / `↓` navigate the history of submitted prompts:
-`↑` recalls the previous line and `↓` recalls the next. `↓` from the newest
-history position returns to a blank new prompt. Recalled history lines can be
-edited and submitted as new input.
+`↑` recalls the previous line and `↓` recalls the next. Recalled history lines
+can be edited and submitted as new input.
+
+What was in the box when browsing started is kept, and comes back when `↓`
+returns past the newest entry. An accidental `↑` in the middle of typing no
+longer deletes the prompt in progress — and it cannot leave an old prompt
+sitting in the box for `Enter` to process a second time, in full. The first `↑`
+away from the bottom says so on the status line ("Browsing history — your draft
+is kept; ↓ brings it back"), because while browsing the box is showing text that
+is not yours. The draft is dropped when something is actually sent, and `↓` at
+the bottom does nothing.
+
+The next-step suggestions follow the same rule: accepting one while a draft is
+typed adds the suggestion underneath it instead of swapping it over the top.
+cucode adds to a prompt; it does not rewrite one.
 
 ## Slash-command completion
 

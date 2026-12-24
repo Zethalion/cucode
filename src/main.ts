@@ -335,6 +335,14 @@ export interface AppState {
   history: string[];
   historyIndex: number;
   /**
+   * The text that was in the box when history browsing started. Recalling an
+   * entry replaces the box content, so without this the draft a person was
+   * typing is simply gone - and the box is left holding an old prompt that
+   * Enter then sends a second time. Kept until the draft is sent or replaced;
+   * coming back down past the newest entry puts it back.
+   */
+  draft: string | null;
+  /**
    * In-flight slash-command completion cycle: the alphabetically sorted
    * matches from the first Tab and the index currently shown. Consecutive
    * Tabs walk this list and wrap; any edit to the input abandons it.

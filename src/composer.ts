@@ -244,28 +244,24 @@ export function completeSlashCommand(): void {
 
 export function navigateHistory(direction: -1 | 1): void {
   if (state.history.length === 0) return;
-  state.slashCycle = null; // history replaces the input: the cycle is over
+  state.slashCycle = null; // browsing replaces the box: the cycle is over
 
-  // Down from the newest history position returns to a blank new input.
-  if (state.historyIndex === state.history.length && direction === 1) {
-    state.input = "";
-    state.cursor = 0;
-    drawInputOnly();
-    return;
+  // What is in the box belongs to the person, so it is never thrown away. The
+  // first step up from the bottom sets the draft aside, and the step back down
+  // to the bottom puts it back. Without this, an accidental ↑ deletes a draft
+  // in progress and leaves an old prompt sitting in the box - which Enter then
+  // processes a second time, in full.
+  if (state.historyIndex === state.history.length && direction === -1) {
+    state.draft = state.input;
+    if (state.draft.trim()) info("Browsing history — your draft is kept; ↓ brings it back.");
   }
 
   const next = state.historyIndex + direction;
   if (next < 0 || next > state.history.length) return;
 
   state.historyIndex = next;
-
-  if (next === state.history.length) {
-    state.input = "";
-    state.cursor = 0;
-  } else {
-    state.input = state.history[next];
-    state.cursor = state.input.length;
-  }
+  state.input = next === state.history.length ? (state.draft ?? "") : state.history[next];
+  state.cursor = state.input.length;
 
   drawInputOnly();
 }

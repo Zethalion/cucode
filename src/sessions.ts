@@ -51,6 +51,7 @@ export function createState(name?: string): AppState {
     cursor: 0,
     history: [],
     historyIndex: 0,
+    draft: null,
     slashCycle: null,
     statsPopup: false,
     sessionView: "chat",
@@ -516,6 +517,7 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.statsPopup = false;
   st.sessionView = "chat";
   st.historyIndex = st.history.length;
+  st.draft = null;
   st.filePopup = null;
   st.sessionPopup = null;
   st.undoPopup = null;
