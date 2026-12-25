@@ -125,6 +125,13 @@ describe("shellOutsideTargets", () => {
       `cd ${CWD} && ls tests/ && grep -ln "from \\"../src/sessions\\"\\|from '../src/sessions'" tests/*.ts | head`;
     expect(outsidePaths(grep)).toEqual([]);
   });
+  test("Git Bash doubled-slash Windows flags are flags, not outside paths", () => {
+    if (process.platform !== "win32") return;
+    // MSYS doubles the slash so taskkill receives /PID and /F: //PID must not
+    // resolve to C:\PID and //F must not resolve to C:\F.
+    expect(outsidePaths("taskkill //PID 28184 //F 2>&1 | head -10")).toEqual([]);
+    expect(outsidePaths("taskkill //IM bun.exe //T //F")).toEqual([]);
+  });
 });
 
 function grantKeyOf(path: string): string {

@@ -39,6 +39,22 @@ const server = Bun.serve({
         headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
       });
     }
+    // Capacity probing asks a fixed one-character question; it must not consume
+    // a reply number either, or the transcript's reply-N stops matching the
+    // conversation the test wrote.
+    if (body.includes("Reply with the single character ok")) {
+      const stream = new ReadableStream({
+        start(c) {
+          c.enqueue(encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'));
+          c.enqueue(encoder.encode('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'));
+          c.enqueue(encoder.encode("data: [DONE]\n\n"));
+          c.close();
+        },
+      });
+      return new Response(stream, {
+        headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+      });
+    }
     requestCount += 1;
     const stream = new ReadableStream({
       start(c) {
@@ -147,10 +163,12 @@ const click = (x: number) => `\x1b[<0;${x};1M\x1b[<0;${x};1m`;
   await run.proc.exited;
 }
 
-// --- run 2: same folder: both tabs come back, conversations intact ---
+// --- run 2: same folder: choosing Code restores both tabs, conversations intact ---
 {
   const run = spawn(workspace);
-  await wait(2000);
+  await wait(800);
+  run.proc.terminal!.write("\r"); // Enter: choose the highlighted Code mode
+  await wait(1200);
   const header = lastHeader(run.output);
   const cols = closeCols(header);
   check("both tabs restored in the same folder", cols.length === 2);
@@ -170,8 +188,27 @@ const click = (x: number) => `\x1b[<0;${x};1M\x1b[<0;${x};1m`;
 // --- run 3: a different folder starts fresh (layout is per folder) ---
 {
   const run = spawn(other);
-  await wait(1500);
+  await wait(800);
+  run.proc.terminal!.write("\r"); // Enter: choose Code
+  await wait(800);
   check("other folder starts with one tab", closeCols(lastHeader(run.output)).length === 1);
+  run.proc.terminal!.write("/quit\r");
+  await run.proc.exited;
+}
+
+// --- run 4: /quit typed over the unanswered chooser keeps the saved strip ---
+{
+  const run = spawn(workspace);
+  await wait(800);
+  run.proc.terminal!.write("/quit\r");
+  await run.proc.exited;
+}
+{
+  const run = spawn(workspace);
+  await wait(800);
+  run.proc.terminal!.write("\r"); // Enter: choose Code
+  await wait(1200);
+  check("chooser /quit preserves saved tabs", closeCols(lastHeader(run.output)).length === 2);
   run.proc.terminal!.write("/quit\r");
   await run.proc.exited;
 }

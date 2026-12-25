@@ -225,9 +225,13 @@ function isSink(token: string): boolean {
   return SINKS.has(token.toLowerCase().replace(/\\/g, "/"));
 }
 
-const WINDOWS_FLAG_RE = /^\/([A-Za-z][A-Za-z0-9]*)(?:$|[?:=])/;
+const WINDOWS_FLAG_RE = /^\/{1,2}([A-Za-z][A-Za-z0-9]*)(?:$|[?:=])/;
 
-/** Windows options such as /T and /FI are not POSIX absolute paths. */
+/**
+ * Windows options such as /T and /FI are not POSIX absolute paths. Git Bash
+ * doubles the slash (//PID, //F, //T) so MSYS does not turn the flag into a
+ * path argument; those doubled forms are flags too, not C:\PID / C:\F.
+ */
 function isWindowsFlag(token: string): boolean {
   if (process.platform !== "win32") return false;
   const match = WINDOWS_FLAG_RE.exec(token);

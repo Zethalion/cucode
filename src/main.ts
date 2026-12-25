@@ -115,7 +115,7 @@ import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHisto
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection } from "./input";
 import { handleSlash } from "./commands";
 import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
-import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, tabs } from "./sessions";
+import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, stripHasContent, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
@@ -769,9 +769,10 @@ export function cleanup(): void {
   for (const t of tabs) saveCurrentSession(t);
   // A chooser that was never answered restored nothing, so the strip in memory
   // is the empty tab the user left behind: writing it now would replace this
-  // folder's saved tabs with nothing. Only an instance that picked a surface
-  // (and therefore loaded its strip) is allowed to rewrite the layout.
-  if (!state.startScreen) saveTabLayout();
+  // folder's saved tabs with nothing. Only a strip that actually holds a
+  // conversation rewrites the layout — this also covers /quit typed over the
+  // chooser, where dispatch clears startScreen before the command runs.
+  if (stripHasContent()) saveTabLayout();
 
   const worker = takeSpeedWorker();
 

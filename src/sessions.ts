@@ -979,6 +979,16 @@ export function saveTabLayout(): void {
 }
 
 /**
+ * True when at least one open tab carries a conversation worth recording.
+ * An untouched startup placeholder (or a strip whose tabs were all left empty)
+ * has nothing to save, and writing it as an empty layout would delete this
+ * folder's saved strip instead of preserving it.
+ */
+export function stripHasContent(): boolean {
+  return tabs.some((st) => !tabIsEmpty(st));
+}
+
+/**
  * Rebuild one surface's tab strip for this folder from its saved layout.
  * Sessions deleted since are skipped; when nothing survives, the fresh single
  * tab stays. An explicit --resume overrides the restore (see start()). When
@@ -1036,7 +1046,10 @@ function retireInstanceStrip(): void {
  * session never wakes up wearing someone else's prompt.
  */
 export function switchInstanceMode(mode: CucodeMode): void {
-  if (state.cucodeMode !== mode) saveTabLayout();
+  // Only a strip that actually holds a conversation is worth saving. A fresh
+  // startup placeholder carries nothing, so saving it would wipe the layout the
+  // folder left behind for the surface being crossed out of.
+  if (state.cucodeMode !== mode && stripHasContent()) saveTabLayout();
   retireInstanceStrip();
   const fresh = createState(undefined, false);
   fresh.cucodeMode = mode;

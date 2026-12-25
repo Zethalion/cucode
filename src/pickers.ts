@@ -5,7 +5,7 @@
 
 import { entryClockStamp, submit } from "./dispatch";
 import { startPersonaWizard } from "./commands";
-import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty } from "./sessions";
+import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, restoreTabLayout, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty, tabs } from "./sessions";
 import { listPersonas, type PersonaPickItem } from "./personas";
 import type { CucodeMode } from "./mode";
 import { ChatMessage, estimateContextTokens } from "./api";
@@ -736,7 +736,15 @@ export function cancelPersonaPick(): void {
  */
 export function chooseCucodeMode(mode: CucodeMode): void {
   if (state.cucodeMode !== mode) switchInstanceMode(mode);
-  else state.startScreen = false;
+  else {
+    state.startScreen = false;
+    state.startScreenResume = false;
+    // The startup placeholder carries no conversation, so choosing the surface
+    // already in hand must still load this folder's saved strip for it. A strip
+    // already restored behind the chooser (e.g. chat after Esc) is left alone:
+    // restoreTabLayout fills tabs[0] and would duplicate the open tabs.
+    if (tabs.length === 1 && tabIsEmpty(tabs[0])) restoreTabLayout(mode, false);
+  }
   if (mode === "chat" && !state.personaPick) {
     openPersonaPick(true);
     return;
