@@ -6,6 +6,22 @@
 
 import { dirname, relative, resolve, sep } from "node:path";
 
+// Git Bash uses /c/... for C:. Node's Windows path resolver treats that as
+// C:\c\..., which makes an inside path look outside. These are MSYS roots,
+// not drive letters, and must remain POSIX-style paths.
+const MSYS_ROOTS = new Set([
+  "tmp", "usr", "var", "etc", "home", "opt", "dev", "proc", "sys", "run",
+  "mnt", "media", "root", "bin", "sbin", "lib", "lib64", "boot", "srv",
+]);
+
+/** Normalize a Git Bash drive path when cucode is running on Windows. */
+export function normalizePath(path: string): string {
+  if (process.platform !== "win32") return path;
+  const match = /^\/([a-zA-Z])(?:\/|$)/.exec(path);
+  if (!match || MSYS_ROOTS.has(match[1].toLowerCase())) return path;
+  return `${match[1].toUpperCase()}:/${path.slice(3)}`;
+}
+
 /** How a path came to sit outside the workspace. */
 export interface OutsideTarget {
   /** Absolute path that would be touched. */
@@ -16,14 +32,14 @@ export interface OutsideTarget {
 
 /** Case-folded, separator-normalized, no trailing slash: what a grant stores. */
 export function grantKey(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "");
+  const trimmed = normalizePath(path).replace(/[\\/]+$/, "");
   const normalized = trimmed.replace(/\\/g, "/");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
 /** True when `abs` is outside `cwd`. `abs === cwd` counts as inside. */
 export function isOutside(cwd: string, abs: string): boolean {
-  const rel = relative(cwd, abs);
+  const rel = relative(normalizePath(cwd), normalizePath(abs));
   if (rel === "") return false;
   return (
     rel === ".." ||
@@ -38,7 +54,7 @@ export function isOutside(cwd: string, abs: string): boolean {
 
 /** The directory an "always" answer covers for this path. */
 export function grantDirFor(abs: string): string {
-  const trimmed = abs.replace(/[\\/]+$/, "");
+  const trimmed = normalizePath(abs).replace(/[\\/]+$/, "");
   return dirname(trimmed) || trimmed;
 }
 
@@ -58,16 +74,18 @@ export function isGranted(grants: readonly string[], abs: string): boolean {
  * paths as `~/…`, and anything else keeps its absolute form.
  */
 export function displayPath(cwd: string, abs: string): string {
-  const rel = relative(cwd, abs);
-  if (rel && !isOutside(cwd, abs)) return rel.replace(/\\/g, "/");
-  const home = (process.env.USERPROFILE ?? process.env.HOME ?? "").replace(/[\\/]+$/, "");
+  const root = normalizePath(cwd);
+  const target = normalizePath(abs);
+  const rel = relative(root, target);
+  if (rel && !isOutside(root, target)) return rel.replace(/\\/g, "/");
+  const home = normalizePath((process.env.USERPROFILE ?? process.env.HOME ?? "").replace(/[\\/]+$/, ""));
   if (home) {
-    const fromHome = relative(home, abs);
-    if (fromHome && !isOutside(home, abs) && !/^[a-zA-Z]:/.test(fromHome)) {
+    const fromHome = relative(home, target);
+    if (fromHome && !isOutside(home, target) && !/^[a-zA-Z]:/.test(fromHome)) {
       return `~/${fromHome.replace(/\\/g, "/")}`;
     }
   }
-  return abs;
+  return target;
 }
 
 /**
@@ -199,21 +217,56 @@ function isSink(token: string): boolean {
   return SINKS.has(token.toLowerCase().replace(/\\/g, "/"));
 }
 
+const WINDOWS_FLAG_RE = /^\/([A-Za-z][A-Za-z0-9]*)(?:$|[?:=])/;
+
+/** Windows options such as /T and /FI are not POSIX absolute paths. */
+function isWindowsFlag(token: string): boolean {
+  if (process.platform !== "win32") return false;
+  const match = WINDOWS_FLAG_RE.exec(token);
+  return !!match && !MSYS_ROOTS.has(match[1].toLowerCase());
+}
+
+/** Keep heredoc commands, but do not parse their bodies as shell commands. */
+function stripHeredocBodies(command: string): string {
+  if (!command.includes("<<")) return command;
+  const lines = command.split("\n");
+  const kept = [...lines];
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /<<-?\s*(?:(['"])([^'"]+)\1|([A-Za-z_][A-Za-z0-9_]*))/.exec(lines[i]);
+    if (!match) continue;
+    const delimiter = match[2] ?? match[3];
+    if (!delimiter) continue;
+    kept[i] = lines[i].slice(0, match.index);
+    let end = lines.length;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      kept[j] = "";
+      if (lines[j].trim() === delimiter) {
+        end = j;
+        break;
+      }
+    }
+    i = end;
+  }
+  return kept.join("\n");
+}
+
 /** Expand `~/`, resolve against the running cwd, and report it if outside. */
 function outsideOf(token: string, here: string, cwd: string): string | null {
   if (!token || token === "-") return null;
   if (token.startsWith("-") && !token.startsWith("~/")) return null;
-  const home = (process.env.USERPROFILE ?? process.env.HOME ?? "").replace(/[\\/]+$/, "");
+  const home = normalizePath((process.env.USERPROFILE ?? process.env.HOME ?? "").replace(/[\\/]+$/, ""));
   const expanded =
     token === "~" || token.startsWith("~/")
       ? resolve(home || token, token === "~" ? "" : token.slice(2))
       : token;
-  if (!/^[a-zA-Z]:[\\/]/.test(expanded) && !expanded.startsWith("/") && !expanded.startsWith("\\\\")) {
+  const normalized = normalizePath(expanded);
+  if (isWindowsFlag(normalized)) return null;
+  if (!/^[a-zA-Z]:[\\/]/.test(normalized) && !normalized.startsWith("/") && !normalized.startsWith("\\\\")) {
     // Relative: only interesting when the shell has moved outside already.
-    const abs = resolve(here, expanded);
+    const abs = resolve(normalizePath(here), normalized);
     return isOutside(cwd, abs) ? abs : null;
   }
-  const abs = resolve(expanded);
+  const abs = resolve(normalized);
   return isOutside(cwd, abs) ? abs : null;
 }
 
@@ -269,12 +322,13 @@ function segmentTargets(
   );
   if (verb === "cd" || moverIndex >= 0) {
     const moved = verb === "cd" ? (rest[0] ?? "") : (rest[moverIndex + 1] ?? "");
-    const home = (process.env.USERPROFILE ?? process.env.HOME ?? "").replace(/[\\/]+$/, "");
-    const expanded =
+    const home = normalizePath((process.env.USERPROFILE ?? process.env.HOME ?? "").replace(/[\\/]+$/, ""));
+    const expanded = normalizePath(
       moved === "~" || moved.startsWith("~/")
-        ? resolve(home || here, moved === "~" ? "" : moved.slice(2))
-        : moved;
-    here = resolve(here, expanded);
+        ? resolve(home || normalizePath(here), moved === "~" ? "" : moved.slice(2))
+        : moved,
+    );
+    here = resolve(normalizePath(here), expanded);
     if (isOutside(cwd, here)) {
       targets.push({
         path: here,
@@ -320,9 +374,10 @@ function segmentTargets(
  */
 export function shellOutsideTargets(command: string, cwd: string): OutsideTarget[] {
   const seen = new Map<string, OutsideTarget>();
-  let here = cwd;
-  for (const tokens of segments(command)) {
-    const result = segmentTargets(tokens, cwd, here);
+  const root = normalizePath(cwd);
+  let here = root;
+  for (const tokens of segments(stripHeredocBodies(command))) {
+    const result = segmentTargets(tokens, root, here);
     here = result.cwdHere;
     for (const target of result.targets) {
       const key = grantKey(target.path);
@@ -346,5 +401,5 @@ export function neededPermission(input: {
   if (input.allowOutside) return null;
   if (!isOutside(input.cwd, input.abs)) return null;
   if (isGranted(input.grants, input.abs)) return null;
-  return { path: input.abs, how: "file tool" };
+  return { path: normalizePath(input.abs), how: "file tool" };
 }

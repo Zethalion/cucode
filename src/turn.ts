@@ -5,15 +5,17 @@
 
 import { compactMessages, compactionReport, compactionTriggerTokens, contextTokensGuard } from "./compact";
 import { isShellNotice, parseFileReferences } from "./dispatch";
-import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
+import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, hasUserPrompted, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
+import type { ToolCall } from "./api";
 import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
 import { debugCall } from "./debug";
 import { splitDiffBlock } from "./diff";
 import { VISION_DETAIL_SIDE, imageCropFor, isImagePath, loadImage, loadVisionImage, parseImageCrop, parseVisionSide, peekImage } from "./image";
 import { liveInstancePids, spawnedPids } from "./instances";
 import { callMcpTool, isMcpToolName } from "./mcp";
-import { getMemory, setMemorySource } from "./memory";
+import { addMemory, getMemory, setMemorySource } from "./memory";
+import { personaMemoryScope } from "./personas";
 import { allToolDefinitions, mcpConns } from "./menu";
 import { applyProfile, profileForModel } from "./modelProfiles";
 import { parseSuggestions } from "./pickers";
@@ -24,7 +26,7 @@ import { addEntry, bumpTranscript, drawNow, popupBudget, requestRender } from ".
 import { appendSessionEntries, appendSessionEntry, heuristicTitle } from "./session";
 import { KILL_VERB_RE, ProtectedTargets, ShellJob, ancestorChain, findListeningPid, isDangerousCommand, isTreeKillCommand } from "./shell";
 import { TOOL_SLOTS } from "./taskpool";
-import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startSpeedWorker, stopSpeedWorker } from "./telemetry";
+import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startDeferredStartupDetection, startSpeedWorker, stopSpeedWorker } from "./telemetry";
 import { stripControls } from "./text";
 import { readFileForPrompt, runTool, type OutsideAnswer, type OutsidePolicy } from "./tools";
 import { Entry, formatToolCall } from "./ui";
@@ -36,6 +38,7 @@ import { resolve as resolvePath } from "node:path";
 
 export function submitPrompt(text: string, st: AppState = state): void {
   const shellNotice = isShellNotice(text);
+  if (!shellNotice) markUserPromptStarted();
   // The user typed something: show them the conversation again. A delivered
   // shell result does not: an open output pane stays open (its result is in
   // the transcript either way, and the tab is still there to reopen).
@@ -115,6 +118,24 @@ export function submitPrompt(text: string, st: AppState = state): void {
 
   const userMessage: ChatMessage = { role: "user", content };
   st.messages.push(userMessage);
+  if (st.cucodeMode === "chat" && st.persona) {
+    // Chat has no remember tool, so the internal memory is written directly
+    // into this persona's namespace. It is injected on a later session, not
+    // added to the already-frozen prompt of the turn currently running.
+    const scope = personaMemoryScope(st.persona);
+    try {
+      const saved = addMemory({
+        content: text,
+        kind: "note",
+        title: "chat",
+        source: scope,
+        persona: scope,
+      });
+      memorySavedThisSession(st, saved, false);
+    } catch {
+      // A memory write must never prevent the conversation from continuing.
+    }
+  }
   drawNow();
   scheduleSaveCurrentSession(st);
   if (attachedImages.length && config.imageVision) {
@@ -248,6 +269,7 @@ export function sendPopupViewToModel(): void {
       st.tokensUsed = estimateContextTokens(st.messages);
       saveCurrentSession(st);
       drawNow();
+      markUserPromptStarted();
       void runTurn(st);
     })
     .catch(() => info("Could not encode this view for the model."));
@@ -764,11 +786,60 @@ export async function runTurn(st: AppState = state): Promise<void> {
       st.evictFloor = st.entries.length - pendingStepEntries.length;
       bumpTranscript();
 
+      // Tool calls are visible while the provider is still writing them. These
+      // entries stay in the pending step list, so an aborted or failed stream
+      // keeps its partial call; a completed stream replaces them with the
+      // final parsed call entries before anything is appended to the log.
+      const liveToolEntries = new Map<string, Entry>();
+      let liveDraftEntry: Entry | null = null;
+      let liveDraftText = "";
+      const makeLiveToolEntry = (): Entry => {
+        const entry: Entry = { kind: "tool", text: "", t: Date.now() };
+        st.entries.push(entry);
+        pendingStepEntries.push(entry);
+        return entry;
+      };
+      const showLiveToolCall = (chunk: string, call?: ToolCall, index?: number): void => {
+        let entry: Entry;
+        if (call) {
+          const key = `native:${index ?? call.id}`;
+          entry = liveToolEntries.get(key) ?? makeLiveToolEntry();
+          liveToolEntries.set(key, entry);
+          const name = call.function.name || "tool";
+          const args = call.function.arguments || "";
+          entry.text = `${formatToolCall(name, redactSecrets(args, config))}…`;
+          entry.hidden = MEMORY_TOOLS.has(name) || undefined;
+        } else {
+          if (!liveDraftEntry) liveDraftEntry = makeLiveToolEntry();
+          liveDraftText += chunk;
+          liveDraftEntry.text = `tool call\n${liveDraftText}`;
+          entry = liveDraftEntry;
+        }
+        bumpTranscript();
+        requestRender();
+      };
+      const discardLiveToolEntries = (): void => {
+        const live = new Set<Entry>(liveToolEntries.values());
+        if (liveDraftEntry) live.add(liveDraftEntry);
+        if (!live.size) return;
+        st.entries = st.entries.filter((entry) => !live.has(entry));
+        for (let i = pendingStepEntries.length - 1; i >= 0; i -= 1) {
+          if (live.has(pendingStepEntries[i])) pendingStepEntries.splice(i, 1);
+        }
+        bumpTranscript();
+      };
+      const resetLiveToolEntries = (): void => {
+        discardLiveToolEntries();
+        liveToolEntries.clear();
+        liveDraftEntry = null;
+        liveDraftText = "";
+      };
+
       debugCall(config, "api", "request", {
         provider: config.providerUrl,
         model: config.model,
         messages: st.messages.length,
-        tools: allToolDefinitions(st.mode).length,
+        tools: allToolDefinitions(st.mode, st.cucodeMode).length,
       });
 
       // Snapshot the request size so the status bar's ctx readout can grow
@@ -799,7 +870,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
       result = await streamChat({
         config,
         messages: st.messages,
-        tools: allToolDefinitions(st.mode),
+        tools: allToolDefinitions(st.mode, st.cucodeMode),
         signal: controller.signal,
         onNotice: (message) => info(message),
         onContent: (chunk) => {
@@ -822,7 +893,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
           bumpTranscript();
           requestRender();
         },
-        onToolCall: (chunk) => {
+        onToolCall: (chunk, call, index) => {
           // A tool call is generated output like any other: the DSML draft
           // never reaches onContent (the filter hides it) and native
           // tool_calls deltas carry no content at all, so without this the
@@ -832,13 +903,14 @@ export async function runTurn(st: AppState = state): Promise<void> {
           st.tokensUsed = st.promptTokens + st.outputTokens;
           if (st.firstTokenAt === null) st.firstTokenAt = performance.now();
           postSpeedSample(false, st);
-          requestRender();
+          showLiveToolCall(chunk, call, index);
         },
       });
       break;
       } catch (error) {
         const overflow = parseContextOverflow((error as Error).message);
         if (!overflow || fit >= 2 || controller.signal.aborted) throw error;
+        resetLiveToolEntries();
         st.messages = fitMessagesToWindow(st.messages, overflow, requestEstimate, config.maxContext);
         st.enginePrompt = undefined;
         st.tokensUsed = estimateContextTokens(st.messages);
@@ -864,6 +936,10 @@ export async function runTurn(st: AppState = state): Promise<void> {
         attempt: result.attempt,
       });
 
+      // A completed, non-aborted response has authoritative parsed calls.
+      // Remove the provisional entries before flushing the step log; the
+      // normal executor below will create the final call boxes once.
+      if (!result.abortedByUser) discardLiveToolEntries();
       assistantEntry.text = redactSecrets(result.content, config);
       reasoningEntry.text = redactSecrets(result.reasoning, config);
       flushStepEntries();
@@ -1224,6 +1300,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
                     outsidePolicyFor(st),
                     st.mode,
                     (question, options) => askUserQuestion(st, question, options),
+                    st.cucodeMode,
                   );
             } catch (error) {
               return `Tool error: ${(error as Error).message}`;
@@ -1283,6 +1360,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
       messages: st.messages.length,
     });
     refineSessionTitle(st);
+    if (hasUserPrompted) startDeferredStartupDetection();
     // A shell result that landed mid-turn but never reached a step boundary
     // (interrupted/failed turn) still belongs in the context. The user queue
     // is left for processQueue, which starts the follow-up turn.

@@ -148,6 +148,20 @@ test("DSML wire scraping follows the profile: DS4 on, everything else off", () =
   expect(dsmlWireEnabled("mixtral-8x7b-instruct")).toBe(false);
 });
 
+test("NemoChonk keeps its behavior in cucode logic without a prompt addendum", () => {
+  const model = "nemochonk-ultra-uncensored";
+  const p = profileForModel(model);
+  expect(p?.id).toBe("mistral5-nemochonk");
+  expect(p?.addendum).toBe("");
+  expect(toolParserFor(model)).toBe("mistral5");
+  expect(dsmlWireEnabled(model)).toBe(false);
+
+  const config = baseConfig();
+  expect(applyProfile(config, p)).toBe(true);
+  expect(config.maxReasoningChars).toBe(0);
+  expect(config.compactTriggerTokens).toBe(400_000);
+});
+
 // ---------------------------------------------------------------- profiles as files
 
 test("every shipped profile is a JSON file that loads clean", () => {
@@ -162,7 +176,10 @@ test("every shipped profile is a JSON file that loads clean", () => {
     expect(p.source?.startsWith(shipped)).toBe(true);
     expect(p.label.length).toBeGreaterThan(0);
     expect(p.patterns.length).toBeGreaterThan(0);
-    expect(p.addendum.length).toBeGreaterThan(0);
+    // NemoChonk is logic-only: its parser and knobs live in cucode, not in
+    // prompt guidance. Other shipped profiles still carry an addendum.
+    if (p.id === "mistral5-nemochonk") expect(p.addendum).toBe("");
+    else expect(p.addendum.length).toBeGreaterThan(0);
     for (const [key, value] of Object.entries(p.set)) {
       expect(typeof value === "number" || typeof value === "boolean").toBe(true);
       expect(key).not.toBe("");

@@ -3,7 +3,7 @@
 // compact index — three sections, one per state (enabled / dormant /
 // disabled) — with each skill's name and one-line description. When a task
 // clearly needs a skill the model pulls the full body on demand with the
-// skill tool (see tools.ts).
+// skill tool (see tools.ts), or the user loads it with /skill:<name>.
 //
 // Layout, scanned in two roots:
 //   ~/.cucode/skills/<name>/SKILL.md   (global, every workspace)

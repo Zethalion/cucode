@@ -403,6 +403,7 @@ export class AcpServer {
     let stopReason = "end_turn";
     let partialContent = "";
     let partialReasoning = "";
+    const showReasoning = this.config.showReasoning;
     const repeatCounts = new Map<string, number>();
     const savePartial = (): void => {
       if (!partialContent && !partialReasoning) return;
@@ -411,7 +412,8 @@ export class AcpServer {
         content: partialContent,
         reasoning_content: partialReasoning || undefined,
       });
-      this.addEntry(session, { kind: "assistant", text: partialContent || partialReasoning });
+      const visibleText = partialContent || (showReasoning ? partialReasoning : "");
+      if (visibleText) this.addEntry(session, { kind: "assistant", text: visibleText });
       partialContent = "";
       partialReasoning = "";
     };
@@ -440,6 +442,7 @@ export class AcpServer {
               },
               onReasoning: (chunk) => {
                 partialReasoning += chunk;
+                if (!showReasoning) return;
                 this.sendUpdate(session, {
                   sessionUpdate: "agent_thought_chunk",
                   messageId,
@@ -471,7 +474,7 @@ export class AcpServer {
           tool_calls: result.toolCalls.length ? result.toolCalls : undefined,
         };
         session.record.messages.push(assistant);
-        this.addEntry(session, { kind: "assistant", text: result.content || result.reasoning });
+        this.addEntry(session, { kind: "assistant", text: result.content || (showReasoning ? result.reasoning : "") });
         partialContent = "";
         partialReasoning = "";
 
@@ -543,6 +546,7 @@ export class AcpServer {
   }
 
   private toolDefinitions(session: AcpSession): any[] {
+    if (session.record.cucodeMode === "chat") return [];
     const mode: AgentMode = session.record.mode === "plan" ? "plan" : "build";
     const builtin = enabledToolDefinitions(this.config, mode);
     const external = [...session.mcp.values()]
@@ -558,6 +562,10 @@ export class AcpServer {
     controller: AbortController,
   ): Promise<string> {
     const name = call.function.name;
+    const cucodeMode = session.record.cucodeMode === "chat" ? "chat" : "code";
+    if (cucodeMode === "chat") {
+      return `Tool "${name}" is unavailable in chat mode; chat mode has no tools.`;
+    }
     if (isMcpToolName(name)) {
       if (!mcpToolEnabled(this.config, name)) {
         return `Tool "${name}" is switched off in cucode's settings, so it is unavailable this session.`;
@@ -616,6 +624,7 @@ export class AcpServer {
       outside,
       mode,
       (question, options) => this.askUser(session, call.id, question, options),
+      cucodeMode,
     );
   }
 
@@ -752,7 +761,7 @@ export class AcpServer {
     for (let index = 0; index < session.record.messages.length; index += 1) {
       const message = session.record.messages[index];
       const messageId = `${session.id}:replay:${index}`;
-      if (message.reasoning_content) {
+      if (this.config.showReasoning && message.reasoning_content) {
         this.sendUpdate(session, {
           sessionUpdate: "agent_thought_chunk",
           messageId,

@@ -16,17 +16,41 @@ menu; `/help` prints the same summary in the terminal.
 /session [show|name <name>|log [n]|path]  inspect the current session
 ```
 
+## Skills
+
+```text
+/skill:<name>      load a skill into the active conversation
+```
+
+After the colon, **Tab** completes and cycles discovered skill names. The loaded
+body is included in the next model request; see [Skills](skills.md) for the
+skill states and file layout.
+
 ## Provider and model
 
 ```text
-/model [name]      show the model, or set it; with no argument cucode also
-                   asks the provider which model it serves and adopts that id
+/model [name]      open a picker of saved providers and models; with a name,
+                   set that model directly. A bare /model also probes the
+                   provider and adopts a served id. The picker highlights the
+                   current model; ↑↓ or the wheel selects, Enter applies, Esc closes
 /models            list the models the provider exposes
-/profile [id|none|auto|reload]  list the profile files and the active one; bind
+/profile [id|none|auto|reload]  list the model-family profile files and the active one; bind
                                 <id>; "none" opts out of auto-binding (values
                                 kept); "auto" re-arms; "reload" re-scans the
                                 profiles folders after hand-edits
-/url <url>         set the provider base URL
+/provider [list]   list saved provider profiles, servers, and models
+/provider use <profile> [server] [model]
+                   apply a saved provider connection; "manual" clears the selection
+/provider add <id> <local|custom|other> [url] [model]
+                   create a provider profile
+/provider server add <profile> <server> <url> [apiKey|-] [model,model]
+                   add a server to a profile
+/provider server remove <profile> <server>
+/provider model add <profile> <server> <model>
+/provider model remove <profile> <server> <model>
+/provider remove <profile>
+                   remove a saved provider profile
+/url <url>         set the provider base URL (manual connection)
 /key <key|clear>   set or clear the API key
 /system <text>     set the system prompt
 /reload            reload config and settings from disk/environment (session kept alive)
@@ -88,6 +112,8 @@ See [MCP tool servers](mcp.md).
                    picks and rewinds, Esc closes. Forking branches the chat: a new
                    tab gets the conversation up to that point with the prompt in
                    its input box, and the original conversation stays untouched.
+/jump              open a picker of the session's user messages; Enter or a click
+                   scrolls the transcript to the selected message without rewinding
 ```
 
 ## Memory

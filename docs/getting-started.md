@@ -74,11 +74,14 @@ a non-streaming parse.
 
 ## First session
 
-Each launch creates a new session with a UUID and a timestamp name. Type a
-prompt and press `Enter`; the model answers, calls tools when it needs to, and
-the transcript shows both. See [Sessions](sessions.md) for how to come back to
-an earlier conversation and [Cross-session memory](memory.md) for what survives
-between them.
+At startup, choose **Code mode** or **Chat mode**. Code mode opens the coding
+agent and restores the folder's saved tabs when available; Chat mode opens a
+tool-free conversation.
+
+Type a prompt and press `Enter`. The model answers, calls tools when it needs
+to, and the transcript shows both. See [Sessions](sessions.md) for how to come
+back to an earlier conversation and [Cross-session memory](memory.md) for what
+survives between them.
 
 ## Where things are stored
 

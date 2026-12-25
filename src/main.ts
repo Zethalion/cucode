@@ -54,7 +54,9 @@ import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, 
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
-import type { AgentMode } from "./mode";
+import { clearProviderSelection } from "./providerProfiles";
+import type { AgentMode, CucodeMode } from "./mode";
+import type { PersonaWizardState } from "./personas";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
   callMcpTool,
@@ -118,7 +120,7 @@ import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
 import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpAll, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
-import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startContextDetection, startSpeedWorker, startThinkingDetection, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
+import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startSpeedWorker, startThinkingDetection, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -174,10 +176,12 @@ import {
   type ClickRegion,
   type Entry,
   type FilePopupState,
+  type JumpPopupState,
   type MenuField,
   type MenuState,
   type McpFormState,
   type MemoryManagerState,
+  type ModelPopupState,
   type PromptEditorState,
   type PromptLine,
   type ScrollbarInfo,
@@ -262,6 +266,8 @@ interface ConfirmState {
   choices?: string;
   /** Pressing `a` runs this before approving: the "always" half of an ask. */
   onAlways?: () => void;
+  /** Pressing `d` runs this before refusing: deny all outside writes for this session. */
+  onDenyAll?: () => void;
 }
 
 /**
@@ -289,6 +295,17 @@ export interface AppState {
   uid: number;
   /** Agent mode: plan (read-only) or build (read-write); persisted per session. */
   mode: AgentMode;
+  /** Top-level surface: the existing coding agent or tool-free persona chat. */
+  cucodeMode: CucodeMode;
+  /** Active chat persona; null in code mode. */
+  persona: string | null;
+  /** Show the mode chooser before entering a conversation. */
+  startScreen: boolean;
+  /** The chooser is covering a session restored from the saved tab layout. */
+  startScreenResume: boolean;
+  startScreenIndex: number;
+  /** Active new-persona wizard, if /nick:<new name> started one. */
+  personaWizard: PersonaWizardState | null;
   entries: Entry[];
   messages: ChatMessage[];
   tokensUsed: number;
@@ -374,6 +391,10 @@ export interface AppState {
   imagePopup: { path: string; crop: ImageCrop | null; zoom: number; cx: number; cy: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup: SessionPopupState | null;
+  /** Saved provider/model picker opened by a bare /model. */
+  modelPopup: ModelPopupState | null;
+  /** User-message picker opened by /jump. */
+  jumpPopup: JumpPopupState | null;
   /** Session stats popup, opened by clicking the status row's ctx segment. */
   statsPopup: boolean;
   /** Full-size view selected by the extended session bar's Stats tab. */
@@ -463,6 +484,8 @@ export interface AppState {
    * following the project into the next session.
    */
   outsideGrants: string[];
+  /** Deny every outside write for this tab until /outside allow or /outside strict. */
+  outsideDeniedAll: boolean;
   /** Outside directories already announced in the chat (reads are free). */
   outsideNoticed: string[];
 }
@@ -697,6 +720,7 @@ export function startModelDetection(force = false): Promise<string | null> {
     }
     if (name === current) return name;
     debugCall(config, "api", "model_adopted", { from: current, to: name });
+    clearProviderSelection(config);
     config.model = name;
     const adoptedProfile = profileForModel(name);
     if (applyProfile(config, adoptedProfile)) {
@@ -1077,9 +1101,11 @@ export function start(): void {
   // Tabs are per folder: reopen the strip that was left open in this
   // directory, unless an explicit --resume picks the starting session (that
   // flag is a deliberate choice, so it wins and the saved strip stays put
-  // until this run's own tabs are written on exit).
+  // until this run's own tabs are written on exit). Restore behind the mode
+  // chooser: the first frame still offers code or chat, while choosing the
+  // matching mode can dismiss the chooser without discarding the session.
   const startup = parseStartupArgs(process.argv.slice(2));
-  if (startup.resumeArg === null) restoreTabLayout();
+  if (startup.resumeArg === null) restoreTabLayout(true);
 
   logAction("session_start", {
     id: state.session.id,
@@ -1096,14 +1122,17 @@ export function start(): void {
   }
   if (startup.resumeArg !== null) resumeSession(startup.resumeArg);
   if (startup.seedPrompt !== null) {
+    state.startScreen = false;
+    state.startScreenResume = false;
     state.input = startup.seedPrompt;
     state.cursor = startup.seedPrompt.length;
   }
   attachInput();
   startGraphicsProbe();
   startUpdateCheck();
-  startContextDetection();
-  startThinkingDetection();
+  // Provider detection is deferred until the first completed user turn. In
+  // particular, local capacity probing spends completion requests, and launch
+  // must only paint the chooser without starting a model exchange.
   // Enabled MCP servers connect in the background: their tools join the
   // model's list as soon as the handshake lands, never blocking startup.
   connectMcpAll();
@@ -1123,7 +1152,7 @@ export function start(): void {
   // render diff turns each flip into a single-row update.
   const cursorBlinkTick = setInterval(() => {
     if (!state.overwrite) return;
-    if (state.menu || state.sessionPopup || state.undoPopup || state.memoryPopup || state.confirm || state.askUser || state.imagePopup || shellPick) return;
+    if (state.menu || state.sessionPopup || state.modelPopup || state.jumpPopup || state.undoPopup || state.memoryPopup || state.confirm || state.askUser || state.imagePopup || shellPick) return;
     cursorBlinkOn = !cursorBlinkOn;
     drawNow();
   }, 500);

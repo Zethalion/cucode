@@ -230,10 +230,12 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `providerUrl` | `http://127.0.0.1:8080/v1` |
 | `model` | `deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs` |
 | `apiKey` | empty |
+| `providerProfiles` | Local, Custom and Other starter profiles |
+| `activeProviderProfile` / `activeProviderServer` | empty (manual connection) |
 | `maxContext` | 262,144 |
 | `shell` | `bash` |
 | `reasoningInContext` | true |
-| `showReasoning` | true |
+| `showReasoning` | false |
 | `thinkingLevel` | auto |
 | `shellMode` | auto |
 | `allowOutsideWorkspace` | false |
@@ -311,6 +313,40 @@ switch off for this run only, without touching either settings file (see
 `global` or `local` and overrides the save location for this run (see
 [Global and project settings](#global-and-project-settings)).
 
+## Provider profiles
+
+Provider profiles are saved connection sets, separate from the model-family
+tuning profiles below. A profile has a `local`, `custom`, or `other` kind and
+can contain multiple servers; each server stores its URL, API key, and any
+number of model ids. The Connection tab in the config menu offers **Provider
+profile**, **Server**, and **Model** selectors. With a saved profile selected,
+edits to the URL, API key, and model are written back to that server. Choosing
+`manual` in Provider profile leaves the URL, API key, and model as ordinary
+editable fields without changing the saved profile. A bare `/model` opens a
+centered picker listing every saved server/model; it highlights the live model
+(including a manual one), and Enter applies the selected connection.
+
+Use `/provider` to create and edit the saved sets:
+
+```text
+/provider                         list profiles, servers, and models
+/provider add work custom https://api.example.com/v1 model-a
+                                  create a profile with one server and model
+/provider server add work backup http://127.0.0.1:8080/v1 - model-b,model-c
+                                  add another server; - means no API key
+/provider model add work backup model-d
+/provider use work backup model-c select a saved server and model
+/provider use manual              keep the current connection, clear saved selection
+/provider remove work             remove a profile
+```
+
+Ids are normalized to lowercase letters, digits, dots, dashes, and underscores.
+Profile and server edits are saved through the same global/project settings
+layers as the rest of the configuration. The active profile and server ids are
+stored as `activeProviderProfile` and `activeProviderServer`; the live connection
+still uses the existing `providerUrl`, `apiKey`, and `model` fields. Manual
+`/url`, `/key`, and `/model` changes clear the saved selection.
+
 ## Model profiles
 
 A profile is a bundle of measured sampling values, limits, and prompt guidance
@@ -356,8 +392,9 @@ One profile per file:
   is dropped and reported, never guessed at.
 - `dsml`, `dsmlDialect`, `toolParser` and `reasoningField` name the wire
   dialects. All are opt-in: an unprofiled model gets no stream scraping at all.
-- `addendum` is the guidance appended to the system prompt while the profile is
-  active. `notes` are provenance for people - they are never sent to a provider.
+- `addendum` is optional guidance appended to the system prompt while the profile is
+  active. Logic-only profiles omit it and implement their behavior in cucode code;
+  `notes` are provenance for people and are never sent to a provider.
 
 The profile matching the configured model gets bound:
 

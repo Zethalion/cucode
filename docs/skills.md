@@ -2,9 +2,9 @@
 
 Skills are reusable instruction packs that live on disk as Markdown files.
 A session **never reads a skill body at startup**: the system prompt carries
-only a compact index, each skill's name and one-line description, and the
-model pulls the full body on demand with the `skill` tool when a task
-clearly matches.
+only a compact index, each skill's name and one-line description. The model
+pulls the full body on demand with the `skill` tool when a task clearly matches,
+or the user can load it directly with `/skill:<name>`.
 
 ## Where skills live
 
@@ -65,6 +65,21 @@ The `ESC` config menu has a **Skills** submenu:
   shows the skill's description and what each state means. Rows are rebuilt
   every time the menu opens, so adding a file on disk is picked up
   immediately; deleting a skill also drops its saved state.
+
+## The `/skill:` command
+
+The terminal also lets you load a skill directly into the active conversation:
+
+```text
+/skill:PDF report
+```
+
+Type `/skill:` and press **Tab** to cycle through discovered skill names; type a
+prefix after the colon to narrow the matches. Repeated Tabs cycle the matches,
+and Enter loads the selected skill. The body is added to the conversation as a
+collapsed skill result and is included in the next model request. Disabled
+skills are refused, dormant skills load with their usual note, and switching the
+Skills index off disables the command too.
 
 ## The `skill` tool
 

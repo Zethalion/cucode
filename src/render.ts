@@ -176,7 +176,7 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
   // entry (the confirmation is a status line), so entriesRev holds still and
   // the chat keeps drawing the old layout, looking unsaved.
   const knobs =
-    `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}${config.extendedSessionView ? 1 : 0}|${config.userNick}|${config.diffMode}`;
+    `${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}${config.extendedSessionView ? 1 : 0}|${config.userNick}|${config.diffMode}|${state.cucodeMode}|${state.persona ?? ""}`;
   const key = statsView
     ? `${state.uid}|stats|${c}|${knobs}|${statsRows.join("\n")}`
     : view
@@ -339,6 +339,56 @@ export function transcriptForScreen(
   const area = Math.max(0, r - 1 - headerRows - popupHeight - inputBox.lines.length);
   const render = getTranscriptRender(c, area);
   return { lines: render.lines, area, render };
+}
+
+/**
+ * Scroll the conversation so an absolute session-entry index is centered in
+ * the transcript. Older entries are paged back from the append-only log when
+ * necessary; the conversation itself is never cut or rewritten.
+ */
+export function jumpToEntry(entryIndex: number): boolean {
+  if (!Number.isInteger(entryIndex) || entryIndex < 0) return false;
+
+  // A jump always returns to the ordinary conversation, not a shell pane or
+  // the full Stats view.
+  state.jobView = null;
+  state.sessionView = "chat";
+  state.statsPopup = false;
+
+  // `entryIndex` is absolute in the session log, while `state.entries` is a
+  // sliding window. Load the older prefix when the target is before it.
+  if (state.pagedBase > 0 && entryIndex < state.pagedBase) {
+    loadOlderEntries(Number.MAX_SAFE_INTEGER);
+  }
+  let localIndex = entryIndex - state.pagedBase;
+
+  // A restored or externally edited session can have a log that is ahead of
+  // its in-memory window even with pagedBase zero. In that case, use the log
+  // as the source rather than silently doing nothing.
+  if (localIndex < 0 || localIndex >= state.entries.length) {
+    const log = readSessionEntries(state.session.id);
+    if (log.length === 0 || entryIndex >= log.length) return false;
+    state.entries = log.slice();
+    state.pagedBase = 0;
+    bumpTranscript();
+    localIndex = entryIndex;
+  }
+
+  const { area, render } = transcriptForScreen(cols(), rows());
+  const range = render.ranges.find((candidate) => candidate.entryIndex === localIndex);
+  if (!range) return false;
+
+  // drawNow() compensates for transcript growth using this value. The render
+  // just measured is the exact frame that will be painted next.
+  lastTranscriptLength = render.lines.length;
+  const maxOffset = Math.max(0, render.lines.length - area);
+  const desiredStart = Math.max(0, range.start - Math.floor(area / 2));
+  state.scrollOffset = Math.max(
+    0,
+    Math.min(maxOffset, render.lines.length - area - desiredStart),
+  );
+  drawNow();
+  return true;
 }
 
 export function maxScrollOffset(): number {
@@ -512,6 +562,11 @@ export function drawNow(): void {
     rows: r,
     config,
     mode: state.mode,
+    cucodeMode: state.cucodeMode,
+    persona: state.persona,
+    startScreen: state.startScreen,
+    startScreenIndex: state.startScreenIndex,
+    personaWizard: state.personaWizard,
     entries: pane ? pane.entries : state.entries,
     input: state.input,
     cursor: state.cursor,
@@ -558,6 +613,8 @@ export function drawNow(): void {
     sessionTabs: config.extendedSessionView ? sessionViewTabs() : undefined,
     sessionTabScroll,
     sessionPopup: state.sessionPopup,
+    modelPopup: state.modelPopup,
+    jumpPopup: state.jumpPopup,
     statsRows: state.statsPopup ? buildStatsRows(state) : null,
     undoPopup: state.undoPopup,
     memoryPopup: state.memoryPopup,
@@ -660,6 +717,8 @@ export function drawNow(): void {
   const inputFocused =
     !state.menu &&
     !state.sessionPopup &&
+    !state.modelPopup &&
+    !state.jumpPopup &&
     !state.undoPopup &&
     !state.memoryPopup &&
     !state.confirm &&

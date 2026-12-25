@@ -2,25 +2,10 @@
 
 ## Source layout
 
-```text
-src/
-  main.ts        terminal loop, config menu, slash commands, agent turn loop, guards
-  api.ts         streaming chat client, retries, token estimation, DSML cleanup
-  dsml.ts        detector/stripper and tool-call extraction for DSML tags
-  tools.ts       tool schemas and execution, workspace confinement, output caps
-  shell.ts       Git Bash / pwsh resolution, dangerous-command detection
-  config.ts      config loading, env overrides, persistence
-  memory.ts      cross-session memory: sqlite store, generated MEMORY.md,
-                 injection block, and a standalone CLI
-  redact.ts      API-key and bearer-token redaction
-  debug.ts       debug-channel and action logging
-  filematches.ts workspace file index and `@` matching
-  session.ts     session snapshots, resume lookup, and per-session logs
-  keys.ts        key decoding, including Home/End and mouse-wheel events
-  ui.ts          screen rendering, status row, ANSI-aware wrapping, markdown
-                 styling, scrolling, scrollbar, input box, @ popup, file boxes
-                 (rowUpdate() writes a row: position, erase, content)
-```
+Start with `src/main.ts` for startup and terminal lifecycle, `src/turn.ts` for
+prompt turns, `src/sessions.ts` for tabs and session restore, `src/ui.ts` for
+rendering, and `src/api.ts` for provider streaming. The remaining modules are
+grouped by feature: config, tools, memory, MCP, telemetry, and so on.
 
 ## Tests
 
@@ -28,6 +13,7 @@ Unit tests run with Bun's test runner:
 
 ```bash
 bun test
+bun run typecheck
 ```
 
 Feature seams are unit-tested where they can be kept pure: `src/undo.ts`
@@ -95,10 +81,6 @@ bun run tests/smoke.ts
 
 ## Known caveats
 
-- `cucode.cmd` passes arguments through, but `src/main.ts` ignores
-  `process.argv`; interaction is TUI-only.
-- `bunx tsc --noEmit` fails because the `bun` type definitions are not installed
-  as a dev dependency. Runtime tests work with Bun.
 - Compaction uses a model-generated summary; if that call fails it falls back to
   dropping the oldest turns.
 - DSML tool parsing supports the common invoke/parameter shape and plain JSON

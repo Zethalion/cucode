@@ -8,7 +8,14 @@ import type { ChatMessage } from "./api";
 
 export type AgentMode = "plan" | "build";
 
+/** The top-level cucode surface. Plan/build remain the agent modes inside code mode. */
+export type CucodeMode = "code" | "chat";
+
 export const AGENT_MODES: readonly AgentMode[] = ["plan", "build"];
+
+export function normalizeCucodeMode(value: unknown): CucodeMode {
+  return value === "chat" ? "chat" : "code";
+}
 
 /** Built-in tools that write: unavailable while plan mode is active. */
 export const WRITE_TOOLS = new Set(["write_file", "edit_file", "shell"]);

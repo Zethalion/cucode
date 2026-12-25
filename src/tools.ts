@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { toolEnabled, type Config, type ShellChoice } from "./config";
-import { AgentMode, isWriteTool, modeAllowsTool, modeDisabledMessage } from "./mode";
+import { AgentMode, CucodeMode, isWriteTool, modeAllowsTool, modeDisabledMessage } from "./mode";
 import { startShell, type ShellJob } from "./shell";
 import { MAX_PARALLEL_TASKS } from "./taskpool";
 import {
@@ -422,7 +422,7 @@ function resolvePath(cwd: string, path: string): string {
 }
 
 /** What the user answers when a write would lands outside the workspace. */
-export type OutsideAnswer = "once" | "always" | "deny";
+export type OutsideAnswer = "once" | "always" | "deny" | "deny_all";
 
 /**
  * How a session supplies permission. The TUI wires this to its confirm prompt
@@ -513,7 +513,11 @@ export async function runTool(
   outside?: OutsidePolicy,
   mode: AgentMode = "build",
   askUser?: (question: string, options: string[]) => Promise<string | null>,
+  cucodeMode: CucodeMode = "code",
 ): Promise<string> {
+  if (cucodeMode === "chat") {
+    throw new Error(`Tool "${name}" is unavailable in chat mode; chat mode has no tools.`);
+  }
   // The settings' tool switches apply here too, not just to the tool list: a
   // model that calls a switched-off tool anyway gets words it can act on
   // instead of the tool's real work.

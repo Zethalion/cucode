@@ -40,6 +40,8 @@ export interface MemoryRow {
   content: string;
   tags: string;
   source: string;
+  /** Empty for code-mode memory; a persona id for tool-free chat memory. */
+  persona?: string;
   pinned: number;
   created: string;
   updated: string;
@@ -67,6 +69,8 @@ export interface MemoryInput {
   title?: string;
   tags?: string;
   source?: string;
+  /** Empty for code-mode memory; a persona id for tool-free chat memory. */
+  persona?: string;
   pin?: boolean;
   /** Short index line. Derived from the content when left empty. */
   summary?: string;
@@ -77,11 +81,15 @@ export interface MemoryInput {
   validUntil?: string;
 }
 
-const MEMORY_DIR =
-  process.env.CUCODE_MEMORY_DIR || join(process.env.CUCODE_HOME || homedir(), ".cucode");
+function memoryDirectory(): string {
+  return process.env.CUCODE_MEMORY_DIR || join(process.env.CUCODE_HOME || homedir(), ".cucode");
+}
 
-export const MEMORY_DB_PATH = process.env.CUCODE_MEMORY_DB || join(MEMORY_DIR, "memory.db");
-export const MEMORY_MD_PATH = process.env.CUCODE_MEMORY_MD || join(MEMORY_DIR, "MEMORY.md");
+// These are live bindings: a test or embedding can change the environment
+// after another module has already imported this file. refreshMemoryPaths()
+// closes the old handle and updates both paths before the next operation.
+export let MEMORY_DB_PATH = process.env.CUCODE_MEMORY_DB || join(memoryDirectory(), "memory.db");
+export let MEMORY_MD_PATH = process.env.CUCODE_MEMORY_MD || join(memoryDirectory(), "MEMORY.md");
 
 const SCHEMA = `
 create table if not exists memories(
@@ -120,6 +128,9 @@ const V2_COLUMNS: [string, string][] = [
   ["words", "integer not null default 0"],
   ["hits", "integer not null default 0"],
   ["last_hit", "text not null default ''"],
+  // Persona scope is additive: existing v2 databases keep their records in
+  // the code-mode namespace and gain an empty persona column.
+  ["persona", "text not null default ''"],
 ];
 
 /**
@@ -222,13 +233,16 @@ export const MERGE_OVERLAP = 0.65;
  */
 function migrateV2(handle: Database): void {
   const version = Number((handle.query("pragma user_version").get() as { user_version?: number }).user_version ?? 0);
-  if (version >= 2) return;
   const have = new Set(
     (handle.query("pragma table_info(memories)").all() as { name: string }[]).map((column) => column.name),
   );
+  // Persona scope is an additive migration. It must also run on databases
+  // already marked v2, otherwise an existing store has no column to query.
+  if (version >= 2 && V2_COLUMNS.every(([name]) => have.has(name))) return;
   for (const [name, type] of V2_COLUMNS) {
     if (!have.has(name)) handle.run(`alter table memories add column ${name} ${type}`);
   }
+  if (version >= 2) return;
   const rows = handle
     .query("select id, title, content, tags from memories")
     .all() as { id: number; title: string; content: string; tags: string }[];
@@ -258,6 +272,23 @@ function expireMemories(handle: Database): void {
 
 let db: Database | null = null;
 
+function refreshMemoryPaths(): void {
+  const dir = memoryDirectory();
+  const nextDb = process.env.CUCODE_MEMORY_DB || join(dir, "memory.db");
+  const nextMd = process.env.CUCODE_MEMORY_MD || join(dir, "MEMORY.md");
+  if (nextDb === MEMORY_DB_PATH && nextMd === MEMORY_MD_PATH) return;
+  if (db) {
+    try {
+      db.close();
+    } catch {
+      // A closed or externally closed handle must not block a path change.
+    }
+    db = null;
+  }
+  MEMORY_DB_PATH = nextDb;
+  MEMORY_MD_PATH = nextMd;
+}
+
 // Provenance for memories written without an explicit source: the TUI sets this to the
 // current session name at startup and on every session switch, so entries written by the
 // remember tool can be traced back to the session that produced them.
@@ -272,6 +303,7 @@ export function memorySource(): string {
 }
 
 function getDb(): Database {
+  refreshMemoryPaths();
   if (db) return db;
   mkdirSync(dirname(MEMORY_DB_PATH), { recursive: true });
   const handle = new Database(MEMORY_DB_PATH, { create: true });
@@ -339,7 +371,8 @@ export function addMemory(input: MemoryInput): MemoryRow {
   const topic = deriveTopic(input.topic ?? "", tags);
   const words = wordCount(`${title} ${content}`);
   const validUntil = (input.validUntil ?? "").trim().slice(0, 10);
-  const rows = listMemories();
+  const persona = (input.persona ?? "").trim();
+  const rows = listMemories(undefined, persona);
 
   // Same text twice is one memory: merge into the existing row (bump updated,
   // honour a late pin) instead of stacking duplicates that each eat a slice of
@@ -390,13 +423,14 @@ export function addMemory(input: MemoryInput): MemoryRow {
   }
 
   const statement = getDb().run(
-    "insert into memories(kind,title,content,tags,source,pinned,created,updated,summary,topic,valid_until,words,replaces) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "insert into memories(kind,title,content,tags,source,persona,pinned,created,updated,summary,topic,valid_until,words,replaces) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     [
       kind,
       title,
       content,
       tags,
       (input.source ?? "").trim() || currentSource,
+      persona,
       input.pin ? 1 : 0,
       stamp,
       stamp,
@@ -488,13 +522,25 @@ export function deleteMemory(id: number): boolean {
  * the human-facing list, the mirror and dedup - things that should still see a
  * superseded or expired fact rather than pretend it never existed.
  */
-export function listMemories(kind?: string): MemoryRow[] {
+export function listMemories(kind?: string, persona: string | null = ""): MemoryRow[] {
   const filter = kind && kind !== "all" ? guardKind(kind) : "";
-  const sql = filter
-    ? "select * from memories where kind=? order by pinned desc, updated desc, id desc"
-    : "select * from memories order by pinned desc, updated desc, id desc";
-  const statement = getDb().query(sql);
-  return (filter ? statement.all(filter) : statement.all()) as MemoryRow[];
+  const clauses: string[] = [];
+  const values: string[] = [];
+  // null means every namespace (used by the generated mirror); the default
+  // empty string is the original code-mode store.
+  if (persona !== null) {
+    clauses.push("persona=?");
+    values.push(persona);
+  }
+  if (filter) {
+    clauses.push("kind=?");
+    values.push(filter);
+  }
+  const where = clauses.length ? ` where ${clauses.join(" and ")}` : "";
+  const statement = getDb().query(
+    `select * from memories${where} order by pinned desc, updated desc, id desc`,
+  );
+  return statement.all(...values) as MemoryRow[];
 }
 
 /**
@@ -502,17 +548,17 @@ export function listMemories(kind?: string): MemoryRow[] {
  * date. The distinction is the point of v2 - a replaced fact stays in the
  * database for audit and stops being stated to the model as if it were current.
  */
-export function activeMemories(): MemoryRow[] {
+export function activeMemories(persona: string | null = ""): MemoryRow[] {
   const today = new Date().toISOString().slice(0, 10);
-  return listMemories().filter(
+  return listMemories(undefined, persona).filter(
     (r) => !r.replaced_by && !r.stale && !(r.valid_until && r.valid_until < today),
   );
 }
 
 /** Records set aside for review: expired, marked stale, or superseded. */
-export function inactiveMemories(): MemoryRow[] {
+export function inactiveMemories(persona: string | null = ""): MemoryRow[] {
   const today = new Date().toISOString().slice(0, 10);
-  return listMemories().filter(
+  return listMemories(undefined, persona).filter(
     (r) => r.replaced_by || r.stale || (r.valid_until && r.valid_until < today),
   );
 }
@@ -542,10 +588,15 @@ const FIELD_WEIGHTS = { headline: 3, summary: 2, body: 1 } as const;
  * A quoted phrase still searches as a phrase, and a query nothing scores falls
  * back to the substring test, so the old behaviour remains the floor.
  */
-export function searchMemories(query: string, kind?: string, opts: { includeStale?: boolean } = {}): MemoryRow[] {
+export function searchMemories(
+  query: string,
+  kind?: string,
+  opts: { includeStale?: boolean; persona?: string | null } = {},
+): MemoryRow[] {
   const q = (query ?? "").trim();
   const filter = kind && kind !== "all" ? guardKind(kind) : "";
-  const pool = (opts.includeStale ? listMemories() : activeMemories()).filter(
+  const persona = opts.persona === undefined ? "" : opts.persona;
+  const pool = (opts.includeStale ? listMemories(undefined, persona) : activeMemories(persona)).filter(
     (r) => !filter || r.kind === filter,
   );
   if (!q) return pool;
@@ -595,11 +646,11 @@ export function searchMemories(query: string, kind?: string, opts: { includeStal
 
   if (!scored.length) {
     // Nothing to score on: the substring test, as before, rather than nothing.
-    const like = `%${lower.replace(/[%_]/g, "")}%`;
-    const statement = getDb().query(
-      "select * from memories where lower(title||' '||content||' '||tags||' '||kind) like ? order by pinned desc, updated desc, id desc",
+    // Filter the already-scoped pool so a fallback cannot leak another
+    // persona's records into this persona's recall results.
+    return pool.filter((r) =>
+      `${r.title} ${r.content} ${r.tags} ${r.kind}`.toLowerCase().includes(lower),
     );
-    return statement.all(like) as MemoryRow[];
   }
 
   const found = scored.map((hit) => hit.row);
@@ -625,8 +676,10 @@ export function memoryEvents(id: number): { at: string; what: string }[] {
     .all(id) as { at: string; what: string }[];
 }
 
-export function countMemories(): number {
-  const record = getDb().query("select count(*) n from memories").get() as { n: number };
+export function countMemories(persona: string | null = ""): number {
+  const record = persona === null
+    ? (getDb().query("select count(*) n from memories").get() as { n: number })
+    : (getDb().query("select count(*) n from memories where persona=?").get(persona) as { n: number });
   return Number(record.n);
 }
 
@@ -655,7 +708,7 @@ export function memoryStats(): { total: number; pinned: number; byKind: Record<s
   const updated = String(
     (handle.query("select max(updated) u from memories").get() as { u: string | null }).u ?? "",
   );
-  return { total: countMemories(), pinned, byKind, updated };
+  return { total: countMemories(null), pinned, byKind, updated };
 }
 
 // ---------------------------------------------------------------- snapshot + injection
@@ -673,8 +726,9 @@ function normalizeTags(tags: string): string {
  * hand edits are lost on the next mutation, exactly like ISSUES.md in the issue tracker.
  */
 export function syncMemoryMd(): void {
+  refreshMemoryPaths();
   mkdirSync(dirname(MEMORY_MD_PATH), { recursive: true });
-  const rows = listMemories();
+  const rows = listMemories(undefined, null);
   const lines = [
     "# cucode memory",
     "",
@@ -790,14 +844,18 @@ export function renderMemoryBlock(maxChars: number, rows = activeMemories()): st
 }
 
 /** What the prompt actually carries for memory, and what it costs in characters. */
-export function memoryIndexReport(maxChars: number): { lines: number; chars: number; omitted: number } {
-  const rows = activeMemories();
+export function memoryIndexReport(
+  maxChars: number,
+  persona: string | null = "",
+): { lines: number; chars: number; omitted: number } {
+  const rows = activeMemories(persona);
   const block = renderMemoryBlock(maxChars, rows);
   const lines = block ? block.split("\n").length - 1 : 0;
   return { lines, chars: block.length, omitted: Math.max(0, rows.length - lines) };
 }
 
 export function memoryPaths(): { db: string; md: string } {
+  refreshMemoryPaths();
   return { db: MEMORY_DB_PATH, md: MEMORY_MD_PATH };
 }
 
@@ -809,10 +867,12 @@ export function closeMemoryDb(): void {
 }
 
 export function memoryMdExists(): boolean {
+  refreshMemoryPaths();
   return existsSync(MEMORY_MD_PATH);
 }
 
 export function memoryMdLines(limit = 40): string[] {
+  refreshMemoryPaths();
   if (!existsSync(MEMORY_MD_PATH)) return [];
   return readFileSync(MEMORY_MD_PATH, "utf8")
     .split(/\r?\n/)

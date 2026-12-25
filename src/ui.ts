@@ -13,7 +13,8 @@ import {
   previewScale,
 } from "./graphics";
 import type { Config, DiffMode } from "./config";
-import { modeIndicator, type AgentMode } from "./mode";
+import { modeIndicator, type AgentMode, type CucodeMode } from "./mode";
+import { ARCHETYPES, archetypeById, type PersonaWizardState } from "./personas";
 import type { DiffRow } from "./diff";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -50,6 +51,8 @@ export interface ClickRegion {
   speedToggle?: boolean;
   /** Set on the status row's mode segment: clicking toggles plan/build. */
   modeToggle?: boolean;
+  /** Start-screen mode choice: 0 = code, 1 = chat. */
+  startScreenChoice?: number;
   /** Set on the status row's ctx segment: clicking opens the stats window. */
   ctxStats?: boolean;
   /** True on the stats window's own rows: clicks inside stay inert. */
@@ -72,6 +75,10 @@ export interface ClickRegion {
   sessionIndex?: number;
   /** Undo-picker hit region: index of the prompt-turn row this region selects. */
   undoIndex?: number;
+  /** Model-picker hit region: index of the saved provider/model row. */
+  modelIndex?: number;
+  /** Jump-picker hit region: index of the user-message row. */
+  jumpIndex?: number;
   /** Memory-manager hit region: index of the record row this region selects. */
   memoryIndex?: number;
   /** Memory-manager hit region: button action to run. */
@@ -97,6 +104,8 @@ export interface ClickRegion {
 }
 
 export type MenuFieldKey =
+  | "providerProfile"
+  | "providerServer"
   | "providerUrl"
   | "apiKey"
   | "model"
@@ -284,6 +293,37 @@ export interface UndoPopupState {
   index: number;
 }
 
+/** One saved provider/server/model choice in the /model picker. */
+export interface ModelPopupItem {
+  /** Saved profile id, or "manual" for the current unsaved connection. */
+  profileId: string;
+  /** Saved server id, empty for the manual connection. */
+  serverId: string;
+  /** Display names, kept separate from the stable ids used to apply a choice. */
+  provider: string;
+  server: string;
+  url: string;
+  model: string;
+  /** True when this row is the live provider URL and model. */
+  current: boolean;
+}
+
+export interface ModelPopupState {
+  items: ModelPopupItem[];
+  index: number;
+}
+
+/** One user-message row in the /jump picker. */
+export interface JumpPopupItem extends UndoPopupItem {
+  /** Absolute index in the session entry log. */
+  entryIndex: number;
+}
+
+export interface JumpPopupState {
+  items: JumpPopupItem[];
+  index: number;
+}
+
 /**
  * Memory manager popup (over the config menu): browse, create, edit and
  * delete the records behind the remember/recall tools and /memory. The
@@ -314,6 +354,13 @@ export interface ScreenState {
   config: Config;
   /** Agent mode shown in the status bar: plan (read-only) or build. */
   mode?: AgentMode;
+  /** Top-level surface and active persona shown in the status bar. */
+  cucodeMode?: CucodeMode;
+  persona?: string | null;
+  /** Fresh-launch mode chooser and the active new-persona wizard. */
+  startScreen?: boolean;
+  startScreenIndex?: number;
+  personaWizard?: PersonaWizardState | null;
   entries: Entry[];
   input: string;
   cursor: number;
@@ -362,6 +409,10 @@ export interface ScreenState {
   imagePopup?: { path: string; crop?: ImageCrop | null; zoom?: number } | null;
   /** Resume-session picker; centered over the chat like the config menu. */
   sessionPopup?: SessionPopupState | null;
+  /** Saved provider/model picker opened by a bare /model. */
+  modelPopup?: ModelPopupState | null;
+  /** User-message picker opened by /jump. */
+  jumpPopup?: JumpPopupState | null;
   undoPopup?: UndoPopupState | null;
   /**
    * Memory manager popup: layered over the config menu (which stays open
@@ -837,15 +888,15 @@ function toolBoxAccent(toolName: string): string {
   return `${TOOL_ACCENTS[toolName] ?? "\x1b[90m"}▍\x1b[39m`;
 }
 
-/** One full-width band line: accent bar + dark blue background, no borders. */
-function toolBoxLine(text: string, width: number, accent = ""): string {
+/** One band line: accent bar + configurable background, no borders. */
+function toolBoxLine(text: string, width: number, accent = "", background = TOOL_BOX_BG): string {
   const inner = Math.max(1, width - 2 - (accent ? 1 : 0));
   const clipped = fitVisible(text, inner);
   const pad = Math.max(0, inner - visibleLength(clipped));
   // Highlighting ends with a full reset; re-arm the background after it so
   // the band survives inner escape codes.
-  const body = clipped.replace(/\x1b\[0m/g, `\x1b[0m${TOOL_BOX_BG}`);
-  return `${accent}${TOOL_BOX_BG} ${body}${" ".repeat(pad)} ${RESET}`;
+  const body = clipped.replace(/\x1b\[0m/g, `\x1b[0m${background}`);
+  return `${accent}${background} ${body}${" ".repeat(pad)} ${RESET}`;
 }
 
 function fileBoxTopBorder(label: string, width: number): string {
@@ -1833,12 +1884,13 @@ export function statusSegments(state: ScreenState): {
   shell: string;
   mode: string;
 } {
+  const chat = state.cucodeMode === "chat";
   return {
     speed: speedSegmentText(state),
     ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
     thinking: `think ${state.config.thinkingLevel}`,
-    shell: state.config.shell === "bash" ? "bash (git)" : "pwsh",
-    mode: modeIndicator(state.mode ?? "build"),
+    shell: chat ? "no tools" : state.config.shell === "bash" ? "bash (git)" : "pwsh",
+    mode: chat ? `CHAT ${state.persona || "persona"}` : modeIndicator(state.mode ?? "build"),
   };
 }
 
@@ -2021,11 +2073,13 @@ function renderStatus(
 ): string {
   const { speed, ctx, thinking, shell, mode: modeText } = segs ?? statusSegments(state);
   const agentMode = state.mode ?? "build";
+  const chat = state.cucodeMode === "chat";
   // Distinct indicator per mode: cyan bold for plan (read-only), green bold
-  // for build (read-write). The trailing 90m keeps the separators dim after
-  // the colored text resets.
-  const modeStyled =
-    agentMode === "plan"
+  // for build (read-write), and magenta for persona chat. The trailing 90m
+  // keeps the separators dim after the colored text resets.
+  const modeStyled = chat
+    ? `\x1b[35;1m${modeText}${RESET}\x1b[90m`
+    : agentMode === "plan"
       ? `\x1b[36;1m${modeText}${RESET}\x1b[90m`
       : `\x1b[32;1m${modeText}${RESET}\x1b[90m`;
   // While a turn is streaming or background shell jobs are still running, the
@@ -2744,6 +2798,74 @@ export function renderSessionPopup(
 }
 
 /**
+ * The /model picker: saved provider/server/model rows in a centered window.
+ * The current connection is marked, and rows carry hit regions for mouse
+ * selection just like the resume and undo pickers.
+ */
+export function renderModelPopup(
+  popup: ModelPopupState,
+  cols: number,
+  rows: number,
+): { lines: string[]; regions: { row: number; index: number }[] } {
+  const width = Math.max(30, Math.min(cols - 4, 96));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const inner = width - 2;
+  const chrome = 3;
+  const maxItems = Math.max(1, Math.min(popup.items.length, rows - 3 - 2 - chrome));
+  const start = Math.max(
+    0,
+    Math.min(popup.index - Math.floor(maxItems / 2), Math.max(0, popup.items.length - maxItems)),
+  );
+  const showBar = popup.items.length > maxItems;
+  const textWidth = Math.max(8, inner - 1 - (showBar ? 2 : 0));
+  const thumbLen = showBar
+    ? Math.max(1, Math.round((maxItems / popup.items.length) * maxItems))
+    : 0;
+  const thumbTop = showBar
+    ? Math.round((start / Math.max(1, popup.items.length - maxItems)) * (maxItems - thumbLen))
+    : 0;
+  const padLeft = " ".repeat(left);
+  const padRight = " ".repeat(Math.max(0, cols - left - width));
+  const barFor = (thumb: boolean): string =>
+    showBar ? `${thumb ? "\x1b[97m█" : "\x1b[90m│"}${RESET} ` : "";
+  const row = (text: string, color: string, rowInView = -1, thumb = false): string => {
+    const clipped = truncatePlain(text, textWidth);
+    const pad = Math.max(0, textWidth - displayWidth(clipped));
+    const bar = rowInView >= 0 ? barFor(thumb) : showBar ? `\x1b[90m│${RESET} ` : "";
+    return `${padLeft}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}${bar}\x1b[36m│${RESET}${padRight}`;
+  };
+
+  const lines: string[] = [];
+  const regions: { row: number; index: number }[] = [];
+  const title = ` select model (${popup.items.length}) `;
+  const titleFill = Math.max(0, inner - displayWidth(title));
+  lines.push(`${padLeft}\x1b[36m┌${title}${"─".repeat(titleFill)}┐${RESET}${padRight}`);
+  lines.push(`${padLeft}\x1b[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
+
+  for (let i = start; i < start + maxItems; i += 1) {
+    const item = popup.items[i];
+    if (!item) break;
+    const selected = i === popup.index;
+    const prefix = selected ? "▸ " : "  ";
+    const current = item.current ? "  (current)" : "";
+    const text = `${prefix}${item.provider} / ${item.server}  ${item.model}${current}`;
+    const rowInView = i - start;
+    lines.push(
+      row(
+        text,
+        selected ? "\x1b[35;1m" : "\x1b[90m",
+        rowInView,
+        rowInView >= thumbTop && rowInView < thumbTop + thumbLen,
+      ),
+    );
+    regions.push({ row: lines.length - 1, index: i });
+  }
+
+  lines.push(`${padLeft}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padRight}`);
+  return { lines, regions };
+}
+
+/**
  * The /undo history picker: a big centered window listing every prompt turn
  * with its clock stamp. Enter rolls the conversation back to the selected
  * row, f forks the chat there; rows carry hit regions so a click selects.
@@ -2752,6 +2874,7 @@ export function renderUndoPopup(
   popup: UndoPopupState,
   cols: number,
   rows: number,
+  titleOverride?: string,
 ): { lines: string[]; regions: { row: number; index: number }[] } {
   const width = Math.max(30, Math.min(cols - 4, 96));
   const left = Math.max(0, Math.floor((cols - width) / 2));
@@ -2789,7 +2912,7 @@ export function renderUndoPopup(
   const lines: string[] = [];
   const regions: { row: number; index: number }[] = [];
 
-  const title = ` undo & fork (${popup.items.length}) `;
+  const title = titleOverride ?? ` undo & fork (${popup.items.length}) `;
   const titleFill = Math.max(0, inner - displayWidth(title));
   lines.push(`${padLeft}[36m┌${title}${"─".repeat(titleFill)}┐${RESET}${padRight}`);
   lines.push(`${padLeft}[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
@@ -2816,6 +2939,15 @@ export function renderUndoPopup(
   lines.push(`${padLeft}[36m└${"─".repeat(inner)}┘${RESET}${padRight}`);
 
   return { lines, regions };
+}
+
+/** The /jump picker shares the history rows, but only changes the viewport. */
+export function renderJumpPopup(
+  popup: JumpPopupState,
+  cols: number,
+  rows: number,
+): { lines: string[]; regions: { row: number; index: number }[] } {
+  return renderUndoPopup(popup, cols, rows, ` jump to message (${popup.items.length}) `);
 }
 
 export function renderFilePopup(
@@ -3264,6 +3396,197 @@ function renderJobMonitor(
   return { lines, clear };
 }
 
+interface SpecialScreenChoice {
+  label: string;
+  index: number;
+}
+
+/** Shared chrome for the fresh-launch chooser and the persona wizard. */
+function renderSpecialScreen(
+  state: ScreenState,
+  cols: number,
+  rows: number,
+  title: string,
+  body: string[],
+  choices: SpecialScreenChoice[],
+): {
+  lines: string[];
+  cursorRow: number;
+  cursorCol: number;
+  clickRegions: ClickRegion[];
+  scrollbar: ScrollbarInfo | null;
+} {
+  const inputBox = renderInputBox(state.input, state.cursor, cols, rows, "❯ ");
+  const lines: string[] = [];
+  const add = (text = "", color = ""): void => {
+    lines.push(`${color}${fitVisible(text, cols)}${RESET}`);
+  };
+  add(title, "\x1b[1;36m");
+  add("");
+  for (const line of body) add(line, line.startsWith("  ") ? "\x1b[90m" : "\x1b[97m");
+  const choiceRows: { row: number; index: number }[] = [];
+  for (const choice of choices) {
+    choiceRows.push({ row: lines.length, index: choice.index });
+    add(choice.label, choice.index === (state.startScreenIndex ?? 0) ? "\x1b[35;1m" : "\x1b[97m");
+  }
+  add("");
+  add("Type a message and Enter to enter code mode, or use /code and /chat.", "\x1b[90m");
+  add("↑↓ select · 1/2 choose · Enter confirm · slash commands remain available", "\x1b[90m");
+  const inputStart = Math.max(lines.length, rows - 1 - inputBox.lines.length - 1);
+  while (lines.length < inputStart) lines.push("");
+  const actualInputStart = lines.length;
+  lines.push(...inputBox.lines);
+  lines.push(renderStatus(state, cols));
+  const clickRegions: ClickRegion[] = choiceRows.map((choice) => ({
+    start: choice.row + 1,
+    end: choice.row + 1,
+    entryIndex: -1,
+    xStart: 1,
+    xEnd: cols,
+    startScreenChoice: choice.index,
+  }));
+  return {
+    lines,
+    cursorRow: actualInputStart + inputBox.cursorRow + 1,
+    cursorCol: inputBox.cursorCol,
+    clickRegions,
+    scrollbar: null,
+  };
+}
+
+interface StartScreenRow {
+  line: string;
+  choice?: number;
+}
+
+// A dense, lowercase block wordmark: three rows using full, half and quarter blocks.
+const CUCODE_BLOCK_ART = [
+  "▖▀▀▀  █   █ ▖▀▀▀  ▖▀▀▀▗     █  ▄▀▀█",
+  "█     █   █ █     █   █ █▀▀▀█  █▄▄▄",
+  "▘▄▄▄  ▘▄▄▄▝ ▘▄▄▄  ▘▄▄▄▝ ▙▄▄▄▜  ▀▄▄▄",
+];
+
+function centerStartLine(line: string, cols: number, width: number): string {
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const right = Math.max(0, cols - left - width);
+  return `${" ".repeat(left)}${line}${" ".repeat(right)}`;
+}
+
+function renderStartScreen(state: ScreenState, cols: number, rows: number) {
+  const selected = state.startScreenIndex ?? 0;
+  const inputBox = renderInputBox(state.input, state.cursor, cols, rows, "❯ ");
+  const panelWidth = Math.max(1, Math.min(cols - 2, 64));
+  const panelLeft = Math.max(0, Math.floor((cols - panelWidth) / 2));
+  const accent = "\x1b[96m▍\x1b[39m";
+  const panelRow = (text: string, color = INPUT_FG, choice?: number): StartScreenRow => ({
+    // Tool calls use an accent bar and a dark band. The start menu uses the
+    // same band geometry, but the input box's gray background instead.
+    line: centerStartLine(
+      toolBoxLine(`${color}${text}\x1b[0m`, panelWidth, accent, INPUT_BG),
+      cols,
+      panelWidth,
+    ),
+    choice,
+  });
+  const blank = panelRow("");
+  const title = panelRow("choose a mode", "\x1b[1;97m");
+  const descriptions = [
+    panelRow("Code mode · files, shell, and tools"),
+    panelRow("Chat mode · tool-free persona conversation"),
+  ];
+  const choices: SpecialScreenChoice[] = [
+    { label: `${selected === 0 ? "▸" : " "} 1. Code mode`, index: 0 },
+    { label: `${selected === 1 ? "▸" : " "} 2. Chat mode`, index: 1 },
+  ];
+  const choiceRows = choices.map((choice) =>
+    panelRow(
+      choice.label,
+      choice.index === selected ? "\x1b[1;35m" : INPUT_FG,
+      choice.index,
+    ),
+  );
+  const hints = [
+    panelRow("↑↓ select · 1/2 choose · Enter confirm", "\x1b[38;5;251m"),
+    panelRow("Type a message and Enter to enter code mode", "\x1b[38;5;251m"),
+  ];
+  const fullPanel = [title, blank, ...descriptions, blank, ...choiceRows, blank, ...hints];
+  const compactPanel = [title, ...choiceRows, hints[0]];
+  const artRows: StartScreenRow[] = CUCODE_BLOCK_ART.map((text) => {
+    // fitVisible clips without adding an ellipsis, keeping the wordmark
+    // block-only even when the console is narrow.
+    const clipped = fitVisible(text, cols).trimEnd();
+    return {
+      line: centerStartLine(`\x1b[1;36m${clipped}${RESET}`, cols, displayWidth(clipped)),
+    };
+  });
+  const fullBlock = [...artRows, { line: "" }, ...fullPanel];
+  const compactBlock = [...artRows, { line: "" }, ...compactPanel];
+  const inputStart = Math.max(0, rows - 1 - inputBox.lines.length);
+  let block: StartScreenRow[];
+  if (fullBlock.length <= inputStart) block = fullBlock;
+  else if (compactBlock.length <= inputStart) block = compactBlock;
+  else if (compactPanel.length <= inputStart) block = compactPanel;
+  else block = choiceRows.slice(0, inputStart);
+
+  const top = Math.max(0, Math.floor((inputStart - block.length) / 2));
+  const lines: string[] = Array.from({ length: top }, () => "");
+  const clickRegions: ClickRegion[] = [];
+  for (const row of block) {
+    if (row.choice !== undefined) {
+      clickRegions.push({
+        start: lines.length + 1,
+        end: lines.length + 1,
+        entryIndex: -1,
+        xStart: panelLeft + 1,
+        xEnd: panelLeft + panelWidth,
+        startScreenChoice: row.choice,
+      });
+    }
+    lines.push(row.line);
+  }
+  while (lines.length < inputStart) lines.push("");
+  const actualInputStart = lines.length;
+  lines.push(...inputBox.lines);
+  lines.push(renderStatus(state, cols));
+  return {
+    lines,
+    cursorRow: actualInputStart + inputBox.cursorRow + 1,
+    cursorCol: inputBox.cursorCol,
+    clickRegions,
+    scrollbar: null,
+  };
+}
+
+function renderPersonaWizardScreen(state: ScreenState, cols: number, rows: number) {
+  const wizard = state.personaWizard;
+  if (!wizard) return renderStartScreen(state, cols, rows);
+  const archetype = archetypeById(wizard.archetype);
+  const body: string[] = [
+    `New persona: ${wizard.name}`,
+    "",
+    wizard.step === "archetype"
+      ? `Step 1 of 2 — choose an archetype (selected: ${archetype.name}).`
+      : `Step 2 of 2 — edit the SOUL.md prompt for ${archetype.name}.`,
+    "",
+  ];
+  if (wizard.step === "archetype") {
+    body.push(
+      "Type an archetype name or number, then Enter.",
+      ...ARCHETYPES.map((entry, index) => `  ${index + 1}. ${entry.name}`),
+      "",
+      "The next step lets you edit the persona's SOUL.md. /cancel cancels.",
+    );
+  } else {
+    body.push(
+      "Edit the prompt in the input box, then Enter to create the profile.",
+      "An empty prompt is allowed. /cancel cancels.",
+      "",
+      `SOUL.md will be stored with persona "${wizard.name}".`,
+    );
+  }
+  return renderSpecialScreen(state, cols, rows, "cucode — new persona", body, []);
+}
+
 export function renderScreen(state: ScreenState): {
   lines: string[];
   cursorRow: number;
@@ -3273,6 +3596,13 @@ export function renderScreen(state: ScreenState): {
 } {
   const cols = Math.max(20, state.cols);
   const rows = Math.max(8, state.rows);
+  // A menu or editor opened from the chooser is an overlay, not a reason to
+  // hide it behind the chooser. This also keeps direct renderer tests and
+  // embedders that install a menu on a fresh state working normally.
+  if (state.startScreen && !state.menu && !state.memoryPopup && !state.promptEdit) {
+    return renderStartScreen(state, cols, rows);
+  }
+  if (state.personaWizard) return renderPersonaWizardScreen(state, cols, rows);
   // The status segments feed the status row in every branch below plus the
   // click-region sizing: computed once per frame.
   const segs = statusSegments(state);
@@ -3423,6 +3753,66 @@ export function renderScreen(state: ScreenState): {
     );
     lines.push(renderStatus(state, cols, segs));
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: headerRegions, scrollbar: null };
+  }
+
+  // Saved provider/model picker: centered over the chat like the other pickers.
+  if (state.modelPopup) {
+    const pop = renderModelPopup(state.modelPopup, cols, rows);
+    const area = popupArea;
+    const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
+    while (lines.length < headerCount + top) lines.push("");
+    for (const line of pop.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+
+    const modelClickRegions: ClickRegion[] = [];
+    for (const region of pop.regions) {
+      const screenRow = headerCount + top + region.row + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      modelClickRegions.push({
+        start: screenRow,
+        end: screenRow,
+        entryIndex: -1,
+        modelIndex: region.index,
+      });
+    }
+
+    lines.push(
+      `\x1b[90m${truncatePlain("↑↓ select · Enter use model · Esc close", cols)}${RESET}`,
+    );
+    lines.push(renderStatus(state, cols, segs));
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...modelClickRegions], scrollbar: null };
+  }
+
+  // User-message jump picker: same centered treatment as the history picker.
+  if (state.jumpPopup) {
+    const pop = renderJumpPopup(state.jumpPopup, cols, rows);
+    const area = popupArea;
+    const top = Math.max(0, Math.floor((area - pop.lines.length) / 2));
+    while (lines.length < headerCount + top) lines.push("");
+    for (const line of pop.lines) {
+      if (lines.length < rows - 2) lines.push(line);
+    }
+    while (lines.length < rows - 2) lines.push("");
+
+    const jumpClickRegions: ClickRegion[] = [];
+    for (const region of pop.regions) {
+      const screenRow = headerCount + top + region.row + 1; // 1-based
+      if (screenRow > rows - 2) break;
+      jumpClickRegions.push({
+        start: screenRow,
+        end: screenRow,
+        entryIndex: -1,
+        jumpIndex: region.index,
+      });
+    }
+
+    lines.push(
+      `\x1b[90m${truncatePlain("↑↓ select · Enter jump · Esc close", cols)}${RESET}`,
+    );
+    lines.push(renderStatus(state, cols, segs));
+    return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...jumpClickRegions], scrollbar: null };
   }
 
   // Undo & fork history picker: same centered treatment as the resume picker.

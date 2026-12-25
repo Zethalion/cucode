@@ -71,7 +71,7 @@ export interface ModelProfile {
   patterns: string[];
   /** Knobs written when the profile applies (each value evidence-backed). */
   set: Partial<Pick<Config, ProfileKnob>>;
-  /** Appended to the system prompt for every turn while the profile is active. */
+  /** Optional guidance appended to the system prompt; logic-only profiles use an empty string. */
   addendum: string;
   /**
    * Whether the served engine lets DeepSeek-style DSML tool-call markup leak

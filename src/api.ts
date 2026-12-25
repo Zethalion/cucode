@@ -451,7 +451,7 @@ interface StreamOptions {
    * model really did generate it). Callers count it as output tokens so the
    * live tok/s and ctx readouts keep moving while a tool call streams.
    */
-  onToolCall?: (chunk: string) => void;
+  onToolCall?: (chunk: string, call?: ToolCall, index?: number) => void;
   /** User-visible transport notice: e.g. a replay-degrade level took effect
    * because the provider rejected the request shape. */
   onNotice?: (message: string) => void;
@@ -668,7 +668,9 @@ interface StreamState {
   thinkingRouter: ThinkingRouter;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
-  onToolCall?: (chunk: string) => void;
+  onToolCall?: (chunk: string, call?: ToolCall, index?: number) => void;
+  /** Last native call index, used when a provider omits index on later deltas. */
+  lastToolCallIndex?: number;
   contentSentinel: RepetitionSentinel;
   reasoningSentinel: RepetitionSentinel;
   watchdog: "repetition" | "reasoning_cap" | null;
@@ -756,8 +758,23 @@ function applyPayload(payload: any, state: StreamState): void {
       const frag =
         (typeof call.function?.name === "string" ? call.function.name : "") +
         (typeof call.function?.arguments === "string" ? call.function.arguments : "");
-      if (frag.length) state.onToolCall?.(frag);
-      mergeToolCall(state.toolCalls, call, state.toolCalls.size);
+      const hasName = typeof call.function?.name === "string" && call.function.name.length > 0;
+      const hasNewId =
+        typeof call.id === "string" &&
+        ![...state.toolCalls.values()].some((existing) => existing.id === call.id);
+      // Providers commonly send index only on the first fragment. A later
+      // arguments-only delta belongs to the call just merged, while a new
+      // name or id starts the next call.
+      const index =
+        typeof call.index === "number"
+          ? call.index
+          : hasName || hasNewId
+            ? state.toolCalls.size
+            : state.lastToolCallIndex ?? Math.max(0, state.toolCalls.size - 1);
+      mergeToolCall(state.toolCalls, call, index);
+      state.lastToolCallIndex = index;
+      const merged = state.toolCalls.get(index);
+      if (frag.length) state.onToolCall?.(frag, merged, index);
     }
   }
 }

@@ -3,8 +3,9 @@
 ## Scrolling
 
 The transcript can be scrolled back with `PageUp` / `PageDown`, jumped to the
-top or bottom with `Home` / `End`, and scrolled with the mouse wheel. The status
-row shows the scroll offset when the view is not at the bottom.
+top or bottom with `Home` / `End`, and scrolled with the mouse wheel. `/jump`
+opens a picker of user messages and scrolls directly to the selected one. The
+status row shows the scroll offset when the view is not at the bottom.
 
 ## The scrollbar
 

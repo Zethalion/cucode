@@ -1,19 +1,23 @@
-// Popup surfaces: the resume picker, the @ file-typeahead, the next-steps
-// suggestion accepters, and the /undo history popup with its rollbacks.
+// Popup surfaces: the resume, model, and jump pickers, the @ file-typeahead,
+// next-steps suggestion accepters, and the /undo history popup with its rollbacks.
 // Carved from main.ts in the main-split refactor, verbatim; setFileIndex
 // is the single seam for the two config-invalidation writes left in main.ts.
 
 import { entryClockStamp, submit } from "./dispatch";
-import { createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, tabIsEmpty } from "./sessions";
+import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, tabIsEmpty } from "./sessions";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
+import { saveConfig } from "./config";
+import { clearProviderSelection, selectProviderProfile } from "./providerProfiles";
 import { redactSecrets } from "./redact";
-import { bumpTranscript, drawInputOnly, drawNow } from "./render";
+import { bumpTranscript, drawInputOnly, drawNow, jumpToEntry } from "./render";
 import { SessionRecord, findSessions, readAllSessions, readSessionEntries, readTabLayout, seedSessionEntries } from "./session";
 import { stripControls } from "./text";
-import { SuggestionItem } from "./ui";
+import { jumpHistory } from "./jump";
+import { SuggestionItem, type Entry, type ModelPopupItem } from "./ui";
 import { UndoTarget, undoHistory } from "./undo";
 import { config, info, start } from "./main";
+import { startContextDetection, startThinkingDetection } from "./telemetry";
 
 
 export let fileIndex: string[] | null = null;
@@ -67,6 +71,122 @@ export function acceptSessionPopup(): void {
     return;
   }
   applyResumedSession(record);
+}
+
+/** Flatten saved provider profiles into the rows shown by the /model picker. */
+export function modelPopupItems(): ModelPopupItem[] {
+  const items: ModelPopupItem[] = [];
+  for (const profile of config.providerProfiles) {
+    for (const server of profile.servers) {
+      for (const model of server.models) {
+        items.push({
+          profileId: profile.id,
+          serverId: server.id,
+          provider: stripControls(profile.name),
+          server: stripControls(server.name),
+          url: server.url,
+          model,
+          current: server.url === config.providerUrl && model === config.model,
+        });
+      }
+    }
+  }
+
+  // A manually entered model is not necessarily present in any saved profile.
+  // Keep it as a selectable row so the picker still opens on the live model.
+  if (config.model && !items.some((item) => item.url === config.providerUrl && item.model === config.model)) {
+    items.unshift({
+      profileId: "manual",
+      serverId: "",
+      provider: "Current connection",
+      server: "Manual",
+      url: config.providerUrl,
+      model: config.model,
+      current: true,
+    });
+  }
+  return items;
+}
+
+function initialModelPopupIndex(items: ModelPopupItem[]): number {
+  const active = items.findIndex((item) =>
+    item.profileId === config.activeProviderProfile &&
+    item.serverId === config.activeProviderServer &&
+    item.model === config.model,
+  );
+  if (active >= 0) return active;
+  const current = items.findIndex((item) => item.current);
+  return current >= 0 ? current : 0;
+}
+
+/** Open the saved provider/model picker, highlighting the live model. */
+export function openModelPopup(): void {
+  const items = modelPopupItems();
+  if (items.length === 0) {
+    info("No saved provider models. Add one with /provider model add.");
+    return;
+  }
+  state.modelPopup = { items, index: initialModelPopupIndex(items) };
+  drawNow();
+}
+
+/** Rebuild the rows after provider detection adopts a different model. */
+export function refreshModelPopup(): void {
+  const popup = state.modelPopup;
+  if (!popup) return;
+  const items = modelPopupItems();
+  if (items.length === 0) {
+    closeModelPopup();
+    return;
+  }
+  popup.items = items;
+  popup.index = initialModelPopupIndex(items);
+  drawNow();
+}
+
+export function closeModelPopup(): void {
+  state.modelPopup = null;
+  drawNow();
+}
+
+export function moveModelPopup(step: number): void {
+  const popup = state.modelPopup;
+  if (!popup || popup.items.length === 0) return;
+  const n = popup.items.length;
+  popup.index = (popup.index + step + n) % n;
+  drawNow();
+}
+
+/** Apply the highlighted saved connection, or the current manual connection. */
+export function acceptModelPopup(): void {
+  const popup = state.modelPopup;
+  if (!popup || popup.items.length === 0) {
+    closeModelPopup();
+    return;
+  }
+  const item = popup.items[Math.min(popup.index, popup.items.length - 1)];
+  state.modelPopup = null;
+
+  let error: string | null = null;
+  if (item.profileId === "manual") {
+    clearProviderSelection(config);
+    config.providerUrl = item.url;
+    config.model = item.model;
+  } else {
+    error = selectProviderProfile(config, item.profileId, item.serverId, item.model);
+  }
+  if (error) {
+    info(error);
+    drawNow();
+    return;
+  }
+
+  saveConfig(config);
+  applySystemPrompt(state, true);
+  startContextDetection();
+  startThinkingDetection();
+  info(`Model set to ${config.model} (${item.provider} / ${item.server})`);
+  drawNow();
 }
 
 export function applyResumedSession(chosen: SessionRecord): void {
@@ -337,6 +457,64 @@ export function formatConversationForSummary(messages: ChatMessage[]): string {
     })
     .join("\n\n");
 }
+/** Open /jump with every visible user-message entry in the session log. */
+export function openJumpPopup(): void {
+  const logged = readSessionEntries(state.session.id);
+  // The log is authoritative for older, paged-out entries. Fall back to the
+  // live window when a filesystem log could not be written.
+  const entries: Entry[] = logged.length ? logged : state.entries;
+  const base = logged.length ? 0 : state.pagedBase;
+  const targets = jumpHistory(entries).map((target) => ({
+    ...target,
+    entryIndex: target.entryIndex + base,
+  }));
+  if (targets.length === 0) {
+    info("No user messages in this session.");
+    return;
+  }
+  state.jumpPopup = {
+    index: targets.length - 1,
+    items: targets.map((target, index) => ({
+      entryIndex: target.entryIndex,
+      turn: index + 1,
+      time: entryClockStamp({ kind: "user", text: target.prompt, t: target.time }),
+      preview: target.prompt.replace(/\s+/g, " ").trim(),
+    })),
+  };
+  drawNow();
+}
+
+export function closeJumpPopup(): void {
+  state.jumpPopup = null;
+  drawNow();
+}
+
+export function moveJumpPopup(step: number): void {
+  const popup = state.jumpPopup;
+  if (!popup || popup.items.length === 0) return;
+  const n = popup.items.length;
+  popup.index = (popup.index + step + n) % n;
+  drawNow();
+}
+
+/** Enter/click on a row: scroll to that message without rewinding the chat. */
+export function acceptJumpPopup(): void {
+  const popup = state.jumpPopup;
+  if (!popup || popup.items.length === 0) {
+    closeJumpPopup();
+    return;
+  }
+  const item = popup.items[Math.min(popup.index, popup.items.length - 1)];
+  state.jumpPopup = null;
+  if (jumpToEntry(item.entryIndex)) {
+    logAction("jump", { entryIndex: item.entryIndex, prompt: redactSecrets(item.preview, config) });
+    info(`Jumped to message ${item.turn}.`);
+  } else {
+    info("Could not find that message in this session.");
+  }
+  drawNow();
+}
+
 /** Cut the live conversation back to an undo target and refill the box. */
 export function performUndo(target: UndoTarget, turns: number): void {
   const dropped = state.entries.length - target.entryIndex;

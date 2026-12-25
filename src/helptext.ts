@@ -40,11 +40,13 @@ export const SLASH_COMMANDS = [
   "exit",
   "clear",
   "undo",
+  "jump",
   "config",
   "reload",
   "menu",
   "model",
   "models",
+  "provider",
   "mcp",
   "url",
   "key",
@@ -78,4 +80,36 @@ export const SLASH_COMMANDS = [
   "visionprompt",
   "status",
   "tools",
+  "skill",
+  "nick",
+  "mode",
+  "profile",
+  "code",
+  "chat",
+  "persona",
+  "soul",
 ];
+
+/** Chat mode intentionally exposes only the small, tool-free command set. */
+export const CHAT_SLASH_COMMANDS = [
+  "help",
+  "quit",
+  "exit",
+  "clear",
+  "nick",
+  "persona",
+  "soul",
+  "memory",
+  "system",
+  "new",
+  "resume",
+  "sessions",
+  "session",
+  "save",
+  "code",
+  "chat",
+] as const;
+
+export function slashCommandsForMode(mode: "code" | "chat"): readonly string[] {
+  return mode === "chat" ? CHAT_SLASH_COMMANDS : SLASH_COMMANDS;
+}

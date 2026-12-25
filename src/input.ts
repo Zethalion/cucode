@@ -4,13 +4,13 @@
 // the three setters are the seams for writes whose owners stay in main.ts
 // (the tab strip clears selections; the scroll offset stays main-side).
 
-import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchMode, switchTab, tabScroll, tabs } from "./sessions";
+import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchCucodeMode, switchMode, switchTab, tabScroll, tabs } from "./sessions";
 import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
-import { acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
+import { acceptJumpPopup, acceptModelPopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveJumpPopup, moveModelPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
 import { config, info, start } from "./main";
@@ -347,6 +347,48 @@ export function handleMouse(key: {
     return;
   }
 
+  // The jump picker uses the same wheel and click-row behavior as the other
+  // centered pickers: a click jumps to that user message immediately.
+  if (state.jumpPopup) {
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      moveJumpPopup(key.button === 64 ? -1 : 1);
+      return;
+    }
+    if (key.button !== 0) return;
+    const region = clickRegions.find(
+      (candidate) =>
+        candidate.jumpIndex !== undefined &&
+        key.y >= candidate.start &&
+        key.y <= candidate.end,
+    );
+    if (region && region.jumpIndex !== undefined) {
+      state.jumpPopup.index = region.jumpIndex;
+      acceptJumpPopup();
+    }
+    return;
+  }
+
+  // The model picker uses the same wheel and click-row behavior as the other
+  // centered pickers: a click applies that provider/model immediately.
+  if (state.modelPopup) {
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      moveModelPopup(key.button === 64 ? -1 : 1);
+      return;
+    }
+    if (key.button !== 0) return;
+    const region = clickRegions.find(
+      (candidate) =>
+        candidate.modelIndex !== undefined &&
+        key.y >= candidate.start &&
+        key.y <= candidate.end,
+    );
+    if (region && region.modelIndex !== undefined) {
+      state.modelPopup.index = region.modelIndex;
+      acceptModelPopup();
+    }
+    return;
+  }
+
   // While the resume picker is open the mouse drives it: clicks resume the
   // row under the cursor, the wheel moves the selection.
   if (state.undoPopup) {
@@ -541,6 +583,11 @@ export function handleTranscriptClick(x: number, y: number): void {
       shellPick = null;
       drawNow();
     }
+    return;
+  }
+
+  if (state.startScreen && region.startScreenChoice !== undefined) {
+    switchCucodeMode(state, region.startScreenChoice === 1 ? "chat" : "code");
     return;
   }
 

@@ -1,7 +1,7 @@
 # cucode documentation
 
-Detailed chapters for each part of cucode. The [main README](../README.md) keeps
-the quick start and this index.
+Reference chapters for cucode. The [main README](../README.md) has the quick
+start and feature overview. Start with [Getting started](getting-started.md).
 
 | Chapter | What it covers |
 | ------- | -------------- |
@@ -12,7 +12,9 @@ the quick start and this index.
 | [Transcript and scrolling](transcript.md) | Scrolling, the scrollbar, message queue, status row, Markdown rendering, collapsed file reads |
 | [Slash commands](slash-commands.md) | Every `/` command with its arguments |
 | [Sessions](sessions.md) | Session snapshots, per-session logs, resume and rename |
+| [Subagents](subagents.md) | Parallel subagent execution and task limits |
 | [Cross-session memory](memory.md) | The sqlite memory store, the generated `MEMORY.md`, prompt injection, the CLI |
+| [Memory design](memory-design.md) | Memory schema, retrieval, injection, and storage design |
 | [Skills](skills.md) | On-demand instruction packs: the three-state index, folders, file format, the `skill` tool |
 | [MCP tool servers](mcp.md) | Connecting external MCP servers over stdio or HTTP(S), `/mcp`, the MCP menu tab |
 | [Tools and files](tools-and-files.md) | Tool schemas, the workspace boundary and its permission prompt, `@` file attachments and the match popup |

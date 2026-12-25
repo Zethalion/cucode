@@ -309,9 +309,11 @@ async function executeTurn(prompt: string): Promise<void> {
           res = await streamChat({
             config,
             messages: st.messages,
-            tools: enabledToolDefinitions(config, normalizeMode(st.mode)),
+            tools: st.cucodeMode === "chat" ? [] : enabledToolDefinitions(config, normalizeMode(st.mode)),
             signal: controller.signal,
-            onReasoning: (chunk) => broadcast("delta", { kind: "reasoning", text: chunk }),
+            onReasoning: (chunk) => {
+              if (config.showReasoning) broadcast("delta", { kind: "reasoning", text: chunk });
+            },
             onContent: (chunk) => broadcast("delta", { kind: "content", text: chunk }),
           });
           break;
@@ -389,6 +391,9 @@ async function executeTurn(prompt: string): Promise<void> {
             // refused with the reason, and the user flips /outside allow in the
             // TUI (or the settings file) when they want it to go ahead.
             { grants: [] },
+            normalizeMode(st.mode),
+            undefined,
+            st.cucodeMode === "chat" ? "chat" : "code",
           );
         } catch (error) {
           output = `tool error: ${(error as Error).message}`;

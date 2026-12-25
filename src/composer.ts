@@ -6,7 +6,10 @@ import { copyToClipboard, selection } from "./input";
 // Carved from main.ts in the main-split refactor, verbatim; nothing here
 // rebinds a binding that stays behind, so no seams.
 
-import { SLASH_COMMANDS } from "./helptext";
+import { slashCommandsForMode } from "./helptext";
+import { listPersonas } from "./personas";
+import { config } from "./config";
+import { discoverSkills } from "./skills";
 import { Key } from "./keys";
 import { applyPromptEditor, editorLines, editorOffsetAt, promptSelection } from "./menu";
 import { cols, drawInputOnly, drawNow, rows, setStatusNote } from "./render";
@@ -208,30 +211,88 @@ export function nextWordEnd(text: string, cursor: number): number {
  */
 
 /**
- * Tab-completion for slash commands. Matches are sorted alphabetically and
- * consecutive Tab presses walk that list, wrapping at the end back to the
- * first entry (round trip). The cycle is remembered on the tab's state; it is
- * abandoned as soon as the input is edited, which we detect because the input
- * no longer equals the completion we last inserted.
+ * Tab-completion for slash commands and `/skill:` names. Matches are sorted
+ * alphabetically and consecutive Tab presses walk that list, wrapping at the
+ * end back to the first entry (round trip). The cycle is remembered on the
+ * tab's state; it is abandoned as soon as the input is edited, which we detect
+ * because the input no longer equals the completion we last inserted.
  */
 export function completeSlashCommand(): void {
   if (!state.input.startsWith("/")) return;
 
   const typed = state.input.slice(1);
-  if (typed.includes(" ")) return;
-
+  const skillMatch = /^skill:/i.exec(typed);
+  const nickMatch = /^nick:/i.exec(typed);
   const cycle = state.slashCycle;
+
+  // /nick:<name> completes persona names. A new name is intentionally not a
+  // completion failure: submitting it starts the persona-creation wizard.
+  if (nickMatch) {
+    const resuming =
+      cycle !== null &&
+      cycle.matches.length > 0 &&
+      cycle.matches[cycle.index].toLowerCase().startsWith("nick:") &&
+      state.input === `/${cycle.matches[cycle.index]}`;
+    const wanted = typed.slice("nick:".length).trim().toLowerCase();
+    const matches = resuming
+      ? cycle.matches
+      : listPersonas()
+          .filter((profile) => profile.name.toLowerCase().startsWith(wanted))
+          .map((profile) => `nick:${profile.name}`)
+          .sort((a, b) => a.localeCompare(b, "en"));
+    if (!matches.length) {
+      state.slashCycle = null;
+      info(`No matching persona. Submit /nick:${typed.slice(5).trim()} to create one.`);
+      return;
+    }
+    const index = resuming ? (cycle.index + 1) % matches.length : 0;
+    state.slashCycle = { matches, index };
+    state.input = `/${matches[index]}`;
+    state.cursor = state.input.length;
+    drawInputOnly();
+    return;
+  }
+
+  // A skill completion stores the whole command (`skill:<name>`) in the
+  // cycle. That lets the existing round-trip logic work even when a skill
+  // name contains spaces, without changing the shape of AppState.slashCycle.
+  if (!skillMatch) {
+    if (typed.includes(" ")) return;
+    const resuming =
+      cycle !== null &&
+      cycle.matches.length > 0 &&
+      state.input === `/${cycle.matches[cycle.index]}`;
+    const matches = resuming
+      ? cycle.matches
+      : slashCommandsForMode(state.cucodeMode).filter((name) => name.startsWith(typed)).sort();
+    if (!matches.length) {
+      state.slashCycle = null;
+      info("No matching slash command.");
+      return;
+    }
+    const index = resuming ? (cycle.index + 1) % matches.length : 0;
+    state.slashCycle = { matches, index };
+    state.input = `/${matches[index]}`;
+    state.cursor = state.input.length;
+    drawInputOnly();
+    return;
+  }
+
   const resuming =
     cycle !== null &&
     cycle.matches.length > 0 &&
+    cycle.matches[cycle.index].toLowerCase().startsWith("skill:") &&
     state.input === `/${cycle.matches[cycle.index]}`;
-
+  const wanted = typed.slice("skill:".length).trim().toLowerCase();
   const matches = resuming
     ? cycle.matches
-    : SLASH_COMMANDS.filter((name) => name.startsWith(typed)).sort();
+    : discoverSkills(config, process.cwd())
+        .filter((skill) => skill.name.toLowerCase().startsWith(wanted))
+        .map((skill) => `skill:${skill.name}`)
+        .sort((a, b) => a.localeCompare(b, "en"));
   if (!matches.length) {
     state.slashCycle = null;
-    info("No matching slash command.");
+    info("No matching skill.");
     return;
   }
 

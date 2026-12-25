@@ -12,15 +12,17 @@ import { tmpdir } from "node:os";
 const encoder = new TextEncoder();
 const PORT = 43282;
 
-let requestCount = 0;
 const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    await req.json();
-    requestCount += 1;
+    const body = await req.json();
+    const hasToolResult = body.messages?.some((message: any) => message.role === "tool");
+    const isPrompt = body.messages?.some(
+      (message: any) => message.role === "user" && message.content === "go",
+    ) && !hasToolResult;
 
-    if (requestCount === 1) {
+    if (isPrompt) {
       // The tool-call turn: the shell command's JSON arguments arrive in 30
       // fragments, exactly like a streamed write_file would.
       const args = JSON.stringify({ command: `echo ${"x".repeat(400)}` });
@@ -111,11 +113,14 @@ proc.terminal!.write("go\r");
 // Watch the raw PTY stream across the tool-call streaming window (~3s).
 const ctxSeen: string[] = [];
 const speedSeen: string[] = [];
+let liveToolSeen = false;
 let mark = output.length;
 for (let s = 0; s < 8; s += 1) {
   await wait(400);
   const chunk = output.slice(mark);
   mark = output.length;
+  const plainChunk = chunk.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  if (plainChunk.includes("shell(") && plainChunk.includes("…")) liveToolSeen = true;
   for (const m of chunk.matchAll(/ctx ([\d,]+)\/4,096/g)) ctxSeen.push(m[1]);
   for (const m of chunk.matchAll(/(\d+\.\d) tok\/s/g)) speedSeen.push(m[1]);
 }
@@ -123,6 +128,7 @@ for (let s = 0; s < 8; s += 1) {
 const distinctCtx = new Set(ctxSeen);
 check("ctx readout grows while the tool call streams", distinctCtx.size >= 3);
 check("tok/s updates while the tool call streams", new Set(speedSeen).size >= 3);
+check("tool call streams to console", liveToolSeen);
 
 // The tool ran and the answer arrived: the turn completed normally.
 await wait(2000);

@@ -2,9 +2,9 @@
 // (default timestamp name, no persisted titleState, already has history)
 // used to stay timestamp-named forever - the prompt-cut title only fired on
 // a session's very first prompt, and refineSessionTitle refused "default".
-// Now resume upgrades it to "heuristic" and fires the titler from the recent
-// exchanges, and every later turn end refreshes the name. The mock plays the
-// titler and records what each title request saw.
+// Resume upgrades it to "heuristic", but startup does not spend a title
+// request. The first user turn allows the titler to run, and every later turn
+// end refreshes the name. The mock plays the titler and records each request.
 export {};
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ const TITLE2 = "widen tab labels";
 
 const titleRequests: string[] = [];
 let titleCount = 0;
+let completionCount = 0;
 
 function sse(lines: string[]): Response {
   return new Response(encoder.encode(lines.join("\n") + "\n"), {
@@ -30,6 +31,7 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("x", { status: 404 });
     const body = await req.json();
+    completionCount += 1;
     const isTitle = String(body.messages?.at(-1)?.content ?? "").startsWith(
       "You title coding-agent sessions",
     );
@@ -107,7 +109,7 @@ function diskName(): string {
 }
 
 try {
-  // Phase 1: resume fires the titler from the seeded history, no prompt needed.
+  // Phase 1: resume restores the session without starting a model exchange.
   let output = "";
   let proc = Bun.spawn(["bun", join(process.cwd(), "src", "main.ts"), "--resume", SESSION_ID], {
     cwd: workspace,
@@ -115,14 +117,21 @@ try {
     terminal: { cols: 100, rows: 30, data: (_t, d) => { output += d.toString(); } },
   });
   await wait(2500);
-  check("resume fired the titler", titleCount >= 1);
-  check("title request saw the history", titleRequests[0]?.includes("animated spinner") ?? false);
+  check("resume waits for the first prompt", titleCount === 0);
+  check("no startup title request", titleRequests.length === 0);
+  check("resume makes no startup exchange", completionCount === 0);
 
-  // Phase 2: a new prompt extends the conversation; turn end re-titles.
+  // Phase 2: the first user turn allows title refinement at turn end.
   proc.terminal!.write("now widen the tab labels\r");
   await wait(2500);
+  check("first prompt fires the titler", titleCount >= 1);
+  check("title request saw the new prompt", titleRequests[0]?.includes("widen the tab labels") ?? false);
+
+  // Phase 3: a later turn refreshes the title again.
+  proc.terminal!.write("refresh the session title\r");
+  await wait(2500);
   check("turn end re-titled", titleCount >= 2);
-  check("second title saw the new prompt", titleRequests[1]?.includes("widen the tab labels") ?? false);
+  check("second title saw the new prompt", titleRequests[1]?.includes("refresh the session title") ?? false);
 
   proc.terminal!.write("/quit\r");
   await proc.exited;

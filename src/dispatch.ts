@@ -4,17 +4,18 @@
 // refactor, verbatim; setCursorBlink is the single seam
 // (the overwrite toggle flips a blink phase that stays in main).
 
-import { handleSlash } from "./commands";
+import { handlePersonaWizardSubmit, handleSlash } from "./commands";
+import { ARCHETYPES } from "./personas";
 import { completeSlashCommand, handlePromptKey, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { config } from "./config";
 import { debugCall } from "./debug";
 import { handleMouse, handleShellPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick } from "./input";
 import { Key } from "./keys";
 import { handleMemoryKey, handleMenuKey, openMenu } from "./menu";
-import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
+import { acceptFilePopup, acceptJumpPopup, acceptModelPopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeJumpPopup, closeModelPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, moveModelPopup, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
 import { redactSecrets } from "./redact";
 import { clearStatusNote, drawInputOnly, drawNow, escHintShown, rows, scrollUp, setEscHintShown, setStatusNote } from "./render";
-import { logAction, state } from "./sessions";
+import { logAction, state, switchCucodeMode } from "./sessions";
 import { nextCluster, prevCluster, snapToCluster, stripControls } from "./text";
 import { adjustPopupView, exitJobView, openImageExternally, sendPopupViewToModel, submitPrompt } from "./turn";
 import { Entry, renderInputBox } from "./ui";
@@ -46,6 +47,50 @@ export function handleKey(key: Key): void {
   if (key.kind === "mouse") {
     handleMouse(key);
     return;
+  }
+
+  // The fresh-launch chooser and persona wizard own only the keys that make
+  // sense for them. Everything else falls through to the normal composer.
+  if (state.personaWizard) {
+    if (key.kind === "esc") {
+      const name = state.personaWizard.name;
+      state.personaWizard = null;
+      state.input = "";
+      state.cursor = 0;
+      info(`Persona creation cancelled for "${name}".`);
+      drawNow();
+      return;
+    }
+    if ((key.kind === "up" || key.kind === "down") && state.personaWizard.step === "archetype") {
+      const wizard = state.personaWizard;
+      const current = ARCHETYPES.findIndex((entry) => entry.id === wizard.archetype);
+      const next = (current + (key.kind === "down" ? 1 : -1) + ARCHETYPES.length) % ARCHETYPES.length;
+      wizard.archetype = ARCHETYPES[next].id;
+      state.input = ARCHETYPES[next].name;
+      state.cursor = state.input.length;
+      drawNow();
+      return;
+    }
+    if (key.kind === "enter") {
+      submit();
+      return;
+    }
+  }
+
+  if (state.startScreen) {
+    if (key.kind === "up" || key.kind === "down") {
+      state.startScreenIndex = key.kind === "down" ? 1 : 0;
+      drawNow();
+      return;
+    }
+    if (key.kind === "char" && !state.input && (key.ch === "1" || key.ch === "2")) {
+      switchCucodeMode(state, key.ch === "2" ? "chat" : "code");
+      return;
+    }
+    if (key.kind === "enter") {
+      submit();
+      return;
+    }
   }
 
   // Any keyboard activity drops the standing selection.
@@ -183,8 +228,8 @@ export function handleKey(key: Key): void {
   // window instead of counting toward the two-stage stop. Only once focus is
   // back on the running conversation does Esc arm the interrupt. The order
   // below mirrors the on-screen stacking: memory manager over the config
-  // menu, then the shell picker, resume picker, @-file and next-steps
-  // popups, and the image viewer.
+  // menu, then the shell picker, model/jump/resume pickers, @-file and
+  // next-steps popups, and the image viewer.
   if (state.memoryPopup) {
     handleMemoryKey(key);
     return;
@@ -200,6 +245,95 @@ export function handleKey(key: Key): void {
   if (shellPick) {
     handleShellPickKey(key);
     return;
+  }
+
+  // The model picker owns navigation while open. As with the resume picker,
+  // printable input still reaches the composer so another slash command can
+  // be typed without first dismissing the window.
+  if (state.modelPopup) {
+    if (key.kind === "esc") {
+      closeModelPopup();
+      return;
+    }
+    if (key.kind === "enter") {
+      if (!state.input.trim()) {
+        acceptModelPopup();
+        return;
+      }
+      state.modelPopup = null;
+      submit();
+      return;
+    }
+    if (key.kind === "up") {
+      moveModelPopup(-1);
+      return;
+    }
+    if (key.kind === "down") {
+      moveModelPopup(1);
+      return;
+    }
+    if (key.kind === "pageup") {
+      moveModelPopup(-5);
+      return;
+    }
+    if (key.kind === "pagedown") {
+      moveModelPopup(5);
+      return;
+    }
+    if (key.kind === "home") {
+      state.modelPopup.index = 0;
+      drawNow();
+      return;
+    }
+    if (key.kind === "end") {
+      state.modelPopup.index = state.modelPopup.items.length - 1;
+      drawNow();
+      return;
+    }
+  }
+
+  // The jump picker owns navigation while open. Typing still reaches the
+  // composer, so another slash command can be entered without closing it first.
+  if (state.jumpPopup) {
+    if (key.kind === "esc") {
+      closeJumpPopup();
+      return;
+    }
+    if (key.kind === "enter") {
+      if (!state.input.trim()) {
+        acceptJumpPopup();
+        return;
+      }
+      state.jumpPopup = null;
+      submit();
+      return;
+    }
+    if (key.kind === "up") {
+      moveJumpPopup(-1);
+      return;
+    }
+    if (key.kind === "down") {
+      moveJumpPopup(1);
+      return;
+    }
+    if (key.kind === "pageup") {
+      moveJumpPopup(-5);
+      return;
+    }
+    if (key.kind === "pagedown") {
+      moveJumpPopup(5);
+      return;
+    }
+    if (key.kind === "home") {
+      state.jumpPopup.index = 0;
+      drawNow();
+      return;
+    }
+    if (key.kind === "end") {
+      state.jumpPopup.index = state.jumpPopup.items.length - 1;
+      drawNow();
+      return;
+    }
   }
 
   // The resume picker is modal for navigation: arrows drive the selection,
@@ -612,6 +746,46 @@ export function handleKey(key: Key): void {
 }
 
 export function submit(): void {
+  if (state.personaWizard) {
+    const answer = state.input;
+    state.input = "";
+    state.cursor = 0;
+    state.slashCycle = null;
+    state.draft = null;
+    handlePersonaWizardSubmit(answer);
+    return;
+  }
+  if (state.startScreen) {
+    const startLine = state.input;
+    if (!startLine.trim()) {
+      state.input = "";
+      state.cursor = 0;
+      switchCucodeMode(state, state.startScreenIndex === 1 ? "chat" : "code");
+      return;
+    }
+    if (/^\/(code|chat)(?:\s|$)/i.test(startLine)) {
+      state.input = "";
+      state.cursor = 0;
+      state.slashCycle = null;
+      handleSlash(startLine);
+      return;
+    }
+    // A plain first message enters the code surface. Other slash commands
+    // keep the surface restored behind the chooser (or the fresh code surface),
+    // so commands such as /quit do not rewrite a restored chat session.
+    if (!startLine.startsWith("/")) {
+      if (state.startScreenResume) {
+        switchCucodeMode(state, "code");
+      } else {
+        state.startScreen = false;
+        state.startScreenResume = false;
+        state.cucodeMode = "code";
+      }
+    } else {
+      state.startScreen = false;
+      state.startScreenResume = false;
+    }
+  }
   const line = state.input;
   state.slashCycle = null; // the submitted line leaves the input: end the cycle
   // Whatever leaves the box is no longer a draft. The stash only protects text

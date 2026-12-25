@@ -13,7 +13,8 @@ import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
 import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
-import { AgentMode, ensureModeNoteMessages, normalizeMode } from "./mode";
+import { AgentMode, CucodeMode, ensureModeNoteMessages, normalizeCucodeMode, normalizeMode } from "./mode";
+import { ensureDefaultPersona, getPersona, personaMemoryScope, personaSystemPrompt } from "./personas";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
 import { allToolDefinitions } from "./menu";
@@ -26,10 +27,16 @@ import { info, start } from "./main";
 export let nextTabUid = 1;
 
 /** A fresh conversation state; each browser-style tab owns exactly one. */
-export function createState(name?: string): AppState {
+export function createState(name?: string, startScreen = false): AppState {
   const st: AppState = {
     uid: nextTabUid++,
     mode: "build",
+    cucodeMode: "code",
+    persona: null,
+    startScreen,
+    startScreenResume: false,
+    startScreenIndex: 0,
+    personaWizard: null,
     entries: [],
     messages: [{ role: "system", content: config.systemPrompt }],
     tokensUsed: 0,
@@ -65,6 +72,8 @@ export function createState(name?: string): AppState {
     suggestions: null,
     imagePopup: null,
     sessionPopup: null,
+    modelPopup: null,
+    jumpPopup: null,
     undoPopup: null,
     abort: null,
     firstTokenAt: null,
@@ -89,6 +98,7 @@ export function createState(name?: string): AppState {
     memoryBlockIds: null,
     sessionMemoryIds: [],
     outsideGrants: [],
+    outsideDeniedAll: false,
     outsideNoticed: [],
   };
   st.tokensUsed = estimateContextTokens(st.messages);
@@ -98,7 +108,7 @@ export function createState(name?: string): AppState {
 // Open tabs: each holds a full AppState. `state` always points at the active
 // one; async turn code captures its own tab (`st`) so background tabs keep
 // receiving their streams after a switch.
-export const tabs: AppState[] = [createState()];
+export const tabs: AppState[] = [createState(undefined, true)];
 export let activeTab = 0;
 // First visible tab when the header strip overflows the terminal width;
 // the ◀/▶ arrows move it. Pure view state, shared by all tabs.
@@ -110,6 +120,13 @@ export let sessionTabScroll = 0;
 export function setTabScroll(next: number): void { tabScroll = next; }
 export function setSessionTabScroll(next: number): void { sessionTabScroll = next; }
 export let state: AppState = tabs[activeTab];
+
+// Startup may restore a session without spending a model request. The first
+// actual user prompt opens the gate for title refinement and provider probes.
+export let hasUserPrompted = false;
+export function markUserPromptStarted(): void {
+  hasUserPrompted = true;
+}
 
 setMemorySource(state.session.name);
 applySystemPrompt();
@@ -161,7 +178,7 @@ export interface PromptBlocks {
 
 export function precomputePromptBlocks(): PromptBlocks {
   return {
-    memories: config.memoryEnabled ? listMemories() : [],
+    memories: config.memoryEnabled ? listMemories(undefined, "") : [],
     skillsBlock: renderSkillIndexBlock(config, process.cwd()),
     disabledTools: disabledToolNames(config),
     profileAddendum: profileById(config.modelProfileId)?.addendum ?? "",
@@ -169,9 +186,32 @@ export function precomputePromptBlocks(): PromptBlocks {
 }
 
 export function systemPromptText(st: AppState, precomputed?: PromptBlocks): string {
+  if (st.cucodeMode === "chat") {
+    // Chat has its own prompt: the active persona's SOUL.md plus the shared
+    // human-persona instruction, with no coding prompt, skills index,
+    // model-profile addendum, or tool availability text.
+    // Memory is namespaced by persona, so one personality never inherits
+    // another personality's facts.
+    const profile = st.persona ? getPersona(st.persona) : ensureDefaultPersona();
+    if (profile && st.persona !== profile.name) st.persona = profile.name;
+    const scope = personaMemoryScope(profile?.name ?? "");
+    let chatText = profile ? personaSystemPrompt(profile) : "";
+    if (config.memoryEnabled) {
+      const all = listMemories(undefined, scope);
+      if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
+      const armed = new Set(st.memoryBlockIds);
+      const block = renderMemoryBlock(
+        config.memoryMaxChars,
+        all.filter((row) => armed.has(row.id)),
+      );
+      if (block) chatText = `${chatText}\n\n${block}`;
+    }
+    return chatText;
+  }
+
   let text = config.systemPrompt;
   if (config.memoryEnabled) {
-    const all = precomputed?.memories ?? listMemories();
+    const all = precomputed?.memories ?? listMemories(undefined, "");
     if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
     const armed = new Set(st.memoryBlockIds);
     const block = renderMemoryBlock(config.memoryMaxChars, all.filter((row) => armed.has(row.id)));
@@ -179,7 +219,7 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
   }
   // Skills ride as a compact name+description index only (three sections:
   // available, dormant, disabled); bodies stay on disk until the skill tool
-  // loads one. The scan reads just each file's frontmatter head.
+  // or /skill: command loads one. The scan reads just each file's frontmatter head.
   const skillsBlock = precomputed?.skillsBlock ?? renderSkillIndexBlock(config, process.cwd());
   if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
   // A tool the user switched off is simply absent from the request's tool
@@ -298,6 +338,7 @@ export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
  * replaces the tail note instead of stacking another).
  */
 export function ensureModeNote(st: AppState = state): void {
+  if (st.cucodeMode === "chat") return;
   if (ensureModeNoteMessages(st.messages, st.mode)) {
     st.tokensUsed = estimateContextTokens(st.messages);
   }
@@ -311,6 +352,10 @@ export function ensureModeNote(st: AppState = state): void {
  * session so a resume keeps it.
  */
 export function switchMode(st: AppState = state, mode: AgentMode): void {
+  if (st.cucodeMode === "chat") {
+    info("Plan/build modes belong to code mode. Use /code to return to the coding agent.");
+    return;
+  }
   if (st.mode === mode) {
     info(`Mode already ${mode} (${mode === "plan" ? "read-only" : "read-write"}).`);
     return;
@@ -321,6 +366,92 @@ export function switchMode(st: AppState = state, mode: AgentMode): void {
   saveCurrentSession(st);
   info(`Mode switched to ${mode} (${mode === "plan" ? "read-only" : "read-write"}).`);
   drawNow();
+}
+
+/** Start a clean conversation without discarding the previous saved session. */
+function resetConversationForMode(st: AppState): void {
+  st.session = createSession();
+  st.entries = [];
+  st.messages = [{ role: "system", content: "" }];
+  st.tokensUsed = 0;
+  st.enginePrompt = undefined;
+  st.history = [];
+  st.historyIndex = 0;
+  st.draft = null;
+  st.queue = [];
+  st.pendingShell = [];
+  st.scrollOffset = 0;
+  st.pagedBase = 0;
+  st.titleState = "default";
+  st.titlePending = false;
+  st.titleAtExchanges = 0;
+  st.memoryBlockIds = null;
+  st.sessionMemoryIds = [];
+  st.sessionView = "chat";
+  st.jobView = null;
+  st.statsPopup = false;
+  st.suggestions = null;
+}
+
+/** Switch the top-level surface between the existing coding agent and chat. */
+export function switchCucodeMode(st: AppState = state, mode: CucodeMode): void {
+  const wasStartScreen = st.startScreen;
+  const resumeStartScreen = wasStartScreen && st.startScreenResume;
+  const previousMode = st.cucodeMode;
+  st.startScreen = false;
+  st.startScreenResume = false;
+  st.personaWizard = null;
+  if (!wasStartScreen && st.cucodeMode === mode) {
+    info(`Already in ${mode} mode.`);
+    drawNow();
+    return;
+  }
+  // A restored session behind the chooser is already in the requested mode.
+  // Dismissing the chooser must not reset its conversation or create a twin.
+  if (resumeStartScreen && previousMode === mode) {
+    drawNow();
+    return;
+  }
+  if ((!wasStartScreen || resumeStartScreen) && !tabIsEmpty(st)) saveCurrentSession(st);
+  st.cucodeMode = mode;
+  if (mode === "chat") {
+    const existing = st.persona ? getPersona(st.persona) : null;
+    st.persona = (existing ?? ensureDefaultPersona()).name;
+  } else {
+    st.persona = null;
+  }
+  resetConversationForMode(st);
+  applySystemPrompt(st, true);
+  saveCurrentSession(st);
+  logAction("cucode_mode_switch", { mode, persona: st.persona });
+  info(mode === "chat"
+    ? `Chat mode active as ${st.persona}. No tools; use /nick:<name> to change persona.`
+    : "Code mode active — the full cucode coding agent.");
+  drawNow();
+}
+
+/** Activate a persona in a fresh chat conversation. */
+export function switchPersona(st: AppState = state, name: string): boolean {
+  const profile = getPersona(name);
+  if (!profile) {
+    info(`No persona named "${name}". Use /nick:${name} to create it.`);
+    return false;
+  }
+  if (st.cucodeMode !== "chat") switchCucodeMode(st, "chat");
+  if (st.persona === profile.name) {
+    info(`Persona "${profile.name}" is already active.`);
+    drawNow();
+    return true;
+  }
+  if (!tabIsEmpty(st)) saveCurrentSession(st);
+  st.persona = profile.name;
+  resetConversationForMode(st);
+  applySystemPrompt(st, true);
+  saveCurrentSession(st);
+  logAction("persona_switch", { persona: profile.name, archetype: profile.archetype });
+  info(`Persona "${profile.name}" active (${profile.archetype}).`);
+  drawNow();
+  return true;
 }
 
 /** Re-arm the memory injection after a compaction (manual or automatic). */
@@ -394,6 +525,8 @@ export function sessionRecordFor(st: AppState = state): SessionRecord {
     queue: st.queue,
     titleState: st.titleState,
     mode: st.mode,
+    cucodeMode: st.cucodeMode,
+    persona: st.persona,
     suggestions: st.suggestions,
   };
 
@@ -483,13 +616,20 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
     st.titleState = "heuristic";
   }
 
+  st.mode = normalizeMode(record.mode);
+  st.cucodeMode = normalizeCucodeMode(record.cucodeMode);
+  st.persona = st.cucodeMode === "chat" ? record.persona ?? null : null;
+  st.startScreen = false;
+  st.startScreenResume = false;
+  st.personaWizard = null;
+  st.memoryBlockIds = null;
+  st.sessionMemoryIds = [];
   st.messages = record.messages.length
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
   st.messages[0] = { role: "system", content: systemPromptText(st) };
-  st.mode = normalizeMode(record.mode);
-  ensureModeNote(st);
+  if (st.cucodeMode === "code") ensureModeNote(st);
   if (st === state) setMemorySource(record.name);
   st.entries = record.entries;
   st.pagedBase = record.pagedBase ?? 0;
@@ -523,6 +663,8 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.draft = null;
   st.filePopup = null;
   st.sessionPopup = null;
+  st.modelPopup = null;
+  st.jumpPopup = null;
   st.undoPopup = null;
   // The next-steps box survives a resume when it was still open at close:
   // the record carries it verbatim (null means the user dismissed it, so
@@ -543,6 +685,9 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
  * rename or session switch while the call is in flight wins.
  */
 export function refineSessionTitle(st: AppState = state): void {
+  // Restoring a session must not spend a completion request before the first
+  // user-driven turn. The turn marks this flag before its first request.
+  if (!hasUserPrompted) return;
   // Auto-titling keeps running while the session is unnamed by the user: the
   // title is regenerated from the most recent exchanges at every turn end,
   // so the tab tracks what the session is about right now. /session name
@@ -563,7 +708,7 @@ export function refineSessionTitle(st: AppState = state): void {
   // and the title instruction appended as the last user turn: the engine
   // continues the conversation and reads only that small tail.
   const live = st.messages.slice();
-  const tools = allToolDefinitions(st.mode);
+  const tools = allToolDefinitions(st.mode, st.cucodeMode);
   void (async () => {
     try {
       const result = await streamChat({
@@ -767,6 +912,8 @@ export function closeTab(i: number): void {
 /** `/new`: a fresh session in a NEW tab; the other tabs stay open. */
 export function startNewSession(name?: string): void {
   const st = createState(name);
+  st.cucodeMode = state.cucodeMode;
+  st.persona = state.cucodeMode === "chat" ? state.persona : null;
   st.messages = [{ role: "system", content: systemPromptText(st) }];
   st.tokensUsed = estimateContextTokens(st.messages);
   clearSessionEntries(st.session.id);
@@ -797,9 +944,11 @@ export function saveTabLayout(): void {
 /**
  * Rebuild this folder's tab strip from the saved layout at startup. Sessions
  * deleted since are skipped; when nothing survives, the fresh single tab
- * stays. An explicit --resume overrides the restore (see start()).
+ * stays. An explicit --resume overrides the restore (see start()). When
+ * showStartScreen is true, the restored active tab is covered by the chooser
+ * until the user selects a mode.
  */
-export function restoreTabLayout(): void {
+export function restoreTabLayout(showStartScreen = false): void {
   const layout = readTabLayout(process.cwd());
   if (!layout || layout.tabs.length === 0) return;
   let opened = 0;
@@ -822,6 +971,10 @@ export function restoreTabLayout(): void {
   if (opened === 0) return;
   tabScroll = 0;
   activateTab(Math.min(Math.max(0, layout.active), opened - 1));
+  if (showStartScreen) {
+    state.startScreen = true;
+    state.startScreenResume = true;
+  }
 }
 
 /** Format a session timestamp for the picker rows ("2026-12-13 23:57"). */

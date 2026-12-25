@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./api";
-import type { AgentMode } from "./mode";
+import type { AgentMode, CucodeMode } from "./mode";
 import type { Entry, SuggestionItem, SuggestionPopupState } from "./ui";
 
 export type { Entry };
@@ -34,6 +34,9 @@ export interface SessionRecord extends SessionMeta {
   titleState?: TitleState;
   /** Agent mode persisted with the session: plan (read-only) or build. */
   mode?: AgentMode;
+  /** Top-level code/chat surface and its active persona. */
+  cucodeMode?: CucodeMode;
+  persona?: string | null;
   /**
    * The next-steps popup as it stood when the session was last saved: a box
    * that was still open at close reappears under the restored last response;
@@ -275,6 +278,9 @@ function parseSessionRecord(parsed: Partial<SessionRecord>): SessionRecord | nul
     history: Array.isArray(parsed.history) ? parsed.history : [],
     queue: Array.isArray(parsed.queue) ? parsed.queue : [],
     titleState: readTitleState(parsed.titleState),
+    mode: parsed.mode === "plan" ? "plan" : "build",
+    cucodeMode: parsed.cucodeMode === "chat" ? "chat" : "code",
+    persona: typeof parsed.persona === "string" ? parsed.persona : null,
     suggestions: readSuggestions(parsed.suggestions),
   };
 }

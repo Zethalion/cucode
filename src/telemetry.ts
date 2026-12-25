@@ -362,6 +362,17 @@ export function startThinkingDetection(): void {
     drawNow();
   });
 }
+
+let startupDetectionStarted = false;
+
+/** Start provider probes after the first completed user turn, never at launch. */
+export function startDeferredStartupDetection(): void {
+  if (startupDetectionStarted) return;
+  startupDetectionStarted = true;
+  startContextDetection();
+  startThinkingDetection();
+}
+
 export function startUpdateCheck(): void {
   updateCheck = { status: "checking" };
   void fetchLatestRelease().then((result) => {

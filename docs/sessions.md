@@ -1,8 +1,9 @@
 # Sessions and session logs
 
-Each launch starts a new session with a UUID; the timestamp name it is born
-with is replaced by an auto-generated title as soon as the first prompt
-arrives (see [Naming](#naming)).
+Sessions are saved automatically with a UUID. The timestamp name is replaced
+by an auto-generated title as soon as the first prompt arrives (see
+[Naming](#naming)). On startup, cucode shows a Code mode / Chat mode chooser;
+choosing Code mode restores saved tabs when available.
 
 ## Snapshots
 
@@ -56,6 +57,7 @@ append-only `.entries` log, the full history of the session.
 /new [name]               open a new session tab (other tabs stay open)
 /undo [n]                 roll back n prompt turns; no n opens a history picker
                           to rewind to or fork the chat at (see Forking the chat)
+/jump                     pick a user message and scroll to it without rewinding
 /save                     save the current session
 /session                  show the current session
 /session name <name>      rename the current session
@@ -108,6 +110,15 @@ config, and the memory store; the other tabs stay open and keep their state
 (including any in-flight turn). `/resume` loads into the current tab when that
 tab is still empty, otherwise into a new tab. `/clear` resets the conversation
 of the current session and drops the queue; the snapshot on disk is overwritten.
+
+## Jumping to a message
+
+`/jump` opens a centered picker listing the session's user messages, including
+messages whose transcript rows have been paged out of the in-memory window. The
+newest message is highlighted initially. Use ↑ / ↓, the mouse wheel, PageUp /
+PageDown, or Home / End to move, Enter or a click to jump, and Esc to close.
+Jumping only changes the transcript viewport: it does not cut the conversation,
+rewrite model context, or restore the prompt into the input box.
 
 ## Forking the chat
 

@@ -34,10 +34,11 @@ import { McpConnection, McpServerConfig, McpTool, closeMcpConnection, connectMcp
 import { MEMORY_KINDS, MemoryRow, addMemory, deleteMemory, listMemories, setPinned, updateMemory } from "./memory";
 import { cols, drawNow, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
-import { startContextDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
+import { startContextDetection, startThinkingDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
+import { normalizeProviderProfiles, selectProviderProfile, type ProviderProfile, type ProviderServerProfile } from "./providerProfiles";
 import { setAmbiguousWide, stripControls } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
-import type { AgentMode } from "./mode";
+import type { AgentMode, CucodeMode } from "./mode";
 import { MemoryManagerState, MenuField, McpFormState, McpFormValues, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
@@ -68,7 +69,13 @@ export function mcpToolDefs(): ToolDefinition[] {
 /** The full tool list for a request: the built-ins that are switched on, plus
  * whatever the connected MCP servers offer. A tool switched off in the config
  * menu's Tools tab never reaches the model at all. */
-export function allToolDefinitions(mode: AgentMode = "build"): ToolDefinition[] {
+export function allToolDefinitions(
+  mode: AgentMode = "build",
+  cucodeMode: CucodeMode = "code",
+): ToolDefinition[] {
+  // Chat mode is deliberately tool-free, including MCP tools. The model gets
+  // only its persona prompt and the persona-scoped memory block.
+  if (cucodeMode === "chat") return [];
   return [...enabledToolDefinitions(config, mode), ...mcpToolDefs()];
 }
 
@@ -933,12 +940,31 @@ export function openMenu(): void {
   state.mcpToolsFor = null;
   state.mcpManageFor = null;
   state.mcpForm = null;
+  const activeProviderProfile = config.providerProfiles.find((profile) => profile.id === config.activeProviderProfile);
+  const activeProviderServer = activeProviderProfile?.servers.find((server) => server.id === config.activeProviderServer)
+    ?? activeProviderProfile?.servers[0];
   state.menu = {
     open: true,
     groups: [
       {
         name: "Connection",
         fields: [
+          {
+            key: "providerProfile",
+            label: "Provider profile",
+            value: config.activeProviderProfile || "manual",
+            cycle: ["manual", ...config.providerProfiles.map((profile) => profile.id)],
+            hint: "Saved provider profiles keep multiple servers and models together. Local, Custom and Other are starting points; /provider adds or edits them. Choose manual to edit the connection directly.",
+          },
+          {
+            key: "providerServer",
+            label: "Server",
+            value: activeProviderProfile ? activeProviderServer?.id ?? "manual" : "manual",
+            cycle: activeProviderProfile && activeProviderProfile.servers.length
+              ? activeProviderProfile.servers.map((server) => server.id)
+              : ["manual"],
+            hint: "Server within the selected provider profile. Each server can save its own URL, API key and list of models.",
+          },
           {
             key: "providerUrl",
             label: "Provider URL",
@@ -955,7 +981,10 @@ export function openMenu(): void {
             key: "model",
             label: "Model",
             value: config.model,
-            hint: "Model id requested from the provider. It must be a model the server actually has loaded (the /models command lists them).",
+            cycle: activeProviderProfile && activeProviderServer && activeProviderServer.models.length > 0
+              ? activeProviderServer.models
+              : undefined,
+            hint: "Model id requested from the provider. With a provider profile active, this row selects any model saved on the chosen server; choose manual in Provider profile to type an arbitrary id. /models lists what the provider exposes.",
           },
         ],
       },
@@ -1327,11 +1356,49 @@ export function currentField(): MenuField | undefined {
   return group?.fields[menu.index];
 }
 
+/** Keep the connection rows in sync while a profile/server switch is cycled. */
+function syncProviderMenuFields(): void {
+  const menu = state.menu;
+  if (!menu) return;
+  const fields = menu.groups.flatMap((group) => group.fields);
+  const profileField = fields.find((field) => field.key === "providerProfile");
+  const serverField = fields.find((field) => field.key === "providerServer");
+  if (!profileField || !serverField) return;
+  const modelField = fields.find((field) => field.key === "model");
+  const urlField = fields.find((field) => field.key === "providerUrl");
+  const keyField = fields.find((field) => field.key === "apiKey");
+  if (profileField.value === "manual") {
+    serverField.value = "manual";
+    serverField.cycle = ["manual"];
+    if (modelField) modelField.cycle = undefined;
+    return;
+  }
+  const profile = config.providerProfiles.find((candidate) => candidate.id === profileField.value);
+  const server = profile?.servers.find((candidate) => candidate.id === serverField.value)
+    ?? profile?.servers[0];
+  if (!profile || !server) {
+    serverField.value = "manual";
+    serverField.cycle = ["manual"];
+    if (modelField) modelField.cycle = undefined;
+    return;
+  }
+  serverField.value = server.id;
+  serverField.cycle = profile.servers.map((candidate) => candidate.id);
+  if (modelField) {
+    const requested = modelField.value;
+    modelField.value = server.models.includes(requested) ? requested : server.models[0] ?? "";
+    modelField.cycle = server.models.length ? server.models : undefined;
+  }
+  if (urlField) urlField.value = server.url;
+  if (keyField) keyField.value = server.apiKey;
+}
+
 /** Advance a switch field to its next choice (wraps around). */
 export function cycleMenuField(field: MenuField): void {
   if (!field.cycle?.length) return;
   const at = field.cycle.indexOf(field.value);
   field.value = field.cycle[(at + 1) % field.cycle.length];
+  if (field.key === "providerProfile" || field.key === "providerServer") syncProviderMenuFields();
 }
 
 /** Wheel-adjust a numeric field by `dir` steps, clamped to its range. */
@@ -1670,9 +1737,72 @@ export function saveMenu(): void {
     return field?.value ?? "";
   };
 
-  const providerUrl = get("providerUrl").trim();
-  const model = get("model").trim();
-  const apiKey = get("apiKey");
+  let providerUrl = get("providerUrl").trim();
+  let model = get("model").trim();
+  let apiKey = get("apiKey");
+  let selectedProfile: ProviderProfile | null = null;
+  let selectedServer: ProviderServerProfile | null = null;
+  let providerProfilesForSave: ProviderProfile[] | null = null;
+  const profileField = allFields.find((field) => field.key === "providerProfile");
+  const serverField = allFields.find((field) => field.key === "providerServer");
+  if (profileField && profileField.value !== "manual") {
+    const selectionConfig = {
+      ...config,
+      providerProfiles: normalizeProviderProfiles(config.providerProfiles),
+    } as Config;
+    const profile = selectionConfig.providerProfiles.find((candidate) => candidate.id === profileField.value);
+    let server = profile?.servers.find((candidate) => candidate.id === serverField?.value)
+      ?? profile?.servers[0];
+    const modelField = allFields.find((field) => field.key === "model");
+    const requestedModel = modelField?.value.trim() ?? "";
+    const selectionChanged = profileField.value !== config.activeProviderProfile
+      || (config.activeProviderServer !== "" && (serverField?.value ?? "") !== config.activeProviderServer);
+    // An empty starter profile can be filled from the current connection the
+    // first time it is saved from the menu.
+    if (profile && !server && providerUrl && requestedModel) {
+      server = { id: "default", name: "Default", url: providerUrl, apiKey, models: [requestedModel] };
+      profile.servers.push(server);
+    }
+    // A profile/server switch loads the saved values. Edits made without
+    // changing either selector are written back to that saved server.
+    if (profile && server && !selectionChanged) {
+      server.url = providerUrl;
+      server.apiKey = apiKey;
+      if (requestedModel && !modelField?.cycle?.length && !server.models.includes(requestedModel)) {
+        server.models.push(requestedModel);
+      }
+      if (!requestedModel) {
+        menu.notice = "Model is required.";
+        drawNow();
+        return;
+      }
+    }
+    const selectedModel = server?.models.includes(requestedModel) ? requestedModel : server?.models[0];
+    const error = selectProviderProfile(selectionConfig, profile?.id ?? profileField.value, server?.id, selectedModel);
+    if (error) {
+      menu.notice = error;
+      drawNow();
+      return;
+    }
+    if (profile && server && selectedModel) {
+      selectedProfile = profile;
+      selectedServer = server;
+      providerProfilesForSave = selectionConfig.providerProfiles;
+      providerUrl = selectionConfig.providerUrl;
+      apiKey = selectionConfig.apiKey;
+      model = selectionConfig.model;
+      profileField.value = profile.id;
+      if (serverField) {
+        serverField.value = server.id;
+        serverField.cycle = profile.servers.map((candidate) => candidate.id);
+      }
+      const urlField = allFields.find((field) => field.key === "providerUrl");
+      const keyField = allFields.find((field) => field.key === "apiKey");
+      if (urlField) urlField.value = server.url;
+      if (keyField) keyField.value = server.apiKey;
+      if (modelField) modelField.value = selectedModel;
+    }
+  }
   const maxContext = Number(get("maxContext").trim());
   const compactTrigger = Number(get("compactTriggerPercent").trim());
   const compactKeep = Number(get("compactKeepTokens").trim());
@@ -1972,10 +2102,19 @@ export function saveMenu(): void {
     mcpToolStates[field.payload] = value === "on";
   }
 
-  const providerChanged = config.providerUrl !== providerUrl;
+  const nextActiveProfile = selectedProfile?.id ?? "";
+  const nextActiveServer = selectedServer?.id ?? "";
+  const providerChanged = config.providerUrl !== providerUrl
+    || config.model !== model
+    || config.apiKey !== apiKey
+    || config.activeProviderProfile !== nextActiveProfile
+    || config.activeProviderServer !== nextActiveServer;
+  if (providerProfilesForSave) config.providerProfiles = providerProfilesForSave;
   config.providerUrl = providerUrl;
   config.model = model;
   config.apiKey = apiKey;
+  config.activeProviderProfile = nextActiveProfile;
+  config.activeProviderServer = nextActiveServer;
   config.maxContext = maxContext;
   config.reasoningInContext = reasoningValue === "include";
   config.shellMode = shellModeValue;
@@ -2036,7 +2175,10 @@ export function saveMenu(): void {
     info(`In this folder the project settings still decide: ${overridden.join("; ")}. Edit ${projectConfigFile()} to change that.`);
   }
   // A new provider may run a different context window: re-probe it.
-  if (providerChanged) startContextDetection();
+  if (providerChanged) {
+    startContextDetection();
+    startThinkingDetection();
+  }
   // MCP switches: connect newly enabled servers, drop disabled ones.
   for (const entry of config.mcpServers) {
     const want = mcpToggles.get(entry.name);

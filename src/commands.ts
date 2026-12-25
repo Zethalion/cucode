@@ -5,7 +5,9 @@
 
 import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchMode, systemPromptText } from "./sessions";
+import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchCucodeMode, switchMode, switchPersona, systemPromptText } from "./sessions";
+import { CHAT_SLASH_COMMANDS } from "./helptext";
+import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaName, personaMemoryScope, updatePersonaSoul } from "./personas";
 import { estimateContextTokens } from "./api";
 import { existsSync } from "node:fs";
 import { CONFIG_FILE, configFileProblem, loadConfig, mcpToolEnabled, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
@@ -15,9 +17,20 @@ import { McpServerConfig, mcpToolName } from "./mcp";
 import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
 import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpConns, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
 import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
-import { openUndoPopup, performUndo, resumeSession, setFileIndex } from "./pickers";
+import { openJumpPopup, openModelPopup, openUndoPopup, performUndo, refreshModelPopup, resumeSession, setFileIndex } from "./pickers";
 import { listProviderModels } from "./provider";
-import { bumpTranscript, drawNow, rows } from "./render";
+import {
+  PROVIDER_PROFILE_KINDS,
+  clearProviderSelection,
+  providerId,
+  providerProfileKindLabel,
+  reconcileProviderSelection,
+  selectProviderProfile,
+  type ProviderProfile,
+  type ProviderProfileKind,
+} from "./providerProfiles";
+import { bumpTranscript, addEntry, drawNow, rows } from "./render";
+import { discoverSkills, loadSkill } from "./skills";
 import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines, sessionLogPath } from "./session";
 import { startContextDetection, startThinkingDetection, thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 import { displayWidth, setAmbiguousWide, stripControls } from "./text";
@@ -25,13 +38,217 @@ import { undoHistory } from "./undo";
 import { applyMouseCapture, config, info, quit, setConfig, startModelDetection } from "./main";
 
 
+const PROVIDER_USAGE =
+  "Usage: /provider [list] · /provider use <profile> [server] [model] · " +
+  "/provider add <id> <local|custom|other> [url] [model] · /provider remove <profile>\n" +
+  "/provider server add <profile> <server> <url> [apiKey|-] [model,model] · " +
+  "/provider server remove <profile> <server>\n" +
+  "/provider model add <profile> <server> <model> · /provider model remove <profile> <server> <model>";
+
+/** Persist profile edits and keep the active connection pointed at a real entry. */
+function persistProviderProfiles(): void {
+  reconcileProviderSelection(config);
+  if (config.activeProviderProfile) {
+    const profile = config.providerProfiles.find((candidate) => candidate.id === config.activeProviderProfile);
+    const server = profile?.servers.find((candidate) => candidate.id === config.activeProviderServer)
+      ?? profile?.servers[0];
+    const model = server?.models.includes(config.model) ? config.model : undefined;
+    const error = selectProviderProfile(
+      config,
+      config.activeProviderProfile,
+      server?.id,
+      model,
+    );
+    if (error) clearProviderSelection(config);
+  }
+  saveConfig(config);
+}
+
+/** Load a skill into the active conversation for the next model turn. */
+function runSkillCommand(name: string): void {
+  if (!name) {
+    info("Usage: /skill:<name>  load a skill; Tab after the colon completes names.");
+    return;
+  }
+  if (!config.skillsEnabled) {
+    info("Skills are switched off (config menu, Skills tab: Skills index off); no skill was loaded.");
+    return;
+  }
+
+  const cwd = process.cwd();
+  const skill = discoverSkills(config, cwd).find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+  if (!skill || skill.state === "disabled") {
+    info(loadSkill(name, config, cwd));
+    return;
+  }
+
+  let loaded: string;
+  try {
+    loaded = loadSkill(name, config, cwd);
+  } catch (error) {
+    info(`Could not load skill "${name}": ${(error as Error).message}`);
+    return;
+  }
+
+  // A slash command is a user action, so the loaded instructions ride as a
+  // user message rather than a synthetic tool call. The next prompt therefore
+  // carries the full skill body, just as a skill tool result would.
+  const text = `[skill "${skill.name}" loaded by /skill:]\n${loaded}`;
+  addEntry(
+    {
+      kind: "tool",
+      text,
+      fileRead: true,
+      toolName: "skill",
+      filePath: skill.path,
+      collapsed: true,
+    },
+    state,
+  );
+  state.messages.push({ role: "user", content: text });
+  state.tokensUsed = estimateContextTokens(state.messages);
+  logAction("skill_loaded", { name: skill.name, path: skill.path });
+  saveCurrentSession();
+  info(`Loaded skill "${skill.name}". Send a prompt to use it.`);
+  drawNow();
+}
+
+function currentMemoryPersona(): string {
+  return state.cucodeMode === "chat" && state.persona ? personaMemoryScope(state.persona) : "";
+}
+
+/** Start the guided creation flow for a name that has no profile yet. */
+export function startPersonaWizard(nameValue: string): void {
+  const name = normalizePersonaName(nameValue);
+  if (!name) {
+    info("Usage: /nick:<name>  (or /nick: to list personas)");
+    return;
+  }
+  const existing = getPersona(name);
+  if (existing) {
+    switchPersona(state, existing.name);
+    return;
+  }
+  if (state.cucodeMode !== "chat") switchCucodeMode(state, "chat");
+  state.startScreen = false;
+  state.startScreenResume = false;
+  state.personaWizard = { name, step: "archetype", archetype: "sage", soul: "" };
+  state.input = "";
+  state.cursor = 0;
+  state.slashCycle = null;
+  info(`Creating persona "${name}". Enter an archetype: ${ARCHETYPES.map((a) => a.name).join(", ")}.`);
+  drawNow();
+}
+
+/** Handle one answer in the new-persona wizard. */
+export function handlePersonaWizardSubmit(line: string): void {
+  const wizard = state.personaWizard;
+  if (!wizard) return;
+  const value = line.trim();
+  if (value.toLowerCase() === "/cancel" || value.toLowerCase() === "cancel") {
+    state.personaWizard = null;
+    state.input = "";
+    state.cursor = 0;
+    info(`Persona creation cancelled for "${wizard.name}".`);
+    drawNow();
+    return;
+  }
+  if (wizard.step === "archetype") {
+    const archetype = normalizeArchetype(value) ?? (value ? null : wizard.archetype);
+    if (!archetype) {
+      state.input = line;
+      state.cursor = line.length;
+      info(`Unknown archetype "${value}". Choose: ${ARCHETYPES.map((a) => a.name).join(", ")}.`);
+      drawNow();
+      return;
+    }
+    wizard.archetype = archetype;
+    wizard.step = "soul";
+    wizard.soul = archetypeById(archetype).soul;
+    state.input = wizard.soul;
+    state.cursor = state.input.length;
+    info(`Archetype: ${archetypeById(archetype).name}. Edit SOUL.md text below, then Enter to create "${wizard.name}".`);
+    drawNow();
+    return;
+  }
+  try {
+    const created = createPersona(wizard.name, wizard.archetype, line);
+    state.personaWizard = null;
+    state.input = "";
+    state.cursor = 0;
+    switchPersona(state, created.name);
+    info(`Created persona "${created.name}" with SOUL.md at ${created.path}.`);
+  } catch (error) {
+    state.input = line;
+    state.cursor = line.length;
+    info(`persona: ${(error as Error).message}`);
+  }
+  drawNow();
+}
+
+/** `/nick:<name>` selects a profile, or opens the wizard for a new one. */
+export function handlePersonaNick(nameValue: string): void {
+  const name = normalizePersonaName(nameValue);
+  if (!name) {
+    const profiles = listPersonas();
+    info(
+      profiles.length
+        ? `Personas: ${profiles.map((profile) => profile.name).join(", ")}. Use /nick:<name>.`
+        : "No personas yet. Use /nick:<name> to create one.",
+    );
+    return;
+  }
+  const existing = getPersona(name);
+  if (existing) switchPersona(state, existing.name);
+  else startPersonaWizard(name);
+}
+
 export function handleSlash(line: string): void {
   const body = line.slice(1);
+  const nickMatch = /^nick:([\s\S]*)$/i.exec(body);
+  if (nickMatch) {
+    handlePersonaNick(nickMatch[1].trim());
+    return;
+  }
+  const skillMatch = /^skill(?::|\s|$)([\s\S]*)$/i.exec(body);
+  if (skillMatch && state.cucodeMode === "code") {
+    runSkillCommand(skillMatch[1].trim());
+    return;
+  }
   const command = body.split(/\s+/)[0] ?? "";
   const rest = body.slice(command.length).trim();
+  if (
+    state.cucodeMode === "chat" &&
+    !(CHAT_SLASH_COMMANDS as readonly string[]).includes(command.toLowerCase())
+  ) {
+    info(`Command "/${command}" is not available in chat mode. Use /help for the chat command subset.`);
+    return;
+  }
 
   switch (command) {
     case "help":
+      if (state.cucodeMode === "chat") {
+        info(
+          [
+            "Chat mode commands:",
+            "  /help              show this help",
+            "  /quit, /exit       leave cucode",
+            "  /clear             reset this persona conversation",
+            "  /nick:<name>       select a persona, or create a new one",
+            "  /nick              list personas",
+            "  /persona [name]    list or select personas; /persona new <name> starts a wizard",
+            "  /soul <text>       replace the active persona's SOUL.md prompt",
+            "  /system <text>     same as /soul in chat mode",
+            "  /memory [command]  persona-scoped internal memory",
+            "  /new, /resume      open or resume a session tab",
+            "  /code              return to the full coding agent",
+            "  /chat              enter tool-free chat mode",
+            "",
+            "Chat mode has no tools. Tab completes /nick:<name> persona names.",
+          ].join("\n"),
+        );
+        return;
+      }
       info(
         [
           "Commands:",
@@ -40,8 +257,9 @@ export function handleSlash(line: string): void {
           "  /clear             reset the conversation",
           "  /config            open the config menu (same as ESC)",
           "  /reload            reload config and settings from disk/environment",
-          "  /model [name]      show the model, or set it; no arg also asks the provider which model it serves and adopts it",
-          "  /profile [args]    list the profile files, apply one by id ('none'/'auto'/'reload')",
+          "  /model [name]      pick a saved provider/model, or set a model directly",
+          "  /profile [args]    list the model-family profile files, apply one by id ('none'/'auto'/'reload')",
+          "  /provider [args]   manage saved provider profiles, servers and models",
           "  /models            list the models the provider exposes",
           "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
           "  /url <url>         set the provider base URL",
@@ -68,6 +286,7 @@ export function handleSlash(line: string): void {
           "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
           "                    show or set compaction settings directly",
           "  /undo [n]        no n: pick a point to rewind to (f forks there); n: roll back n turns",
+          "  /jump            pick a user message and jump to it in the transcript",
           "  /queue [recover|clear]  show, recover, or clear queued messages",
           "  /sessions           list saved sessions",
           "  /resume [id|name|last]  resume a session in a tab; no arg opens a picker, or launch: cucode --resume [id] / -r",
@@ -82,10 +301,11 @@ export function handleSlash(line: string): void {
           "  /system <text>     set the system prompt",
           "  /status            show current settings",
           "  /tools             list tools",
+          "  /skill:<name>      load a skill into this conversation (Tab completes names)",
           "",
           "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
           "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
-          "Tab completes the current / command; repeated Tabs cycle the matches.",
+          "Tab completes the current / command; repeated Tabs cycle matches; after /skill: it cycles skill names.",
           "Tabs: the header lists open sessions and shell subtasks (labelled by task); click a session tab to switch, click a subtask tab to read its output pane (Esc or a session tab closes it), click × to close (kills a running subtask).",
           "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
           "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
@@ -165,6 +385,14 @@ export function handleSlash(line: string): void {
       return;
     }
 
+    case "jump":
+      if (rest) {
+        info("Usage: /jump");
+        return;
+      }
+      openJumpPopup();
+      return;
+
     case "config":
     case "menu":
       openMenu();
@@ -187,6 +415,8 @@ export function handleSlash(line: string): void {
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
       state.filePopup = null;
+      state.modelPopup = null;
+      state.jumpPopup = null;
       state.confirm = null;
       if (!state.streaming) state.speed = null;
       setFileIndex(null);
@@ -198,14 +428,20 @@ export function handleSlash(line: string): void {
 
     case "model":
       if (!rest) {
-        // No argument: ask the provider which model it actually serves and
-        // adopt that id — the quick way onto a freshly loaded local model.
+        // No argument: choose any saved provider/server/model. Keep the old
+        // provider probe, then refresh the picker if it adopts a served id.
         info(`Current model: ${config.model}`);
+        openModelPopup();
         void startModelDetection(true).then((name) => {
-          if (!name) info("Provider did not report a model; keeping the current one.");
+          if (!name) {
+            info("Provider did not report a model; keeping the current one.");
+            return;
+          }
+          if (state.modelPopup) refreshModelPopup();
         });
         startThinkingDetection();
       } else {
+        clearProviderSelection(config);
         config.model = rest;
         const profile = profileForModel(rest);
         if (applyProfile(config, profile)) {
@@ -217,6 +453,145 @@ export function handleSlash(line: string): void {
         startThinkingDetection();
       }
       return;
+
+    case "provider": {
+      const parts = rest.split(/\s+/).filter(Boolean);
+      const sub = (parts[0] ?? "").toLowerCase();
+      if (!sub || sub === "list") {
+        if (!config.providerProfiles.length) {
+          info("No provider profiles. Use /provider add <id> <local|custom|other>.");
+          return;
+        }
+        const lines = config.providerProfiles.map((profile) => {
+          const marker = profile.id === config.activeProviderProfile ? "*" : " ";
+          const servers = profile.servers.length
+            ? profile.servers.map((server) =>
+                `    ${server.id}  ${server.url}  models: ${server.models.join(", ") || "(none)"}`)
+              .join("\n")
+            : "    (no servers)";
+          return `${marker} ${profile.id} [${providerProfileKindLabel(profile.kind)}] ${profile.name}\n${servers}`;
+        });
+        info(lines.join("\n"));
+        return;
+      }
+      if (sub === "use") {
+        const profileId = providerId(parts[1] ?? "");
+        if (!profileId) {
+          info(PROVIDER_USAGE);
+          return;
+        }
+        const serverId = parts[2] ? providerId(parts[2]) : undefined;
+        const error = selectProviderProfile(config, profileId, serverId, parts[3]);
+        if (error) {
+          info(error);
+          return;
+        }
+        persistProviderProfiles();
+        applySystemPrompt(state, true);
+        startContextDetection();
+        startThinkingDetection();
+        const profile = config.providerProfiles.find((candidate) => candidate.id === config.activeProviderProfile);
+        info(profile
+          ? `Provider profile "${profile.name}" active: ${config.providerUrl} · ${config.model}`
+          : "Manual provider connection selected.");
+        return;
+      }
+      if (sub === "add") {
+        const id = providerId(parts[1] ?? "");
+        const kind = (parts[2] ?? "other").toLowerCase() as ProviderProfileKind;
+        const url = parts[3] ?? "";
+        const model = parts[4] ?? "";
+        if (!id || !PROVIDER_PROFILE_KINDS.includes(kind) || Boolean(url) !== Boolean(model)) {
+          info(PROVIDER_USAGE);
+          return;
+        }
+        if (id === "manual") {
+          info('Provider profile id "manual" is reserved for a manually edited connection.');
+          return;
+        }
+        if (config.providerProfiles.some((profile) => profile.id === id)) {
+          info(`Provider profile "${id}" already exists.`);
+          return;
+        }
+        const profile: ProviderProfile = { id, name: id, kind, servers: [] };
+        if (url && model) {
+          profile.servers.push({ id: "default", name: "Default", url, apiKey: "", models: [model] });
+        }
+        config.providerProfiles.push(profile);
+        persistProviderProfiles();
+        info(`Provider profile "${id}" created (${providerProfileKindLabel(kind)}).`);
+        return;
+      }
+      if (sub === "remove") {
+        const id = providerId(parts[1] ?? "");
+        const index = config.providerProfiles.findIndex((profile) => profile.id === id);
+        if (index < 0) {
+          info(`No provider profile "${id}".`);
+          return;
+        }
+        config.providerProfiles.splice(index, 1);
+        persistProviderProfiles();
+        info(`Provider profile "${id}" removed.`);
+        return;
+      }
+      if (sub === "server" && (parts[1] === "add" || parts[1] === "remove")) {
+        const action = parts[1];
+        const profile = config.providerProfiles.find((candidate) => candidate.id === providerId(parts[2] ?? ""));
+        const serverId = providerId(parts[3] ?? "");
+        if (!profile || !serverId) {
+          info(PROVIDER_USAGE);
+          return;
+        }
+        if (action === "remove") {
+          const index = profile.servers.findIndex((server) => server.id === serverId);
+          if (index < 0) {
+            info(`No server "${serverId}" in provider profile "${profile.id}".`);
+            return;
+          }
+          profile.servers.splice(index, 1);
+        } else {
+          const url = parts[4] ?? "";
+          const apiKey = parts[5] === "-" ? "" : parts[5] ?? "";
+          const models = [...new Set((parts[6] ?? "").split(",").map((model) => model.trim()).filter(Boolean))];
+          if (!url) {
+            info(PROVIDER_USAGE);
+            return;
+          }
+          if (profile.servers.some((server) => server.id === serverId)) {
+            info(`Server "${serverId}" already exists in provider profile "${profile.id}".`);
+            return;
+          }
+          profile.servers.push({ id: serverId, name: serverId, url, apiKey, models });
+        }
+        persistProviderProfiles();
+        info(`Provider server "${serverId}" ${action === "add" ? "added to" : "removed from"} "${profile.id}".`);
+        return;
+      }
+      if (sub === "model" && (parts[1] === "add" || parts[1] === "remove")) {
+        const action = parts[1];
+        const profile = config.providerProfiles.find((candidate) => candidate.id === providerId(parts[2] ?? ""));
+        const server = profile?.servers.find((candidate) => candidate.id === providerId(parts[3] ?? ""));
+        const model = parts[4] ?? "";
+        if (!profile || !server || !model) {
+          info(PROVIDER_USAGE);
+          return;
+        }
+        if (action === "add") {
+          if (!server.models.includes(model)) server.models.push(model);
+        } else {
+          if (!server.models.includes(model)) {
+            info(`Model "${model}" is not saved on server "${server.id}".`);
+            return;
+          }
+          server.models = server.models.filter((candidate) => candidate !== model);
+        }
+        persistProviderProfiles();
+        info(`Model "${model}" ${action === "add" ? "added to" : "removed from"} ${profile.id}/${server.id}.`);
+        return;
+      }
+      info(PROVIDER_USAGE);
+      return;
+    }
 
     case "profile": {
       const word = rest.toLowerCase();
@@ -432,6 +807,7 @@ export function handleSlash(line: string): void {
       if (!rest) {
         info(`Current provider URL: ${config.providerUrl}`);
       } else {
+        clearProviderSelection(config);
         config.providerUrl = rest;
         saveConfig(config);
         info(`Provider URL set to ${config.providerUrl}`);
@@ -441,10 +817,12 @@ export function handleSlash(line: string): void {
 
     case "key":
       if (!rest || rest === "clear" || rest === "-") {
+        clearProviderSelection(config);
         config.apiKey = "";
         saveConfig(config);
         info("API key cleared.");
       } else {
+        clearProviderSelection(config);
         config.apiKey = rest;
         saveConfig(config);
         info("API key set.");
@@ -543,7 +921,43 @@ export function handleSlash(line: string): void {
       return;
     }
 
+    case "code":
+      switchCucodeMode(state, "code");
+      return;
+
+    case "chat":
+      switchCucodeMode(state, "chat");
+      return;
+
+    case "persona": {
+      if (!rest) {
+        const profiles = listPersonas();
+        info(
+          profiles.length
+            ? [
+                `Personas (${state.persona ? `active: ${state.persona}` : "none active"}):`,
+                ...profiles.map((profile) =>
+                  `  ${profile.name === state.persona ? "▸" : " "} ${profile.name} [${profile.archetype}] — ${profile.path}`,
+                ),
+                "Use /nick:<name> or /persona new <name>.",
+              ].join("\n")
+            : "No personas yet. Use /nick:<name> to create one.",
+        );
+        return;
+      }
+      if (rest.toLowerCase().startsWith("new ")) {
+        startPersonaWizard(rest.slice(4).trim());
+        return;
+      }
+      switchPersona(state, rest);
+      return;
+    }
+
     case "nick": {
+      if (state.cucodeMode === "chat") {
+        info(`Active persona: ${state.persona ?? "(none)"}. Use /nick:<name> to select or create a persona.`);
+        return;
+      }
       // The transcript's user label. Displayed in a fixed 8-cell column,
       // so longer names are clipped in the chat (the full name is kept).
       if (!rest) {
@@ -1074,6 +1488,7 @@ export function handleSlash(line: string): void {
     }
 
     case "memory": {
+      const memoryPersona = currentMemoryPersona();
       const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
       const arg = rest.slice(sub.length).trim();
       const usage =
@@ -1108,7 +1523,7 @@ export function handleSlash(line: string): void {
         const paths = memoryPaths();
         info(
           [
-            `memories: ${countMemories()} (injection: ${config.memoryEnabled ? "on" : "off"}, budget ${config.memoryMaxChars} chars)`,
+            `memories: ${countMemories(memoryPersona)} (injection: ${config.memoryEnabled ? "on" : "off"}, budget ${config.memoryMaxChars} chars)`,
             `db:  ${paths.db}`,
             `md:  ${paths.md} (generated snapshot)`,
             usage,
@@ -1122,7 +1537,7 @@ export function handleSlash(line: string): void {
           info(`Unknown memory kind "${arg}". use: ${MEMORY_KINDS.join("|")}`);
           return;
         }
-        const rows = listMemories(arg || undefined);
+        const rows = listMemories(arg || undefined, memoryPersona);
         if (!rows.length) {
           info(arg ? `No memories of kind "${arg}".` : "No memories yet. Add one with /memory add \"...\".");
         } else {
@@ -1151,7 +1566,7 @@ export function handleSlash(line: string): void {
           info("Usage: /memory search <text>");
           return;
         }
-        const rows = searchMemories(arg);
+        const rows = searchMemories(arg, undefined, { persona: memoryPersona });
         info(
           rows.length
             ? [
@@ -1173,14 +1588,14 @@ export function handleSlash(line: string): void {
       if (sub === "index") {
         // What the prompt actually pays for memory, in the same terms the
         // setting is written in: lines, characters, and what did not fit.
-        const report = memoryIndexReport(config.memoryMaxChars);
+        const report = memoryIndexReport(config.memoryMaxChars, memoryPersona);
         info(
           [
             `the prompt carries ${report.lines} index line(s), ${report.chars} of ${config.memoryMaxChars} chars; ` +
-              `${activeMemories().length} of ${countMemories()} records are active (schema v${memorySchemaVersion()}, ` +
+              `${activeMemories(memoryPersona).length} of ${countMemories(memoryPersona)} records are active (schema v${memorySchemaVersion()}, ` +
               `injection ${config.memoryEnabled ? "on" : "off"}).`,
             "",
-            renderMemoryBlock(config.memoryMaxChars) ||
+            renderMemoryBlock(config.memoryMaxChars, activeMemories(memoryPersona)) ||
               "(nothing injected: memory is off, the budget is too small, or the store is empty)",
           ].join("\n"),
         );
@@ -1188,7 +1603,7 @@ export function handleSlash(line: string): void {
       }
 
       if (sub === "stale") {
-        const rows = inactiveMemories();
+        const rows = inactiveMemories(memoryPersona);
         info(
           rows.length
             ? [
@@ -1250,6 +1665,7 @@ export function handleSlash(line: string): void {
             title: parsed.flags.title ?? previous.title,
             tags: parsed.flags.tags ?? previous.tags,
             source: parsed.flags.source ?? previous.source,
+            persona: memoryPersona || previous.persona,
             pin: previous.pinned === 1 || parsed.pin,
             replaces: oldId,
           });
@@ -1306,7 +1722,8 @@ export function handleSlash(line: string): void {
             kind: parsed.flags.kind,
             title: parsed.flags.title,
             tags: parsed.flags.tags,
-            source: parsed.flags.source,
+            source: parsed.flags.source ?? (memoryPersona || undefined),
+            persona: memoryPersona,
             pin: parsed.pin,
             summary: parsed.flags.summary,
             topic: parsed.flags.topic,
@@ -1500,7 +1917,30 @@ export function handleSlash(line: string): void {
       return;
     }
 
+    case "soul":
+      if (state.cucodeMode !== "chat") {
+        info("Usage: /soul <text>  (chat mode only)");
+        return;
+      }
+    // Fall through: /system edits the active persona's SOUL.md in chat mode.
     case "system":
+      if (state.cucodeMode === "chat") {
+        const profile = state.persona ? getPersona(state.persona) : null;
+        if (!profile) {
+          info("No active persona. Use /nick:<name> first.");
+          return;
+        }
+        if (!rest) {
+          info(`SOUL.md for ${profile.name}: ${profile.path}\n${profile.soul || "(empty)"}`);
+        } else {
+          updatePersonaSoul(profile.name, rest);
+          state.memoryBlockIds = null;
+          applySystemPrompt(state, true);
+          saveCurrentSession(state);
+          info(`SOUL.md updated for persona "${profile.name}".`);
+        }
+        return;
+      }
       if (!rest) {
         info(`Current system prompt: ${config.systemPrompt}`);
       } else {

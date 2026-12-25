@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { McpServerConfig } from "./mcp";
+import { clearProviderSelection, defaultProviderProfiles, normalizeProviderProfiles, reconcileProviderSelection, type ProviderProfile } from "./providerProfiles";
 
 export type ShellChoice = "pwsh" | "bash";
 export type ShellMode = "auto" | "confirm";
@@ -39,6 +40,11 @@ export interface Config {
   providerUrl: string;
   apiKey: string;
   model: string;
+  /** Saved provider connections; separate from model-family tuning profiles. */
+  providerProfiles: ProviderProfile[];
+  /** Active saved profile/server ids, or empty for a manually edited connection. */
+  activeProviderProfile: string;
+  activeProviderServer: string;
   maxContext: number;
   /**
    * How many conversations the provider decodes at the same time, learned at
@@ -320,6 +326,9 @@ const DEFAULTS: Config = {
   providerUrl: DEFAULT_URL,
   apiKey: "",
   model: DEFAULT_MODEL,
+  providerProfiles: defaultProviderProfiles(DEFAULT_URL, DEFAULT_MODEL),
+  activeProviderProfile: "",
+  activeProviderServer: "",
   maxContext: DEFAULT_MAX_CONTEXT,
   providerParallel: 0,
   providerParked: 0,
@@ -327,7 +336,7 @@ const DEFAULTS: Config = {
   shell: "bash",
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   reasoningInContext: true,
-  showReasoning: true,
+  showReasoning: false,
   thinkingLevel: "auto",
   shellMode: "auto",
   allowOutsideWorkspace: false,
@@ -443,6 +452,15 @@ function applyConfigFile(config: Config, file: string): void {
   if (typeof saved.providerUrl === "string" && saved.providerUrl.trim()) config.providerUrl = saved.providerUrl.trim();
   if (typeof saved.apiKey === "string") config.apiKey = saved.apiKey;
   if (typeof saved.model === "string" && saved.model.trim()) config.model = saved.model.trim();
+  if (Array.isArray(saved.providerProfiles)) {
+    config.providerProfiles = normalizeProviderProfiles(saved.providerProfiles);
+  }
+  if (typeof saved.activeProviderProfile === "string") {
+    config.activeProviderProfile = saved.activeProviderProfile;
+  }
+  if (typeof saved.activeProviderServer === "string") {
+    config.activeProviderServer = saved.activeProviderServer;
+  }
   if (typeof saved.maxContext === "number" && Number.isFinite(saved.maxContext) && saved.maxContext > 0) {
     config.maxContext = Math.floor(saved.maxContext);
   }
@@ -653,6 +671,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   // loaded config never mutates the next.
   config.skillStates = { ...DEFAULTS.skillStates };
   config.toolStates = { ...DEFAULTS.toolStates };
+  config.providerProfiles = normalizeProviderProfiles(DEFAULTS.providerProfiles);
+  config.activeProviderProfile = DEFAULTS.activeProviderProfile;
+  config.activeProviderServer = DEFAULTS.activeProviderServer;
 
   // Two settings layers. The global file (`~/.cucode/config.json`) carries the
   // machine-wide setup; this folder's `.cucode/config.json`, when present,
@@ -666,6 +687,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   if (process.env.CUCODE_PROVIDER_URL) config.providerUrl = process.env.CUCODE_PROVIDER_URL;
   if (process.env.CUCODE_API_KEY !== undefined) config.apiKey = process.env.CUCODE_API_KEY;
   if (process.env.CUCODE_MODEL) config.model = process.env.CUCODE_MODEL;
+  if (process.env.CUCODE_PROVIDER_URL || process.env.CUCODE_API_KEY !== undefined || process.env.CUCODE_MODEL) {
+    clearProviderSelection(config);
+  }
   if (process.env.CUCODE_MAX_CONTEXT) {
     const n = Number(process.env.CUCODE_MAX_CONTEXT);
     if (Number.isFinite(n) && n > 0) config.maxContext = Math.floor(n);
@@ -796,6 +820,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
     config.settingsScope = process.env.CUCODE_SETTINGS_SCOPE;
   }
 
+  reconcileProviderSelection(config);
   return config;
 }
 
