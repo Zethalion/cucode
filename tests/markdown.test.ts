@@ -17,6 +17,46 @@ test("bold and italic render with ANSI codes", () => {
   expect(lines[0]).toContain("\x1b[3mitalic\x1b[23m");
 });
 
+test("a code span inside bold renders as bold code, not bold backticks", () => {
+  // The shape every changelog writes: **`commit`**. A renderer that stops at the
+  // outer pair shows the backticks and loses the code colour.
+  const line = render("ship **`f592cee0`** now")[0];
+  expect(strip(line)).not.toContain("`");
+  expect(line).toContain("\x1b[33mf592cee0\x1b[0m");
+  expect(line).toContain("\x1b[1m");
+  expect(strip(line)).toContain("f592cee0 now");
+});
+
+test("nested markers leave the plain text after them unstyled", () => {
+  const line = render("**`code`** then **bold** then plain")[0];
+  expect(strip(line)).not.toMatch(/\*\*|`/);
+  // Nesting re-arms the outer style after each inner RESET on purpose, so
+  // counting escapes proves nothing: SGR 22 clears bold however many times it
+  // was set. Replay the row as a terminal would and ask what is actually on.
+  const boldAt = (text: string): boolean => {
+    let on = false;
+    for (const match of text.matchAll(/\x1b\[([0-9;]*)m/g)) {
+      for (const code of (match[1] || "0").split(";")) {
+        if (code === "1") on = true;
+        else if (code === "22" || code === "0") on = false;
+      }
+    }
+    return on;
+  };
+  const at = line.indexOf("plain");
+  expect(at).toBeGreaterThan(-1);
+  expect(boldAt(line.slice(0, at))).toBe(false);
+  expect(boldAt(line)).toBe(false);
+  expect(line.endsWith("\x1b[0m")).toBe(true);
+});
+
+test("italic nested in bold stays nested rather than literal", () => {
+  const line = render("**bold _italic_** tail")[0];
+  expect(strip(line)).not.toContain("_");
+  expect(line).toContain("\x1b[3mitalic\x1b[23m");
+  expect(strip(line)).toContain("bold italic tail");
+});
+
 test("headings render bold and colored", () => {
   const lines = render("## Section Title");
   expect(lines[0]).toContain("\x1b[1;96m");

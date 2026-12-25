@@ -1240,6 +1240,21 @@ const MD_QUOTE = "\x1b[90m";
 const INLINE_MD_RE =
   /`([^`\n]+)`|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|(?<!\*)\*([^*\n]+)\*(?!\*)|(?<![\w_])__([^_\n]+)__(?![\w_])|(?<![\w_])_([^_\n]+)_(?![\w_])|~~([^~\n]+)~~|\[([^\]\n]+)\]\(([^)\n]+)\)/g;
 
+/**
+ * Style the inside of a marker. `**`code`**` and `**bold with _italic_**` are
+ * the shapes people actually write, and a renderer that stops at the outer pair
+ * hands the user literal backticks sitting inside a bold run. Recursing is safe
+ * because the inner text can no longer contain the markers that were just
+ * consumed: the character classes exclude them, so every level strips at least
+ * one pair and the walk terminates.
+ *
+ * The base passed down re-applies the outer style after each inner RESET, so a
+ * code span inside bold comes back bold instead of leaking the row's colour.
+ */
+function styleInner(text: string, base: string): string {
+  return /[`*_~]|\]\(/.test(text) ? styleInline(text, base) : text;
+}
+
 function styleInline(text: string, base: string): string {
   return text.replace(
     INLINE_MD_RE,
@@ -1257,13 +1272,20 @@ function styleInline(text: string, base: string): string {
     ) => {
       if (code !== undefined) return `${MD_CODE}${code}${RESET}${base}`;
       if (boldItalic !== undefined) {
-        return `${MD_BOLD}${MD_ITALIC}${boldItalic}${MD_ITALIC_OFF}${MD_BOLD_OFF}${base}`;
+        const on = `${MD_BOLD}${MD_ITALIC}`;
+        return `${on}${styleInner(boldItalic, `${base}${on}`)}${MD_ITALIC_OFF}${MD_BOLD_OFF}${base}`;
       }
       const bold = starBold ?? underBold;
-      if (bold !== undefined) return `${MD_BOLD}${bold}${MD_BOLD_OFF}${base}`;
+      if (bold !== undefined) {
+        return `${MD_BOLD}${styleInner(bold, `${base}${MD_BOLD}`)}${MD_BOLD_OFF}${base}`;
+      }
       const italic = starItalic ?? underItalic;
-      if (italic !== undefined) return `${MD_ITALIC}${italic}${MD_ITALIC_OFF}${base}`;
-      if (strike !== undefined) return `${MD_STRIKE}${strike}${MD_STRIKE_OFF}${base}`;
+      if (italic !== undefined) {
+        return `${MD_ITALIC}${styleInner(italic, `${base}${MD_ITALIC}`)}${MD_ITALIC_OFF}${base}`;
+      }
+      if (strike !== undefined) {
+        return `${MD_STRIKE}${styleInner(strike, `${base}${MD_STRIKE}`)}${MD_STRIKE_OFF}${base}`;
+      }
       if (linkText !== undefined) {
         return `${MD_LINK}${linkText}${RESET}${base}${MD_URL}(${linkUrl})${RESET}${base}`;
       }
