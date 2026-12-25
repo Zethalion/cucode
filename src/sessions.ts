@@ -15,6 +15,7 @@ import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, is
 import { renderSkillIndexBlock } from "./skills";
 import { AgentMode, CucodeMode, ensureModeNoteMessages, normalizeCucodeMode, normalizeMode } from "./mode";
 import { ensureDefaultPersona, getPersona, personaMemoryScope, personaSystemPrompt } from "./personas";
+import { applyMemoryStore, type MemoryStore } from "./memoryscope";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
 import { allToolDefinitions } from "./menu";
@@ -37,6 +38,7 @@ export function createState(name?: string, startScreen = false): AppState {
     startScreenResume: false,
     startScreenIndex: 0,
     personaWizard: null,
+    personaPick: null,
     entries: [],
     messages: [{ role: "system", content: config.systemPrompt }],
     tokensUsed: 0,
@@ -128,6 +130,19 @@ export function markUserPromptStarted(): void {
   hasUserPrompted = true;
 }
 
+/**
+ * Point the memory module at the store this tab speaks with: the folder's own
+ * database for a coding session, the persona's file for a persona that keeps
+ * its memories here, the shared store otherwise. Called wherever the live tab
+ * or its persona changes, and always before the system prompt is rebuilt, so
+ * the injected memory block and the remember tool can never disagree about
+ * which brain is in use.
+ */
+export function syncMemoryStore(st: AppState = state): MemoryStore {
+  return applyMemoryStore(st.cucodeMode, st.persona ? getPersona(st.persona) : null);
+}
+
+syncMemoryStore();
 setMemorySource(state.session.name);
 applySystemPrompt();
 // Session auto-naming state lives on each tab (AppState.titleState): "default"
@@ -401,6 +416,7 @@ export function switchCucodeMode(st: AppState = state, mode: CucodeMode): void {
   st.startScreen = false;
   st.startScreenResume = false;
   st.personaWizard = null;
+  st.personaPick = null;
   if (!wasStartScreen && st.cucodeMode === mode) {
     info(`Already in ${mode} mode.`);
     drawNow();
@@ -420,6 +436,7 @@ export function switchCucodeMode(st: AppState = state, mode: CucodeMode): void {
   } else {
     st.persona = null;
   }
+  syncMemoryStore(st);
   resetConversationForMode(st);
   applySystemPrompt(st, true);
   saveCurrentSession(st);
@@ -437,7 +454,19 @@ export function switchPersona(st: AppState = state, name: string): boolean {
     info(`No persona named "${name}". Use /nick:${name} to create it.`);
     return false;
   }
-  if (st.cucodeMode !== "chat") switchCucodeMode(st, "chat");
+  if (st.cucodeMode !== "chat") {
+    // The persona belongs to a chat instance, so the whole instance moves
+    // there first; the swap may land on a different tab than the one we were
+    // handed, and that is the tab the persona belongs to now.
+    switchInstanceMode("chat");
+    st = state;
+  }
+  // The chooser (or the wizard behind it) has been answered, so the start
+  // window steps aside. Without this, a persona created from the chooser left
+  // the window up: already in chat mode, nothing else dismissed it.
+  st.startScreen = false;
+  st.startScreenResume = false;
+  st.personaPick = null;
   if (st.persona === profile.name) {
     info(`Persona "${profile.name}" is already active.`);
     drawNow();
@@ -445,6 +474,9 @@ export function switchPersona(st: AppState = state, name: string): boolean {
   }
   if (!tabIsEmpty(st)) saveCurrentSession(st);
   st.persona = profile.name;
+  // The persona decides whose brain this conversation reads and writes, so the
+  // store moves with the persona, before the prompt is rebuilt.
+  syncMemoryStore(st);
   resetConversationForMode(st);
   applySystemPrompt(st, true);
   saveCurrentSession(st);
@@ -619,9 +651,13 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.mode = normalizeMode(record.mode);
   st.cucodeMode = normalizeCucodeMode(record.cucodeMode);
   st.persona = st.cucodeMode === "chat" ? record.persona ?? null : null;
+  // Before the system message is rebuilt: the prompt's memory block must come
+  // from the store this session speaks with, not from whichever tab was live.
+  syncMemoryStore(st);
   st.startScreen = false;
   st.startScreenResume = false;
   st.personaWizard = null;
+  st.personaPick = null;
   st.memoryBlockIds = null;
   st.sessionMemoryIds = [];
   st.messages = record.messages.length
@@ -875,6 +911,7 @@ export function activateTab(i: number): void {
   setSelection(null);
   setPendingClick(null);
   setMemorySource(state.session.name);
+  syncMemoryStore(state);
   applySystemPrompt();
 }
 
@@ -938,18 +975,17 @@ export function saveTabLayout(): void {
     if (i === activeTab) active = ids.length;
     ids.push(tabs[i].session.id);
   }
-  writeTabLayout(process.cwd(), ids, active);
+  writeTabLayout(process.cwd(), state.cucodeMode, ids, active);
 }
 
 /**
- * Rebuild this folder's tab strip from the saved layout at startup. Sessions
- * deleted since are skipped; when nothing survives, the fresh single tab
- * stays. An explicit --resume overrides the restore (see start()). When
- * showStartScreen is true, the restored active tab is covered by the chooser
- * until the user selects a mode.
+ * Rebuild one surface's tab strip for this folder from its saved layout.
+ * Sessions deleted since are skipped; when nothing survives, the fresh single
+ * tab stays. An explicit --resume overrides the restore (see start()). When
+ * showStartScreen is true, the restored active tab is covered by the chooser.
  */
-export function restoreTabLayout(showStartScreen = false): void {
-  const layout = readTabLayout(process.cwd());
+export function restoreTabLayout(mode: CucodeMode = state.cucodeMode, showStartScreen = false): void {
+  const layout = readTabLayout(process.cwd(), mode);
   if (!layout || layout.tabs.length === 0) return;
   let opened = 0;
   for (const id of layout.tabs) {
@@ -975,6 +1011,49 @@ export function restoreTabLayout(showStartScreen = false): void {
     state.startScreen = true;
     state.startScreenResume = true;
   }
+}
+
+/** Save every tab of the running instance, abort its turns and kill its jobs. */
+function retireInstanceStrip(): void {
+  for (let i = tabs.length - 1; i >= 0; i -= 1) {
+    const st = tabs[i];
+    for (const [id, entry] of shellJobs) if (entry.owner === st) killShellJob(id);
+    st.abort?.abort();
+    saveCurrentSession(st);
+  }
+  tabs.length = 0;
+  tabScroll = 0;
+}
+
+/**
+ * Move the whole instance to the other surface.
+ *
+ * Code and chat are two kinds of session, not two settings on one conversation,
+ * so crossing over never carries a tab's history with it: the running strip is
+ * saved under its own mode and torn down, and the other mode's strip is loaded
+ * in its place, or one fresh tab when this folder has never run that surface. A
+ * persona can therefore never be looking at a coding transcript, and a coding
+ * session never wakes up wearing someone else's prompt.
+ */
+export function switchInstanceMode(mode: CucodeMode): void {
+  if (state.cucodeMode !== mode) saveTabLayout();
+  retireInstanceStrip();
+  const fresh = createState(undefined, false);
+  fresh.cucodeMode = mode;
+  fresh.persona = null;
+  tabs.push(fresh);
+  activeTab = 0;
+  state = fresh;
+  // The other surface's saved strip takes over if this folder has one; the
+  // restored records carry their own mode, which is by construction the one
+  // this instance just became.
+  restoreTabLayout(mode, false);
+  if (state.cucodeMode !== mode) state.cucodeMode = mode;
+  syncMemoryStore(state);
+  applySystemPrompt(state, true);
+  saveCurrentSession(state);
+  logAction("instance_mode_switch", { mode, tabs: tabs.length });
+  drawNow();
 }
 
 /** Format a session timestamp for the picker rows ("2026-12-13 23:57"). */

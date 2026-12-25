@@ -49,6 +49,7 @@ describe("persona profiles", () => {
         archetype: archetype.id,
         soul: archetype.soul,
         path: "",
+        memoryScope: "global" as const,
         createdAt: "",
         updatedAt: "",
       };

@@ -331,6 +331,17 @@ function readSuggestions(raw: unknown): SuggestionPopupState | null | undefined 
   return { items, index };
 }
 
+/**
+ * Records belonging to one surface. A chat instance never lists the coding
+ * agent's sessions and vice versa: they are different kinds of conversation,
+ * and resuming a code session into a tool-free persona (or the other way round)
+ * would silently change what the transcript means. Records written before the
+ * split carry no mode and read as code.
+ */
+export function sessionsForMode(records: SessionRecord[], mode: CucodeMode): SessionRecord[] {
+  return records.filter((record) => (record.cucodeMode === "chat" ? "chat" : "code") === mode);
+}
+
 export function findSessions(query: string, sessions: SessionRecord[]): SessionRecord[] {
   const q = query.trim().toLowerCase();
   if (!q) return sessions;
@@ -356,10 +367,16 @@ export interface TabLayout {
 
 const TABS_FILE = join(process.env.CUCODE_HOME || homedir(), ".cucode", "tabs.json");
 
-/** A folder's key in tabs.json: resolved, and case-folded on Windows. */
-export function tabLayoutKey(cwd: string): string {
+/**
+ * A folder's key in tabs.json: resolved, case-folded on Windows, and split by
+ * surface. Code and chat are different kinds of sessions, so each keeps its own
+ * strip: the code key stays bare, which is what every layout written before the
+ * split already uses.
+ */
+export function tabLayoutKey(cwd: string, mode: CucodeMode = "code"): string {
   const resolved = resolve(cwd);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const folded = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  return mode === "chat" ? `${folded}|chat` : folded;
 }
 
 function readAllTabLayouts(): Record<string, TabLayout> {
@@ -384,18 +401,18 @@ function readAllTabLayouts(): Record<string, TabLayout> {
   }
 }
 
-/** The tab layout saved for a folder, or null when none was ever saved. */
-export function readTabLayout(cwd: string): TabLayout | null {
-  return readAllTabLayouts()[tabLayoutKey(cwd)] ?? null;
+/** The tab layout saved for one surface of a folder, or null when none was saved. */
+export function readTabLayout(cwd: string, mode: CucodeMode = "code"): TabLayout | null {
+  return readAllTabLayouts()[tabLayoutKey(cwd, mode)] ?? null;
 }
 
 /**
- * Replace (or, with an empty id list, remove) a folder's tab layout. The map
- * is re-read on every write so a second cucode instance working in another
- * folder does not get its entry clobbered.
+ * Replace (or, with an empty id list, remove) one surface's tab layout for a
+ * folder. The map is re-read on every write so a second cucode instance working
+ * in another folder, or the other surface of this one, never gets clobbered.
  */
-export function writeTabLayout(cwd: string, tabs: string[], active: number): void {
-  const key = tabLayoutKey(cwd);
+export function writeTabLayout(cwd: string, mode: CucodeMode, tabs: string[], active: number): void {
+  const key = tabLayoutKey(cwd, mode);
   const all = readAllTabLayouts();
   if (tabs.length === 0) delete all[key];
   else all[key] = { tabs, active, updatedAt: new Date().toISOString() };

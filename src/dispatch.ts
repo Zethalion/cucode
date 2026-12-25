@@ -4,7 +4,7 @@
 // refactor, verbatim; setCursorBlink is the single seam
 // (the overwrite toggle flips a blink phase that stays in main).
 
-import { handlePersonaWizardSubmit, handleSlash } from "./commands";
+import { handlePersonaWizardSubmit, handleSlash, startPersonaWizard } from "./commands";
 import { ARCHETYPES } from "./personas";
 import { completeSlashCommand, handlePromptKey, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { config } from "./config";
@@ -12,10 +12,10 @@ import { debugCall } from "./debug";
 import { handleMouse, handleShellPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick } from "./input";
 import { Key } from "./keys";
 import { handleMemoryKey, handleMenuKey, openMenu } from "./menu";
-import { acceptFilePopup, acceptJumpPopup, acceptModelPopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeJumpPopup, closeModelPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, moveModelPopup, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
+import { acceptFilePopup, acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, cancelPersonaPick, chooseCucodeMode, closeJumpPopup, closeModelPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, moveModelPopup, movePersonaPick, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
 import { redactSecrets } from "./redact";
 import { clearStatusNote, drawInputOnly, drawNow, escHintShown, rows, scrollUp, setEscHintShown, setStatusNote } from "./render";
-import { logAction, state, switchCucodeMode } from "./sessions";
+import { logAction, state } from "./sessions";
 import { nextCluster, prevCluster, snapToCluster, stripControls } from "./text";
 import { adjustPopupView, exitJobView, openImageExternally, sendPopupViewToModel, submitPrompt } from "./turn";
 import { Entry, renderInputBox } from "./ui";
@@ -77,6 +77,28 @@ export function handleKey(key: Key): void {
     }
   }
 
+  // The persona chooser is a stage of the start window. While it is open the
+  // rows hold ↑↓ and the digits, Esc hands the keys back to the mode chooser,
+  // and typing keeps working: a typed name IS the answer to "who answers?".
+  if (state.personaPick) {
+    if (key.kind === "up" || key.kind === "down") {
+      movePersonaPick(key.kind === "down" ? 1 : -1);
+      return;
+    }
+    if (key.kind === "esc") {
+      cancelPersonaPick();
+      return;
+    }
+    if (key.kind === "char" && !state.input && /^[1-9]$/.test(key.ch)) {
+      acceptPersonaPick(Number(key.ch) - 1);
+      return;
+    }
+    if (key.kind === "enter") {
+      submit();
+      return;
+    }
+  }
+
   if (state.startScreen) {
     if (key.kind === "up" || key.kind === "down") {
       state.startScreenIndex = key.kind === "down" ? 1 : 0;
@@ -84,7 +106,7 @@ export function handleKey(key: Key): void {
       return;
     }
     if (key.kind === "char" && !state.input && (key.ch === "1" || key.ch === "2")) {
-      switchCucodeMode(state, key.ch === "2" ? "chat" : "code");
+      chooseCucodeMode(key.ch === "2" ? "chat" : "code");
       return;
     }
     if (key.kind === "enter") {
@@ -755,12 +777,37 @@ export function submit(): void {
     handlePersonaWizardSubmit(answer);
     return;
   }
+  if (state.personaPick) {
+    const typed = state.input.trim();
+    state.input = "";
+    state.cursor = 0;
+    state.slashCycle = null;
+    state.draft = null;
+    if (typed.startsWith("/")) {
+      // A command typed over the chooser is still a command: /quit quits,
+      // it does not pick a persona on the way out.
+      const pick = state.personaPick;
+      state.personaPick = null;
+      state.startScreen = pick.fromStart;
+      handleSlash(typed);
+      return;
+    }
+    if (typed) {
+      // The chooser asked who should answer and the person answered with a
+      // name: an existing one is selected, a new one opens the wizard.
+      state.personaPick = null;
+      startPersonaWizard(typed);
+      return;
+    }
+    acceptPersonaPick();
+    return;
+  }
   if (state.startScreen) {
     const startLine = state.input;
     if (!startLine.trim()) {
       state.input = "";
       state.cursor = 0;
-      switchCucodeMode(state, state.startScreenIndex === 1 ? "chat" : "code");
+      chooseCucodeMode(state.startScreenIndex === 1 ? "chat" : "code");
       return;
     }
     if (/^\/(code|chat)(?:\s|$)/i.test(startLine)) {
@@ -774,13 +821,9 @@ export function submit(): void {
     // keep the surface restored behind the chooser (or the fresh code surface),
     // so commands such as /quit do not rewrite a restored chat session.
     if (!startLine.startsWith("/")) {
-      if (state.startScreenResume) {
-        switchCucodeMode(state, "code");
-      } else {
-        state.startScreen = false;
-        state.startScreenResume = false;
-        state.cucodeMode = "code";
-      }
+      // A plain first message is a coding prompt: the code instance, with this
+      // folder's saved code tabs restored, takes over before it reaches the model.
+      chooseCucodeMode("code");
     } else {
       state.startScreen = false;
       state.startScreenResume = false;

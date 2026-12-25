@@ -208,3 +208,10 @@ Reasoning streamed by the model is shown in its own transcript entry while it
 arrives. `/think hide` hides those entries; `/reasoning` controls whether
 reasoning is sent back to the provider, see
 [Context and compaction](context-and-compaction.md).
+
+Chat mode keeps its own copy of that switch. A persona is a person the user is
+talking to, so `chatShowReasoning` (off by default, `/think show` while in chat,
+or the **Show thinking in chat** row in the config menu) decides whether the
+monologue is visible there, and turning the coding agent's thinking on for a
+debugging session does not expose a persona. The assistant channel is labelled
+to match the surface: `cucode ›` in code mode, the persona's own name in chat.

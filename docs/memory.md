@@ -11,10 +11,33 @@ injected into the system prompt of every session.
 
 ## Where it lives
 
+Memory is a **store**, and a store is a place, not one file for the whole
+machine:
+
 ```text
-~/.cucode/memory.db     sqlite database, the source of truth
-~/.cucode/MEMORY.md     generated snapshot, rewritten on every change, do not hand-edit
+<folder>/.cucode/memory.db             the coding agent's memory for that folder (default)
+<folder>/.cucode/MEMORY.md             its readable mirror
+<folder>/.cucode/memory/<persona>.db   a persona that chose "local" memory, one file per persona
+~/.cucode/memory.db                    the global store
+~/.cucode/MEMORY.md                    its readable mirror
 ```
+
+A coding session uses this folder's store by default, so what cucode learns
+about one repository never turns up as a fact about another, and a folder
+started from scratch has a clean head. `/memory global` (or the **Memory scope**
+row in the config menu) puts the coding agent back on the shared store; `/memory
+local` returns it. Nothing is migrated and nothing is deleted by switching: the
+facts stay in the file they were written to, and switching back finds them.
+
+A chat persona decides the same question for itself when it is created, in the
+third step of the persona wizard. **local** gives it a private database inside
+the folder cucode was launched from, named after the persona, which is what lets
+several personas share a folder without sharing a head, and lets the same
+persona be a different person somewhere else. **global** shares the
+machine-wide store, and is what every persona written before the setting has.
+
+`CUCODE_MEMORY_DB` / `CUCODE_MEMORY_MD` pin the store to one file and win over
+every switch, which is what the tests and embedders rely on.
 
 The database is the source of truth because memory is written from many sessions
 (and by the model itself, through the `remember` tool). `MEMORY.md` is a readable

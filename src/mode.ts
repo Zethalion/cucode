@@ -58,6 +58,23 @@ export function normalizeMode(value: unknown): AgentMode {
 }
 
 /**
+ * Whether the thinking channel belongs on the surface at all.
+ *
+ * Code mode answers to `showReasoning`, the debugging knob. Chat mode has its
+ * own (`chatShowReasoning`, off by default): a persona is a person the user is
+ * talking to, and a `think ›` row above every answer hands back the AI mask the
+ * SOUL.md just put on. Each surface keeps its own setting, so showing thinking
+ * while debugging an agent does not expose a persona's monologue.
+ */
+export function reasoningVisibleFor(
+  mode: CucodeMode,
+  showReasoning: boolean,
+  chatShowReasoning: boolean,
+): boolean {
+  return mode === "chat" ? chatShowReasoning : showReasoning;
+}
+
+/**
  * Keep the tail mode note in sync with a mode without touching the head
  * system message. Build mode with no note ever appended is the default state
  * and needs nothing; plan mode always carries a note, and a stale note from an

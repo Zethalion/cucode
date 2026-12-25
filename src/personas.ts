@@ -37,8 +37,22 @@ export interface PersonaProfile {
   archetype: ArchetypeId;
   soul: string;
   path: string;
+  /**
+   * Which memory store this persona talks to. "local" is its own database
+   * inside the folder cucode was launched from, named after the persona, so
+   * two personas in one folder are two brains and the same persona in another
+   * folder starts clean. "global" shares the machine-wide store, which is what
+   * every profile written before this setting existed does.
+   */
+  memoryScope: PersonaMemoryScope;
   createdAt: string;
   updatedAt: string;
+}
+
+export type PersonaMemoryScope = "global" | "local";
+
+export function normalizePersonaMemoryScope(value: unknown): PersonaMemoryScope {
+  return String(value ?? "").trim().toLowerCase() === "local" ? "local" : "global";
 }
 
 /**
@@ -55,9 +69,34 @@ export function personaSystemPrompt(profile: PersonaProfile): string {
 
 export interface PersonaWizardState {
   name: string;
-  step: "archetype" | "soul";
+  /** "name" asks for a name; "archetype" picks one; "soul" edits SOUL.md;
+   *  "memory" decides which store the persona will speak with. */
+  step: "name" | "archetype" | "soul" | "memory";
   archetype: ArchetypeId;
   soul: string;
+  /** Omitted means "local": a new persona starts bound to this folder. */
+  memory?: PersonaMemoryScope;
+}
+
+/** One row of the persona chooser: an existing profile, or the create row. */
+export interface PersonaPickItem {
+  name: string;
+  archetype: string;
+  /** The trailing "new persona" row. */
+  isNew?: boolean;
+}
+
+/**
+ * The persona chooser. It is a stage of the start window, not a separate
+ * popup: picking Chat should end with a name on screen, not with a default
+ * persona silently chosen behind the user's back. `fromStart` records where it
+ * was opened from, so Esc can hand the keys back to the mode chooser instead of
+ * closing a surface that was never there.
+ */
+export interface PersonaPickState {
+  index: number;
+  fromStart: boolean;
+  items: PersonaPickItem[];
 }
 
 export function personaDirectory(): string {
@@ -132,6 +171,10 @@ function readProfile(dir: string): PersonaProfile | null {
     archetype,
     soul: readFileSync(soulFile, "utf8"),
     path: soulFile,
+    // Absent means global: a persona written before this setting existed has
+    // been keeping its facts in the shared store, and re-pointing it at an
+    // empty file would silently cost it everything it knew.
+    memoryScope: normalizePersonaMemoryScope(metadata.memoryScope),
     createdAt: String(metadata.createdAt ?? now),
     updatedAt: String(metadata.updatedAt ?? now),
   };
@@ -177,6 +220,7 @@ export function createPersona(
   nameValue: string,
   archetypeValue: ArchetypeId = "sage",
   soul = "",
+  memoryScope: PersonaMemoryScope = "local",
 ): PersonaProfile {
   const name = normalizePersonaName(nameValue);
   if (!name) throw new Error("persona name is empty");
@@ -191,7 +235,18 @@ export function createPersona(
   writeFileSync(soulPath(dir), soul, { encoding: "utf8" });
   writeFileSync(
     profilePath(dir),
-    JSON.stringify({ id: dir.split(/[\\/]/).pop(), name, archetype, createdAt: now, updatedAt: now }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        id: dir.split(/[\\/]/).pop(),
+        name,
+        archetype,
+        memoryScope: memoryScope === "global" ? "global" : "local",
+        createdAt: now,
+        updatedAt: now,
+      },
+      null,
+      2,
+    ) + "\n",
     { encoding: "utf8" },
   );
   const created = readProfile(dir);
@@ -212,6 +267,31 @@ export function updatePersonaSoul(name: string, soul: string): PersonaProfile {
   } catch {
     // readProfile already accepted a metadata-less profile; recreate it.
   }
+  metadata.updatedAt = stamp();
+  writeFileSync(metadataPath, JSON.stringify(metadata, null, 2) + "\n", { encoding: "utf8" });
+  const updated = readProfile(dir);
+  if (!updated) throw new Error("could not update persona profile");
+  return updated;
+}
+
+/**
+ * Move a persona's memory between the shared store and its own file in the
+ * current folder. The facts stay where they were written: switching is a
+ * decision about which brain this persona speaks with from now on, and the
+ * other store keeps its entries for whoever switches back.
+ */
+export function setPersonaMemoryScope(name: string, scope: PersonaMemoryScope): PersonaProfile {
+  const profile = getPersona(name);
+  if (!profile) throw new Error(`no persona named "${name}"`);
+  const dir = dirname(profile.path);
+  const metadataPath = profilePath(dir);
+  let metadata: Record<string, unknown> = {};
+  try {
+    metadata = JSON.parse(readFileSync(metadataPath, "utf8")) as Record<string, unknown>;
+  } catch {
+    // A profile that never had metadata gets it now.
+  }
+  metadata.memoryScope = scope === "global" ? "global" : "local";
   metadata.updatedAt = stamp();
   writeFileSync(metadataPath, JSON.stringify(metadata, null, 2) + "\n", { encoding: "utf8" });
   const updated = readProfile(dir);

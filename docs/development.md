@@ -73,6 +73,11 @@ bun run tests/smoke.ts
   point at a mock provider.
 - Anything with a file or database path is overridable through the environment
   (`CUCODE_MEMORY_DB`, `CUCODE_MEMORY_MD`) so tests can use a throwaway store.
+  While either is set the memory store is **pinned**: `setActiveStore` refuses
+  the switch, which is what keeps a suite that sets them from drifting into the
+  folder's own database. Without them the store follows the surface (this
+  folder's `.cucode/memory.db` for code, a persona's file for chat), and merely
+  importing `sessions.ts` opens the folder store on first use.
   A store opened during a test must be closed before its temp directory is
   deleted, or Windows fails with `EBUSY`.
 - The captured terminal output is the emulator's re-render, not the app's raw

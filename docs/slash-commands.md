@@ -16,6 +16,36 @@ menu; `/help` prints the same summary in the terminal.
 /session [show|name <name>|log [n]|path]  inspect the current session
 ```
 
+## Chat mode and personas
+
+```text
+/chat              enter tool-free chat mode (asks who should answer if none is set)
+/code              back to the coding agent
+/persona           open the persona chooser
+/persona list      list personas with their archetype and folder
+/persona <name>    talk as that persona from here on
+/persona new <name>  create one: an archetype, then its SOUL.md prompt, then
+                   where its memory lives (local file in this folder, or global)
+/persona memory <local|global>  move the active persona between its own database
+                   in this folder and the shared store
+/nick:<name>       the same chooser in one keystroke; a new name starts the wizard
+/soul <text>       rewrite the active persona's SOUL.md (chat mode)
+/system <text>     in chat mode, the same as /soul
+/think show|hide   show or hide the thinking channel for the surface you are in
+```
+
+Chat mode runs a documented subset of commands (`/help` lists it); anything the
+coding agent needs says so rather than half-running. Choosing Chat at startup
+does not pick a persona for you: the start window asks who should answer, and
+the answer signs its replies with that name.
+
+Code and chat are separate instances, not two settings on one conversation. The
+mode is chosen at startup, each surface keeps its own tab strip, its own session
+list and its own memory stores, and `/chat` or `/code` swaps the whole instance
+rather than carrying a transcript across. See
+[Getting started](getting-started.md) for the walkthrough and
+[Sessions](sessions.md) for how the strips are stored.
+
 ## Skills
 
 ```text
@@ -83,7 +113,10 @@ See [MCP tool servers](mcp.md).
 /shell <bash|pwsh> set the tool shell
 /shellmode auto|confirm  confirm every shell command (dangerous ones always confirm)
 /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default); no argument shows the current mode
-/think show|hide   show or hide reasoning in the transcript
+/think show|hide   show or hide reasoning in the transcript, for the surface you
+                   are in: code mode moves `showReasoning`, chat mode moves
+                   `chatShowReasoning` (hidden by default, see
+                   [Chat mode and personas](#chat-mode-and-personas))
 /thinking [level]  show or set provider thinking level (auto, none, detected levels; numeric 1-100 when supported)
 /nick <name|reset>  display name for your messages in the chat (default "user"; shown in a fixed 8-cell column)
 /reasoning include|exclude  include or exclude reasoning in context
@@ -121,6 +154,8 @@ See [MCP tool servers](mcp.md).
 ```text
 /memory [list|show|add|note|set|pin|unpin|del|search|stats|path|export|on|off|limit]
                    cross-session memory (sqlite store + generated MEMORY.md)
+/memory local|global  coding memory store: this folder's db (default), or the
+                   shared global one. Nothing moves; each store keeps its facts
 ```
 
 See [Cross-session memory](memory.md) for the full subcommand list.

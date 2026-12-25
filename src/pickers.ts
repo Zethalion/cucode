@@ -4,14 +4,17 @@
 // is the single seam for the two config-invalidation writes left in main.ts.
 
 import { entryClockStamp, submit } from "./dispatch";
-import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, tabIsEmpty } from "./sessions";
+import { startPersonaWizard } from "./commands";
+import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty } from "./sessions";
+import { listPersonas, type PersonaPickItem } from "./personas";
+import type { CucodeMode } from "./mode";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import { saveConfig } from "./config";
 import { clearProviderSelection, selectProviderProfile } from "./providerProfiles";
 import { redactSecrets } from "./redact";
 import { bumpTranscript, drawInputOnly, drawNow, jumpToEntry } from "./render";
-import { SessionRecord, findSessions, readAllSessions, readSessionEntries, readTabLayout, seedSessionEntries } from "./session";
+import { SessionRecord, findSessions, readAllSessions, readSessionEntries, readTabLayout, seedSessionEntries, sessionsForMode } from "./session";
 import { stripControls } from "./text";
 import { jumpHistory } from "./jump";
 import { SuggestionItem, type Entry, type ModelPopupItem } from "./ui";
@@ -215,7 +218,7 @@ export function applyResumedSession(chosen: SessionRecord): void {
  * window can write a newer record and "last" resumes a stranger's session.
  */
 function lastSessionForFolder(sessions: SessionRecord[]): SessionRecord | undefined {
-  const layout = readTabLayout(process.cwd());
+  const layout = readTabLayout(process.cwd(), state.cucodeMode);
   if (layout) {
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const mine = layout.tabs
@@ -228,7 +231,10 @@ function lastSessionForFolder(sessions: SessionRecord[]): SessionRecord | undefi
 }
 
 export function resumeSession(arg: string): void {
-  const sessions = readAllSessions();
+  // Each instance resumes its own kind of conversation: a chat instance never
+  // offers the coding agent's sessions, and a code instance never offers a
+  // persona's. The records are already separated by their stored surface.
+  const sessions = sessionsForMode(readAllSessions(), state.cucodeMode);
   if (sessions.length === 0) {
     info("No saved sessions found.");
     return;
@@ -620,6 +626,83 @@ export function forkUndoPopup(): void {
     prompt: redactSecrets(picked.prompt, config),
   });
   info("Forked the conversation at the picked turn; the original stays intact.");
+}
+
+// --- Persona chooser ---------------------------------------------------
+// Picking Chat must end with a name on the screen, not with a default persona
+// chosen behind the user's back. The chooser is therefore a stage of the start
+// window (same wordmark, same band), and mid-session it renders the same panel
+// without the wordmark rather than a different kind of surface.
+
+/** The rows the chooser offers: every saved persona, then the create row. */
+function personaPickItems(): PersonaPickItem[] {
+  const saved = listPersonas().map((profile) => ({
+    name: profile.name,
+    archetype: profile.archetype,
+  }));
+  return [...saved, { name: saved.length ? "New persona" : "First persona", archetype: "", isNew: true }];
+}
+
+/** Open the chooser over the surface that asked for it. */
+export function openPersonaPick(fromStart: boolean): void {
+  state.personaPick = { index: 0, fromStart, items: personaPickItems() };
+  state.input = "";
+  state.cursor = 0;
+  state.slashCycle = null;
+  drawNow();
+}
+
+/** Move the marker; the create row is a row like any other. */
+export function movePersonaPick(step: number): void {
+  const pick = state.personaPick;
+  if (!pick || pick.items.length === 0) return;
+  const n = pick.items.length;
+  pick.index = (pick.index + step + n) % n;
+  drawNow();
+}
+
+/** Choose the highlighted row: a persona enters chat as that person, the
+ *  create row hands the name over to the wizard. */
+export function acceptPersonaPick(index?: number): void {
+  const pick = state.personaPick;
+  if (!pick) return;
+  const at = Math.min(Math.max(0, index ?? pick.index), pick.items.length - 1);
+  const item = pick.items[at];
+  state.personaPick = null;
+  if (!item) return;
+  if (item.isNew) {
+    startPersonaWizard("");
+    return;
+  }
+  switchPersona(state, item.name);
+}
+
+/** Esc: the chooser closes and the mode chooser is back where it was. */
+export function cancelPersonaPick(): void {
+  const pick = state.personaPick;
+  if (!pick) return;
+  state.personaPick = null;
+  state.startScreen = pick.fromStart;
+  state.startScreenResume = pick.fromStart && state.startScreenResume;
+  drawNow();
+}
+
+/**
+ * Enter a surface, restoring what this folder had open in it.
+ *
+ * The mode is a property of the whole instance, not of one tab: choosing Chat
+ * loads the folder's chat strip (or a single fresh chat when there is none), and
+ * the code strip waits under its own key until it is chosen. A chat instance
+ * with nobody to answer asks for a persona before it opens the conversation.
+ */
+export function chooseCucodeMode(mode: CucodeMode): void {
+  if (state.cucodeMode !== mode) switchInstanceMode(mode);
+  else state.startScreen = false;
+  if (mode === "chat" && !state.persona && !state.personaPick) {
+    openPersonaPick(true);
+    return;
+  }
+  drawNow();
 }
 
 // Seam for main.ts: the file index lives here (its refill owner moved in

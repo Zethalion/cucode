@@ -53,7 +53,7 @@ describe("start screen and persona wizard", () => {
     });
     const plain = screen.lines.map(strip).join("\n");
     expect(plain).toContain("New persona: New persona");
-    expect(plain).toContain("Step 1 of 2");
+    expect(plain).toContain("Step 1 of 3");
     expect(plain).toContain("Sage");
   });
 });

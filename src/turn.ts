@@ -9,6 +9,7 @@ import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, hasUse
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import type { ToolCall } from "./api";
 import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
+import { reasoningVisibleFor } from "./mode";
 import { debugCall } from "./debug";
 import { splitDiffBlock } from "./diff";
 import { VISION_DETAIL_SIDE, imageCropFor, isImagePath, loadImage, loadVisionImage, parseImageCrop, parseVisionSide, peekImage } from "./image";
@@ -776,7 +777,9 @@ export async function runTurn(st: AppState = state): Promise<void> {
       const reasoningEntry: Entry = { kind: "reasoning", text: "", t: Date.now() };
       const assistantEntry: Entry = { kind: "assistant", text: "", t: Date.now() };
       pendingStepEntries.length = 0;
-      if (config.showReasoning) {
+      // Chat mode keeps a persona's monologue off the screen: the answer arrives
+      // as the person speaking, not as a machine showing its work.
+      if (reasoningVisibleFor(st.cucodeMode, config.showReasoning, config.chatShowReasoning)) {
         st.entries.push(reasoningEntry);
         pendingStepEntries.push(reasoningEntry);
       }

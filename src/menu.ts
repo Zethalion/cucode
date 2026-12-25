@@ -1,5 +1,5 @@
 import { recoverQueuedMessage } from "./dispatch";
-import { applySavedSettingsPrompt, applySystemPrompt, memorySavedThisSession, state, tabs } from "./sessions";
+import { applySavedSettingsPrompt, applySystemPrompt, memorySavedThisSession, state, syncMemoryStore, tabs } from "./sessions";
 import { selection } from "./input";
 // (phase 7) moved to input.ts:
 // The ESC config menu: editable field tables (agents, MCP servers, skills,
@@ -1145,6 +1145,13 @@ export function openMenu(): void {
             hint: "on: cross-session memories (facts, preferences, decisions) are injected into the system prompt so the agent remembers between runs.",
           },
           {
+            key: "memoryScope",
+            label: "Memory scope",
+            value: config.memoryScope,
+            cycle: ["local", "global"],
+            hint: "local (the default): this folder keeps its own memory database at <folder>/.cucode/memory.db, so what cucode learns about one repository never arrives as a fact about another. global: one shared store for every folder. Chat personas pick their own scope when they are created; this row is the coding agent's.",
+          },
+          {
             key: "memoryMaxChars",
             label: "Memory chars",
             value: String(config.memoryMaxChars),
@@ -1288,6 +1295,13 @@ export function openMenu(): void {
             value: config.showReasoning ? "show" : "hide",
             cycle: ["show", "hide"],
             hint: "show: the model's thinking appears as collapsible blocks in the transcript. hide: only the answer is shown.",
+          },
+          {
+            key: "chatShowReasoning",
+            label: "Show thinking in chat",
+            value: config.chatShowReasoning ? "show" : "hide",
+            cycle: ["show", "hide"],
+            hint: "Chat mode's own knob, and it starts hidden: a persona answers as a person, so a thinking block above the reply hands the AI mask straight back. The row above only ever moves the coding agent's transcript.",
           },
           {
             key: "thinkingLevel",
@@ -1872,7 +1886,14 @@ export function saveMenu(): void {
     return;
   }
   const memoryValue = get("memoryEnabled").trim().toLowerCase();
+  const memoryScopeValue = get("memoryScope").trim().toLowerCase();
   const memoryMaxChars = Number(get("memoryMaxChars").trim());
+
+  if (memoryScopeValue !== "local" && memoryScopeValue !== "global") {
+    menu.notice = "Memory scope must be 'local' or 'global'.";
+    drawNow();
+    return;
+  }
 
   if (memoryValue !== "on" && memoryValue !== "off") {
     menu.notice = "Memory inject must be 'on' or 'off'.";
@@ -2012,6 +2033,12 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
+  const chatThinkValue = get("chatShowReasoning").trim().toLowerCase();
+  if (chatThinkValue !== "show" && chatThinkValue !== "hide") {
+    menu.notice = "Show thinking in chat must be 'show' or 'hide'.";
+    drawNow();
+    return;
+  }
   const thinkingValue = get("thinkingLevel").trim().toLowerCase();
   const thinkingOk =
     thinkingValue === "auto" ||
@@ -2126,6 +2153,7 @@ export function saveMenu(): void {
   config.compactInstructions = compactInstructions;
   config.compactShowSummary = showSummaryValue === "on";
   config.memoryEnabled = memoryValue === "on";
+  config.memoryScope = memoryScopeValue === "global" ? "global" : "local";
   config.memoryMaxChars = memoryMaxChars;
   config.debugEnabled = debugValue === "on";
   config.debugChannels = debugChannels;
@@ -2152,6 +2180,7 @@ export function saveMenu(): void {
   config.topK = topKValue;
   config.minP = Math.round(minPValue * 1000) / 1000;
   config.showReasoning = thinkValue === "show";
+  config.chatShowReasoning = chatThinkValue === "show";
   config.thinkingLevel = thinkingValue;
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
@@ -2162,6 +2191,10 @@ export function saveMenu(): void {
   const savedTo = saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
+  // The scope row moves the whole brain, so the store has to follow before the
+  // prompt is rebuilt: applySavedSettingsPrompt injects the memory block.
+  state.memoryBlockIds = null;
+  syncMemoryStore(state);
   applySavedSettingsPrompt(state, toolsWereOff);
   state.tokensUsed = estimateContextTokens(state.messages);
 

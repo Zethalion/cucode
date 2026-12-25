@@ -3,7 +3,9 @@
 Sessions are saved automatically with a UUID. The timestamp name is replaced
 by an auto-generated title as soon as the first prompt arrives (see
 [Naming](#naming)). On startup, cucode shows a Code mode / Chat mode chooser;
-choosing Code mode restores saved tabs when available.
+choosing Code mode restores saved tabs when available, and choosing Chat mode
+continues in that same window with a persona chooser, so nobody ends up talking
+to a persona they never picked.
 
 ## Snapshots
 
@@ -94,8 +96,9 @@ with a *did you mean* hint when a known flag is one or two keystrokes away,
 and then ignored.
 
 `/resume last` and `cucode --resume last` name the last session *this folder*
-was working on: the newest record among the tabs this directory left open in
-`tabs.json`, and only when this folder has no layout of its own does it fall
+was working on **in the running surface**: the newest record among the tabs this
+directory left open for code or for chat in `tabs.json`, and only when this
+folder has no layout of its own does it fall
 back to the globally newest snapshot. The global newest used to be the whole
 rule, and since the sessions dir is shared across every project and every
 smoke test, "last" then often meant whatever mock session had written itself
@@ -206,16 +209,25 @@ row.
 
 ## Tab strip restore
 
-On exit cucode records **which tabs were open in the current folder**, the
-session ids in tab order plus the active one, in `~/.cucode/tabs.json` (one
-entry per resolved folder path, so instances working in different folders
-never clobber each other's strip). Starting cucode again in that folder
-reopens exactly those sessions, in the same order, with the same tab active;
-ids whose snapshot was deleted are skipped. A `/resume <id>` or `--resume`
-given on the command line loads into the current tab and takes precedence over
-the saved layout. A broken or unreadable `tabs.json` never blocks startup: it
-is simply treated as "no layout", and a failed write only loses the tab strip,
-never the conversations.
+Code and chat are two kinds of session, and an instance is one or the other:
+the mode is chosen at startup, and the two surfaces keep **separate strips**.
+On exit cucode records which tabs were open, the session ids in tab order plus
+the active one, in `~/.cucode/tabs.json` under one key per folder **and
+surface** (`<folder>` for code, `<folder>|chat` for chat), so instances working
+in different folders, or the two surfaces of the same folder, never clobber each
+other's strip. Choosing a mode at startup loads the tabs this folder had open in
+**that** surface, in the same order, with the same tab active; ids whose snapshot
+was deleted are skipped, and a surface that was never run here opens one fresh
+tab. Nothing is restored before the mode is picked, which is why a chat instance
+can never show a coding transcript. Crossing over with `/chat` or `/code` swaps
+the whole instance: the running strip is saved under its own key and torn down
+(shell jobs of that surface included), and the other surface's strip is loaded in
+its place. `/resume <id>` and `/sessions` list only the running surface's
+sessions, for the same reason. A `/resume <id>` or `--resume` given on the
+command line loads into the current tab and takes precedence over the saved
+layout. A broken or unreadable `tabs.json` never blocks startup: it is simply
+treated as "no layout", and a failed write only loses the tab strip, never the
+conversations.
 
 ## Naming
 

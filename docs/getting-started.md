@@ -74,9 +74,25 @@ a non-streaming parse.
 
 ## First session
 
-At startup, choose **Code mode** or **Chat mode**. Code mode opens the coding
-agent and restores the folder's saved tabs when available; Chat mode opens a
-tool-free conversation.
+At startup, choose **Code mode** or **Chat mode**, and that choice is the kind
+of instance you are in: each surface keeps its own tabs, its own sessions and its
+own memory, and a chat window never shows a coding transcript. Choosing a mode
+loads the tabs this folder had open in it, so the previous conversation of that
+kind comes back exactly as you left it; a mode this folder has never run opens
+one fresh tab.
+
+Chat mode asks one question more, inside the same window: **who answers**. Pick a
+saved persona with `↑↓` or a click, or type a new name and press `Enter` to
+create one in three steps (an archetype, then the `SOUL.md` prompt that makes
+that persona a person rather than a template, then **where its memory lives**:
+a private database in this folder named after the persona, or the shared global
+store). Nothing is chosen behind your back: the window keeps the wordmark and the
+panel throughout, so it stays one decision instead of several screens.
+
+A persona's answer arrives under the persona's name, not under `cucode`, and its
+thinking stays off the screen: chat is a conversation, and a `think ›` block
+above every reply hands the AI mask straight back. `/think show` while in chat
+brings it back if you are the kind of person who wants to see it.
 
 Type a prompt and press `Enter`. The model answers, calls tools when it needs
 to, and the transcript shows both. See [Sessions](sessions.md) for how to come
@@ -89,11 +105,16 @@ Everything lives under `~/.cucode`:
 
 ```text
 ~/.cucode/config.json          settings
-~/.cucode/memory.db            cross-session memory (sqlite, source of truth)
+~/.cucode/memory.db            the global memory store (sqlite, source of truth)
 ~/.cucode/MEMORY.md            generated memory snapshot
 ~/.cucode/sessions/<id>.json   session snapshots
 ~/.cucode/sessions/<id>.log    per-session action logs
-~/.cucode/tabs.json            which tabs were open in which folder
+~/.cucode/tabs.json            open tabs, per folder and per surface (code, chat)
+~/.cucode/personas/<name>/     profile.json (archetype, memory scope) + SOUL.md
 ~/.cucode/actions.log          global action log
 ~/.cucode/debug.log            debug channel log (opt-in)
+
+<folder>/.cucode/memory.db           this folder's coding memory (the default store)
+<folder>/.cucode/memory/<persona>.db a persona that keeps its memory local
+<folder>/.cucode/profiles/*.json     this folder's own model profiles
 ```

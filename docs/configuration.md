@@ -35,7 +35,9 @@ single-line rows. Submenus and their fields:
 - **Compaction**: Compact trigger percentage, Compact keep tokens,
   Compact instructions, Show summary (`on` / `off`, puts the generated
   recap in the chat as a collapsible box after every compaction)
-- **Memory**: Memory inject (`on` / `off`), Memory chars (injection budget),
+- **Memory**: Memory inject (`on` / `off`), Memory scope (`local` = this folder's
+  own database at `<folder>/.cucode/memory.db`, the default; `global` = the shared
+  store), Memory chars (injection budget),
   Records (`manage…` opens the memory manager popup, see docs/memory.md)
 - **Skills**: Skills index (`on` / `off`), the two scan folders (read-only),
   and one row per installed skill cycling `enabled` / `dormant` / `disabled`
@@ -50,7 +52,8 @@ single-line rows. Submenus and their fields:
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Top-k (`0` = omit, engine
   default applies), Min-p (`0` = omit), Show thinking
-  (`show` / `hide`), Thinking level (`auto` / `none` / detected levels),
+  (`show` / `hide`), Show thinking in chat (`show` / `hide`, the persona's own
+  switch, hidden by default), Thinking level (`auto` / `none` / detected levels),
   Outside ws (files outside the workspace, `on` / `off`).
   Max steps and Max tool calls additionally offer **`unlimited`**: Space
   toggles the number against the word `unlimited` (saved as 0 = no cap at
@@ -236,6 +239,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `shell` | `bash` |
 | `reasoningInContext` | true |
 | `showReasoning` | false |
+| `chatShowReasoning` | false |
 | `thinkingLevel` | auto |
 | `shellMode` | auto |
 | `allowOutsideWorkspace` | false |
@@ -252,6 +256,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `debugEnabled` | false |
 | `debugChannels` | api, stream, tool, compaction, queue, turn |
 | `memoryEnabled` | true |
+| `memoryScope` | local |
 | `memoryMaxChars` | 4,000 |
 | `ambiguousWide` | false |
 | `diffMode` | `merged` |
@@ -296,6 +301,7 @@ CUCODE_COMPACT_INSTRUCTIONS
 CUCODE_DEBUG
 CUCODE_DEBUG_CHANNELS
 CUCODE_MEMORY
+CUCODE_MEMORY_SCOPE
 CUCODE_MEMORY_MAX_CHARS
 CUCODE_MEMORY_DIR
 CUCODE_MEMORY_DB
@@ -426,6 +432,7 @@ list and what is active: bound, armed (undecided), or opted out.
 | `/outside` | strict | Writes outside the workspace ask first (`allow` turns the boundary off; reads stay free) |
 | `/shellmode` | auto | `confirm` asks before every shell command |
 | Memory inject | on | Put cross-session memory into the system prompt |
+| Memory scope | local | `local`: this folder's own database at `<folder>/.cucode/memory.db`. `global`: the shared store. Switching moves nothing; each store keeps its own facts |
 | Memory chars | 4000 | Character budget for the injected memory block |
 | Skills index | on | Put the compact skill index into the system prompt |
 

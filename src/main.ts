@@ -56,7 +56,7 @@ export { config, setConfig } from "./config";
 import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
 import { clearProviderSelection } from "./providerProfiles";
 import type { AgentMode, CucodeMode } from "./mode";
-import type { PersonaWizardState } from "./personas";
+import type { PersonaPickState, PersonaWizardState } from "./personas";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
   callMcpTool,
@@ -115,7 +115,7 @@ import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHisto
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection } from "./input";
 import { handleSlash } from "./commands";
 import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
-import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, restoreTabLayout, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, tabs } from "./sessions";
+import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
@@ -306,6 +306,8 @@ export interface AppState {
   startScreenIndex: number;
   /** Active new-persona wizard, if /nick:<new name> started one. */
   personaWizard: PersonaWizardState | null;
+  /** Persona chooser: the stage of the start window that names who answers. */
+  personaPick: PersonaPickState | null;
   entries: Entry[];
   messages: ChatMessage[];
   tokensUsed: number;
@@ -765,7 +767,11 @@ export function cleanup(): void {
   // one, and the folder's tab strip is recorded so the next start here reopens
   // exactly these sessions (see restoreTabLayout).
   for (const t of tabs) saveCurrentSession(t);
-  saveTabLayout();
+  // A chooser that was never answered restored nothing, so the strip in memory
+  // is the empty tab the user left behind: writing it now would replace this
+  // folder's saved tabs with nothing. Only an instance that picked a surface
+  // (and therefore loaded its strip) is allowed to rewrite the layout.
+  if (!state.startScreen) saveTabLayout();
 
   const worker = takeSpeedWorker();
 
@@ -1098,14 +1104,16 @@ export function start(): void {
     .then(() => setInstanceLineage(ancestorChain(process.pid)))
     .catch(() => {});
 
-  // Tabs are per folder: reopen the strip that was left open in this
-  // directory, unless an explicit --resume picks the starting session (that
-  // flag is a deliberate choice, so it wins and the saved strip stays put
-  // until this run's own tabs are written on exit). Restore behind the mode
-  // chooser: the first frame still offers code or chat, while choosing the
-  // matching mode can dismiss the chooser without discarding the session.
+  // Tabs are per folder AND per surface: code and chat are different kinds of
+  // session, so nothing is restored before the mode is chosen. The chooser asks
+  // first, and whichever surface you pick loads the tabs this folder had open
+  // in it. An explicit --resume is a deliberate choice and picks its own
+  // starting session instead.
   const startup = parseStartupArgs(process.argv.slice(2));
-  if (startup.resumeArg === null) restoreTabLayout(true);
+  if (startup.resumeArg === null) {
+    state.startScreen = true;
+    state.startScreenResume = false;
+  }
 
   logAction("session_start", {
     id: state.session.id,

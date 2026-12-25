@@ -108,6 +108,9 @@ export const CHAT_SLASH_COMMANDS = [
   "save",
   "code",
   "chat",
+  // Off by default in chat, but the person in front of a persona is allowed to
+  // ask what it was thinking; /think in chat moves chat's own knob.
+  "think",
 ] as const;
 
 export function slashCommandsForMode(mode: "code" | "chat"): readonly string[] {

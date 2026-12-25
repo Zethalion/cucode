@@ -10,3 +10,10 @@ AUDIT.md
 
 # Scratch space: reference clones (tmp/opencode-ref), probe fixtures, images.
 tmp/
+
+# Folder-local memory: the store this folder's coding sessions write to, its
+# generated mirror, and any persona's own database. Local state, not project
+# content; `<folder>/.cucode/profiles/` stays committable on purpose.
+.cucode/memory.db*
+.cucode/MEMORY.md
+.cucode/memory/

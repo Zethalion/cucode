@@ -9,9 +9,15 @@ including a local llama.cpp-compatible server.
 ## Strong features
 
 - **Terminal-native:** TUI first, with optional browser and editor integrations.
-- **Code and chat modes:** persistent tabs, sessions, resume, and fork.
+- **Code and chat are separate instances:** the mode is chosen at startup, and
+  each surface keeps its own tabs, sessions and memory. Chat is a tool-free
+  conversation with a persona that signs its replies with its own name and keeps
+  its thinking to itself.
+- **Persistent tabs, sessions, resume, and fork.**
 - **Local or hosted models:** saved provider profiles and simple `/url` and `/model` changes.
-- **Memory and skills:** facts persist between sessions; skill bodies load on demand.
+- **Memory and skills:** facts persist between sessions in the store that fits
+  the work (this folder, the shared global one, or a persona's own file); skill
+  bodies load on demand.
 - **Practical tools:** files, shell commands, MCP servers, `@` attachments, and workspace permissions.
 - **Controlled context:** streaming, compaction, live token/context readouts, and background tasks.
 - **Images:** terminal previews with zoom and model-ready compression.

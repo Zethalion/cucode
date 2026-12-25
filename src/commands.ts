@@ -5,19 +5,19 @@
 
 import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchCucodeMode, switchMode, switchPersona, systemPromptText } from "./sessions";
+import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchInstanceMode, switchMode, switchPersona, syncMemoryStore, systemPromptText } from "./sessions";
 import { CHAT_SLASH_COMMANDS } from "./helptext";
-import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaName, personaMemoryScope, updatePersonaSoul } from "./personas";
+import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaMemoryScope, normalizePersonaName, personaMemoryScope, setPersonaMemoryScope, updatePersonaSoul, type PersonaMemoryScope } from "./personas";
 import { estimateContextTokens } from "./api";
 import { existsSync } from "node:fs";
 import { CONFIG_FILE, configFileProblem, loadConfig, mcpToolEnabled, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
 import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
 import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines, clearActionLog, clearDebugLog, debugCall, debugLines } from "./debug";
 import { McpServerConfig, mcpToolName } from "./mcp";
-import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
+import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, activeStore, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
 import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpConns, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
 import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
-import { openJumpPopup, openModelPopup, openUndoPopup, performUndo, refreshModelPopup, resumeSession, setFileIndex } from "./pickers";
+import { chooseCucodeMode, openJumpPopup, openModelPopup, openPersonaPick, openUndoPopup, performUndo, refreshModelPopup, resumeSession, setFileIndex } from "./pickers";
 import { listProviderModels } from "./provider";
 import {
   PROVIDER_PROFILE_KINDS,
@@ -31,7 +31,7 @@ import {
 } from "./providerProfiles";
 import { bumpTranscript, addEntry, drawNow, rows } from "./render";
 import { discoverSkills, loadSkill } from "./skills";
-import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines, sessionLogPath } from "./session";
+import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines, sessionLogPath, sessionsForMode } from "./session";
 import { startContextDetection, startThinkingDetection, thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 import { displayWidth, setAmbiguousWide, stripControls } from "./text";
 import { undoHistory } from "./undo";
@@ -119,9 +119,22 @@ function currentMemoryPersona(): string {
 
 /** Start the guided creation flow for a name that has no profile yet. */
 export function startPersonaWizard(nameValue: string): void {
+  // The wizard is a stage of the start window when it was opened from there:
+  // the wordmark and the band stay, so the step never feels like a different
+  // application. Mid-session (/nick:<new name>) it keeps its own panel.
+  const fromStart = state.startScreen || state.personaPick?.fromStart === true;
+  state.personaPick = null;
   const name = normalizePersonaName(nameValue);
   if (!name) {
-    info("Usage: /nick:<name>  (or /nick: to list personas)");
+    if (state.cucodeMode !== "chat") switchInstanceMode("chat");
+    state.startScreen = fromStart;
+    state.startScreenResume = false;
+    state.personaWizard = { name: "", step: "name", archetype: "sage", soul: "" };
+    state.input = "";
+    state.cursor = 0;
+    state.slashCycle = null;
+    info("New persona: type a name, then Enter. /cancel goes back.");
+    drawNow();
     return;
   }
   const existing = getPersona(name);
@@ -129,10 +142,10 @@ export function startPersonaWizard(nameValue: string): void {
     switchPersona(state, existing.name);
     return;
   }
-  if (state.cucodeMode !== "chat") switchCucodeMode(state, "chat");
-  state.startScreen = false;
+  if (state.cucodeMode !== "chat") switchInstanceMode("chat");
+  state.startScreen = fromStart;
   state.startScreenResume = false;
-  state.personaWizard = { name, step: "archetype", archetype: "sage", soul: "" };
+  state.personaWizard = { name, step: "archetype", archetype: "sage", soul: "", memory: "local" };
   state.input = "";
   state.cursor = 0;
   state.slashCycle = null;
@@ -149,7 +162,35 @@ export function handlePersonaWizardSubmit(line: string): void {
     state.personaWizard = null;
     state.input = "";
     state.cursor = 0;
-    info(`Persona creation cancelled for "${wizard.name}".`);
+    info(`Persona creation cancelled for "${wizard.name || "the new name"}".`);
+    // Cancelled from the start window: the chooser is still the right place to
+    // be, so hand the keys back to it rather than to a blank transcript.
+    if (state.startScreen) openPersonaPick(true);
+    else drawNow();
+    return;
+  }
+  if (wizard.step === "name") {
+    const picked = normalizePersonaName(value);
+    if (!picked) {
+      state.input = line;
+      state.cursor = line.length;
+      info("A persona needs a name. Type one, or /cancel goes back.");
+      drawNow();
+      return;
+    }
+    const existing = getPersona(picked);
+    if (existing) {
+      state.personaWizard = null;
+      state.input = "";
+      state.cursor = 0;
+      switchPersona(state, existing.name);
+      return;
+    }
+    wizard.name = picked;
+    wizard.step = "archetype";
+    state.input = "";
+    state.cursor = 0;
+    info(`Persona "${picked}". Enter an archetype: ${ARCHETYPES.map((a) => a.name).join(", ")}.`);
     drawNow();
     return;
   }
@@ -171,13 +212,47 @@ export function handlePersonaWizardSubmit(line: string): void {
     drawNow();
     return;
   }
+  if (wizard.step === "soul") {
+    // The prompt is answered; the memory question comes next, so a persona is
+    // created knowing both who it is and which brain it will keep.
+    wizard.soul = line;
+    wizard.step = "memory";
+    wizard.memory = wizard.memory ?? "local";
+    state.input = "";
+    state.cursor = 0;
+    info(
+      `Memory for "${wizard.name}": type local (a private database in this folder, named after the persona) ` +
+        "or global (the shared store), then Enter. Enter alone chooses local.",
+    );
+    drawNow();
+    return;
+  }
+  // Final step: which store this persona speaks with.
+  const answer = value.toLowerCase();
+  const scope: PersonaMemoryScope | null =
+    answer === "global" || answer === "g" || answer === "2"
+      ? "global"
+      : answer === "local" || answer === "l" || answer === "1" || answer === ""
+        ? wizard.memory ?? "local"
+        : null;
+  if (!scope) {
+    state.input = line;
+    state.cursor = line.length;
+    info('Memory: type "local" or "global".');
+    drawNow();
+    return;
+  }
   try {
-    const created = createPersona(wizard.name, wizard.archetype, line);
+    const created = createPersona(wizard.name, wizard.archetype, wizard.soul, scope);
     state.personaWizard = null;
     state.input = "";
     state.cursor = 0;
     switchPersona(state, created.name);
-    info(`Created persona "${created.name}" with SOUL.md at ${created.path}.`);
+    info(
+      `Created persona "${created.name}" with SOUL.md at ${created.path}. Memory: ${
+        scope === "local" ? `this folder (${activeStore().dbPath})` : "the global store"
+      }.`,
+    );
   } catch (error) {
     state.input = line;
     state.cursor = line.length;
@@ -190,12 +265,9 @@ export function handlePersonaWizardSubmit(line: string): void {
 export function handlePersonaNick(nameValue: string): void {
   const name = normalizePersonaName(nameValue);
   if (!name) {
-    const profiles = listPersonas();
-    info(
-      profiles.length
-        ? `Personas: ${profiles.map((profile) => profile.name).join(", ")}. Use /nick:<name>.`
-        : "No personas yet. Use /nick:<name> to create one.",
-    );
+    // A bare `/nick:` is a question, not a request for a text dump: open the
+    // chooser and let the person answer with a name, a click or a keystroke.
+    openPersonaPick(false);
     return;
   }
   const existing = getPersona(name);
@@ -234,17 +306,21 @@ export function handleSlash(line: string): void {
             "  /help              show this help",
             "  /quit, /exit       leave cucode",
             "  /clear             reset this persona conversation",
-            "  /nick:<name>       select a persona, or create a new one",
-            "  /nick              list personas",
-            "  /persona [name]    list or select personas; /persona new <name> starts a wizard",
+            "  /nick:<name>       talk as that persona, or create a new one",
+            "  /nick:             open the persona chooser",
+            "  /persona           open the persona chooser",
+            "  /persona list      list personas with their archetype and folder",
+            "  /persona new <name>  create one: an archetype, then its SOUL.md",
             "  /soul <text>       replace the active persona's SOUL.md prompt",
             "  /system <text>     same as /soul in chat mode",
+            "  /think show|hide   show the persona's thinking (hidden by default)",
             "  /memory [command]  persona-scoped internal memory",
             "  /new, /resume      open or resume a session tab",
             "  /code              return to the full coding agent",
             "  /chat              enter tool-free chat mode",
             "",
-            "Chat mode has no tools. Tab completes /nick:<name> persona names.",
+            "Chat mode has no tools, and a persona answers as itself: its name on",
+            "the channel, its thinking kept to itself. Tab completes /nick:<name>.",
           ].join("\n"),
         );
         return;
@@ -866,17 +942,25 @@ export function handleSlash(line: string): void {
       }
       return;
 
-    case "think":
+    case "think": {
+      // Each surface owns its own thinking knob. Showing the agent's reasoning
+      // while debugging a serve must not also expose a persona's monologue,
+      // and hiding a persona's does not blindfold the coding agent.
+      const chat = state.cucodeMode === "chat";
+      const visible = chat ? config.chatShowReasoning : config.showReasoning;
       if (!rest) {
-        info(`Current reasoning display: ${config.showReasoning ? "show" : "hide"}`);
+        info(`Reasoning display (${chat ? "chat" : "code"}): ${visible ? "show" : "hide"}`);
       } else if (rest === "show" || rest === "hide") {
-        config.showReasoning = rest === "show";
+        if (chat) config.chatShowReasoning = rest === "show";
+        else config.showReasoning = rest === "show";
         saveConfig(config);
-        info(`Reasoning is now ${rest} in the transcript.`);
+        info(`Reasoning is now ${rest} in the ${chat ? "chat" : "code"} transcript.`);
+        drawNow();
       } else {
         info("Usage: /think show | hide");
       }
       return;
+    }
 
     case "thinking": {
       const caps = thinkingCapabilities;
@@ -922,15 +1006,22 @@ export function handleSlash(line: string): void {
     }
 
     case "code":
-      switchCucodeMode(state, "code");
+      switchInstanceMode("code");
       return;
 
     case "chat":
-      switchCucodeMode(state, "chat");
+      chooseCucodeMode("chat");
       return;
 
     case "persona": {
       if (!rest) {
+        // The chooser, not a dump of paths: the point of a bare /persona is to
+        // pick who answers, and the list under `/persona list` stays for the
+        // one who wants the folder on disk.
+        openPersonaPick(false);
+        return;
+      }
+      if (rest.toLowerCase() === "list") {
         const profiles = listPersonas();
         info(
           profiles.length
@@ -943,6 +1034,25 @@ export function handleSlash(line: string): void {
               ].join("\n")
             : "No personas yet. Use /nick:<name> to create one.",
         );
+        return;
+      }
+      const memorySwitch = /^memory\s+(local|global)$/i.exec(rest);
+      if (memorySwitch) {
+        if (!state.persona) {
+          info("No active persona. Choose one first, then /persona memory local|global.");
+          return;
+        }
+        const updated = setPersonaMemoryScope(state.persona, normalizePersonaMemoryScope(memorySwitch[1]));
+        syncMemoryStore(state);
+        state.memoryBlockIds = null;
+        applySystemPrompt(state, true);
+        saveCurrentSession(state);
+        info(
+          updated.memoryScope === "local"
+            ? `Persona "${updated.name}" now keeps its own memory in this folder: ${activeStore().dbPath}`
+            : `Persona "${updated.name}" now shares the global memory: ${activeStore().dbPath}`,
+        );
+        drawNow();
         return;
       }
       if (rest.toLowerCase().startsWith("new ")) {
@@ -1266,9 +1376,11 @@ export function handleSlash(line: string): void {
       return;
 
     case "sessions": {
-      const sessions = readAllSessions();
+      // Only this instance's kind of conversation: a chat list full of coding
+      // sessions is noise, and the two kinds are not resumable into each other.
+      const sessions = sessionsForMode(readAllSessions(), state.cucodeMode);
       if (sessions.length === 0) {
-        info("No saved sessions.");
+        info(`No saved ${state.cucodeMode} sessions.`);
       } else {
         info(
           sessions
@@ -1511,8 +1623,27 @@ export function handleSlash(line: string): void {
           '  replace <id> "<text>"  retire a fact; it stays on disk for audit',
           "  stats | path | export regenerate MEMORY.md",
           "  on | off              include memory in the system prompt",
+          "  local | global        coding memory: this folder's db, or the shared one",
           "  limit <chars>         injection budget",
         ].join("\n");
+
+      if (sub === "local" || sub === "global") {
+        // Code mode's switch. A chat persona's memory belongs to the persona,
+        // so /memory does not silently re-point someone else's brain.
+        if (state.cucodeMode === "chat") {
+          info(`Chat mode keeps memory with the persona: /persona memory ${sub}.`);
+          return;
+        }
+        config.memoryScope = sub;
+        saveConfig(config);
+        const store = syncMemoryStore(state);
+        state.memoryBlockIds = null;
+        applySystemPrompt(state, true);
+        saveCurrentSession(state);
+        info(`Coding memory is now ${sub}: ${store.dbPath}`);
+        drawNow();
+        return;
+      }
 
       if (sub === "manage") {
         openMemoryManager();

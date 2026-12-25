@@ -91,6 +91,92 @@ function memoryDirectory(): string {
 export let MEMORY_DB_PATH = process.env.CUCODE_MEMORY_DB || join(memoryDirectory(), "memory.db");
 export let MEMORY_MD_PATH = process.env.CUCODE_MEMORY_MD || join(memoryDirectory(), "MEMORY.md");
 
+/**
+ * Where a brain lives.
+ *
+ * Memory used to be one file for the whole machine, which made every coding
+ * task inherit every other task's facts, and made a persona remember what the
+ * coding agent had learned about a repository. A store is now chosen per
+ * surface: the folder a coding session works in keeps its own, a persona can
+ * keep its own file inside that folder, and the shared global store stays
+ * where it always was for the people who want one brain across everything.
+ */
+export type MemoryStoreScope = "global" | "folder" | "persona";
+
+export interface MemoryStore {
+  dbPath: string;
+  mdPath: string;
+  scope: MemoryStoreScope;
+  /** What `/memory path` says, so nobody has to guess which brain answered. */
+  label: string;
+}
+
+/** An explicit CUCODE_MEMORY_DB pins the store: tests and the smokes own it. */
+function storePinnedByEnv(): boolean {
+  return process.env.CUCODE_MEMORY_DB !== undefined || process.env.CUCODE_MEMORY_MD !== undefined;
+}
+
+/** The machine-wide store, exactly where it has always been. */
+export function globalStore(): MemoryStore {
+  const dir = memoryDirectory();
+  return {
+    dbPath: process.env.CUCODE_MEMORY_DB || join(dir, "memory.db"),
+    mdPath: process.env.CUCODE_MEMORY_MD || join(dir, "MEMORY.md"),
+    scope: "global",
+    label: "global",
+  };
+}
+
+/** A folder's own store: `<cwd>/.cucode/`, the same root the folder's profiles use. */
+export function folderStore(cwd: string): MemoryStore {
+  const dir = join(cwd, ".cucode");
+  return {
+    dbPath: join(dir, "memory.db"),
+    mdPath: join(dir, "MEMORY.md"),
+    scope: "folder",
+    label: `folder ${cwd}`,
+  };
+}
+
+/**
+ * A persona's own store inside the folder it was launched in, named after the
+ * persona. Two personas in one folder are two separate brains, and the same
+ * persona started in another folder starts clean there: the memory belongs to
+ * the person and the place, not to the machine.
+ */
+export function personaStore(cwd: string, persona: string): MemoryStore {
+  const dir = join(cwd, ".cucode", "memory");
+  const slug = persona.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "persona";
+  return {
+    dbPath: join(dir, `${slug}.db`),
+    mdPath: join(dir, `${slug}.MEMORY.md`),
+    scope: "persona",
+    label: `persona ${persona} · folder ${cwd}`,
+  };
+}
+
+let activeStoreValue: MemoryStore = globalStore();
+
+/** The store the memory module is reading and writing right now. */
+export function activeStore(): MemoryStore {
+  return activeStoreValue;
+}
+
+/**
+ * Point the module at another store. Cheap and reversible: every opened file
+ * keeps its own live handle, so switching folders, personas or scopes mid-run
+ * never re-runs the migration ladder and never closes a handle another tab
+ * might come back to. An env-pinned store refuses the switch on purpose.
+ */
+export function setActiveStore(store: MemoryStore): boolean {
+  if (storePinnedByEnv()) return false;
+  if (store.dbPath === activeStoreValue.dbPath && store.mdPath === activeStoreValue.mdPath) return true;
+  activeStoreValue = store;
+  MEMORY_DB_PATH = store.dbPath;
+  MEMORY_MD_PATH = store.mdPath;
+  return true;
+}
+
 const SCHEMA = `
 create table if not exists memories(
   id integer primary key autoincrement,
@@ -270,23 +356,33 @@ function expireMemories(handle: Database): void {
   for (const g of gone) event.run(g.id, now(), `expired valid_until=${g.valid_until}`);
 }
 
-let db: Database | null = null;
+// One live handle per store path. Switching stores is then a lookup, not a
+// reopen: the v2 ladder runs once per file, and a tab that comes back to its
+// own store finds the connection it already had.
+const handles = new Map<string, Database>();
 
 function refreshMemoryPaths(): void {
+  // Only an explicit environment override re-points the store. Without it the
+  // active store IS the truth, and re-deriving the path from CUCODE_HOME on
+  // every call would drag every session back to the global file the moment it
+  // switched to a folder or persona store.
+  if (!storePinnedByEnv()) return;
   const dir = memoryDirectory();
   const nextDb = process.env.CUCODE_MEMORY_DB || join(dir, "memory.db");
   const nextMd = process.env.CUCODE_MEMORY_MD || join(dir, "MEMORY.md");
   if (nextDb === MEMORY_DB_PATH && nextMd === MEMORY_MD_PATH) return;
-  if (db) {
+  const outgoing = handles.get(MEMORY_DB_PATH);
+  if (outgoing) {
     try {
-      db.close();
+      outgoing.close();
     } catch {
       // A closed or externally closed handle must not block a path change.
     }
-    db = null;
+    handles.delete(MEMORY_DB_PATH);
   }
   MEMORY_DB_PATH = nextDb;
   MEMORY_MD_PATH = nextMd;
+  activeStoreValue = globalStore();
 }
 
 // Provenance for memories written without an explicit source: the TUI sets this to the
@@ -302,20 +398,25 @@ export function memorySource(): string {
   return currentSource;
 }
 
-function getDb(): Database {
-  refreshMemoryPaths();
-  if (db) return db;
-  mkdirSync(dirname(MEMORY_DB_PATH), { recursive: true });
-  const handle = new Database(MEMORY_DB_PATH, { create: true });
+function handleFor(path: string): Database {
+  const open = handles.get(path);
+  if (open) return open;
+  mkdirSync(dirname(path), { recursive: true });
+  const handle = new Database(path, { create: true });
   handle.run("pragma journal_mode = wal");
   handle.run(SCHEMA);
-  // Bound before migrating: the ladder logs events, and logEvent reaches the
-  // database through getDb(). Handing it the same handle back is the whole
+  // Registered before migrating: the ladder logs events, and logEvent reaches
+  // the database through getDb(). Handing it the same handle back is the whole
   // difference between one open file and two.
-  db = handle;
+  handles.set(path, handle);
   migrateV2(handle);
   expireMemories(handle);
   return handle;
+}
+
+function getDb(): Database {
+  refreshMemoryPaths();
+  return handleFor(MEMORY_DB_PATH);
 }
 
 function now(): string {
@@ -861,9 +962,14 @@ export function memoryPaths(): { db: string; md: string } {
 
 /** Close the sqlite handle (tests that delete their throwaway database on Windows need this). */
 export function closeMemoryDb(): void {
-  if (!db) return;
-  db.close();
-  db = null;
+  for (const handle of handles.values()) {
+    try {
+      handle.close();
+    } catch {
+      // Already closed elsewhere; the shutdown path has nothing left to save.
+    }
+  }
+  handles.clear();
 }
 
 export function memoryMdExists(): boolean {

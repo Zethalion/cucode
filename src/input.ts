@@ -4,13 +4,13 @@
 // the three setters are the seams for writes whose owners stay in main.ts
 // (the tab strip clears selections; the scroll offset stays main-side).
 
-import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchCucodeMode, switchMode, switchTab, tabScroll, tabs } from "./sessions";
+import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchMode, switchTab, tabScroll, tabs } from "./sessions";
 import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
-import { acceptJumpPopup, acceptModelPopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, moveJumpPopup, moveModelPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
+import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveModelPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
 import { config, info, start } from "./main";
@@ -586,8 +586,13 @@ export function handleTranscriptClick(x: number, y: number): void {
     return;
   }
 
+  if (state.personaPick && region.startScreenPersona !== undefined) {
+    acceptPersonaPick(region.startScreenPersona);
+    return;
+  }
+
   if (state.startScreen && region.startScreenChoice !== undefined) {
-    switchCucodeMode(state, region.startScreenChoice === 1 ? "chat" : "code");
+    chooseCucodeMode(region.startScreenChoice === 1 ? "chat" : "code");
     return;
   }
 

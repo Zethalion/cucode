@@ -32,9 +32,13 @@ in the context sent back to the provider.
 ```text
 /reasoning include   # keep reasoning in future context
 /reasoning exclude   # omit reasoning from context (default)
-/think show          # display reasoning in the transcript (default)
+/think show          # display reasoning in the transcript (code mode)
 /think hide          # hide reasoning entries
 ```
+
+`/think` moves the knob of whichever surface you are standing in: code mode
+changes `showReasoning`, chat mode changes `chatShowReasoning`, which starts
+hidden because a persona's answer is meant to read like a person's.
 
 ## Automatic compaction
 

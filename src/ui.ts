@@ -13,8 +13,8 @@ import {
   previewScale,
 } from "./graphics";
 import type { Config, DiffMode } from "./config";
-import { modeIndicator, type AgentMode, type CucodeMode } from "./mode";
-import { ARCHETYPES, archetypeById, type PersonaWizardState } from "./personas";
+import { modeIndicator, reasoningVisibleFor, type AgentMode, type CucodeMode } from "./mode";
+import { ARCHETYPES, archetypeById, type PersonaPickState, type PersonaWizardState } from "./personas";
 import type { DiffRow } from "./diff";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -53,6 +53,8 @@ export interface ClickRegion {
   modeToggle?: boolean;
   /** Start-screen mode choice: 0 = code, 1 = chat. */
   startScreenChoice?: number;
+  /** Start-screen persona choice: the i-th row of the open persona chooser. */
+  startScreenPersona?: number;
   /** Set on the status row's ctx segment: clicking opens the stats window. */
   ctxStats?: boolean;
   /** True on the stats window's own rows: clicks inside stay inert. */
@@ -117,6 +119,7 @@ export type MenuFieldKey =
   | "compactInstructions"
   | "compactShowSummary"
   | "memoryEnabled"
+  | "memoryScope"
   | "memoryMaxChars"
   | "debugEnabled"
   | "debugChannels"
@@ -141,6 +144,7 @@ export type MenuFieldKey =
   | "repeatPenalty"
   | "maxReasoningChars"
   | "showReasoning"
+  | "chatShowReasoning"
   | "thinkingLevel"
   | "allowOutsideWorkspace"
   | "memoryManage"
@@ -360,6 +364,8 @@ export interface ScreenState {
   /** Fresh-launch mode chooser and the active new-persona wizard. */
   startScreen?: boolean;
   startScreenIndex?: number;
+  /** Persona chooser, a stage of the start window (also reachable from /chat). */
+  personaPick?: PersonaPickState | null;
   personaWizard?: PersonaWizardState | null;
   entries: Entry[];
   input: string;
@@ -471,9 +477,51 @@ const ENTRY_LABEL: Record<EntryKind, string> = {
   info: speakerLabel("info"),
 };
 
-/** Label for an entry; the user row carries the /nick display name. */
-function entryLabel(kind: EntryKind, config: Config): string {
-  return kind === "user" ? speakerLabel(config.userNick || "user") : ENTRY_LABEL[kind];
+/**
+ * What the transcript is being drawn for. The renderer stays free of global
+ * state, so the surface decides who is speaking and whether thinking is on:
+ * in chat mode the assistant channel carries the persona's name, and a
+ * persona's thinking stays off the screen unless `chatShowReasoning` says
+ * otherwise. A bare `config` render (web export, tests) keeps the code-mode
+ * look: "cucode" and `showReasoning`.
+ */
+export interface TranscriptView {
+  /** Speaker label on the assistant channel. */
+  assistantName: string;
+  /** Draw reasoning entries at all? */
+  showReasoning: boolean;
+}
+
+/** The view for a screen state, shared by the TUI, the shell smoke and tests. */
+export function transcriptViewFor(state: ScreenState): TranscriptView {
+  return transcriptView(
+    state.cucodeMode ?? "code",
+    state.persona ?? null,
+    state.config.showReasoning,
+    state.config.chatShowReasoning === true,
+  );
+}
+
+/** The same view from its parts, for callers that hold an AppState, not a screen. */
+export function transcriptView(
+  mode: CucodeMode,
+  persona: string | null,
+  showReasoning: boolean,
+  chatShowReasoning: boolean,
+): TranscriptView {
+  const name = mode === "chat" ? (persona ?? "").trim() : "";
+  return {
+    assistantName: name || "cucode",
+    showReasoning: reasoningVisibleFor(mode, showReasoning, chatShowReasoning),
+  };
+}
+
+/** Label for an entry; the user row carries the /nick name, the assistant row
+ *  the persona's name in chat mode. */
+function entryLabel(kind: EntryKind, config: Config, view?: TranscriptView): string {
+  if (kind === "user") return speakerLabel(config.userNick || "user");
+  if (kind === "assistant") return speakerLabel(view?.assistantName || "cucode");
+  return ENTRY_LABEL[kind];
 }
 
 /** Conversation kinds wear a wall clock; notes and errors stay bare. */
@@ -1366,12 +1414,12 @@ function renderMarkdown(text: string, base: string, width: number): string[] {
   return lines;
 }
 
-function renderEntry(entry: Entry, width: number, config: Config): string[] {
+function renderEntry(entry: Entry, width: number, config: Config, view?: TranscriptView): string[] {
   if (entry.fileRead) return renderFileReadEntry(entry, width, config);
 
   const cleaned = stripControls(redactSecrets(dsmlRenderText(entry.text, config), config));
   if (!cleaned.trim()) return [];
-  const label = entryLabel(entry.kind, config);
+  const label = entryLabel(entry.kind, config, view);
   const clock = CLOCKED_KINDS.has(entry.kind) ? entryClock(entry) : "";
   const color = ENTRY_COLOR[entry.kind] ?? "";
   const contentWidth = Math.max(8, width - label.length);
@@ -1438,7 +1486,7 @@ const entryRenderCache = new WeakMap<Entry, Map<string, EntryRenderCache>>();
  * inputs too. Mutable entry fields are NOT in the key; they are snapshot
  * compared (entryCacheFresh).
  */
-function entryRenderKey(entry: Entry, width: number, config: Config): string {
+function entryRenderKey(entry: Entry, width: number, config: Config, view?: TranscriptView): string {
   let gfx = "";
   if (entry.imagePath) {
     // Image boxes change without the entry changing: the async decode lands
@@ -1460,6 +1508,10 @@ function entryRenderKey(entry: Entry, width: number, config: Config): string {
     `${width}\x00${config.showReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}` +
     `\x00${config.diffMode}\x00${config.userNick}\x00${config.model}\x00${config.apiKey}` +
     `\x00${imageMode()}\x00${previewScale().w}x${previewScale().h}` +
+    // The speaker name and the surface's thinking setting change the drawn
+    // label, so they belong in the key: switching persona must not serve an
+    // answer cached under the previous name.
+    `\x00v:${view?.assistantName ?? ""}${view ? (view.showReasoning ? 1 : 0) : -1}` +
     `\x00${entry.hidden ? 1 : 0}\x00${entry.kind}${gfx}`
   );
 }
@@ -1491,19 +1543,21 @@ export function renderTranscriptDetailed(
   entries: Entry[],
   width: number,
   config: Config,
+  view?: TranscriptView,
 ): { lines: string[]; regions: ClickRegion[]; ranges: EntryRange[] } {
   const lines: string[] = [];
   const regions: ClickRegion[] = [];
   const ranges: EntryRange[] = [];
+  const showReasoning = view ? view.showReasoning : config.showReasoning;
 
   for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
     const entry = entries[entryIndex];
     if (entry.hidden) continue;
-    if (entry.kind === "reasoning" && !config.showReasoning) continue;
+    if (entry.kind === "reasoning" && !showReasoning) continue;
 
     // Per-entry memo: on a hit the lines array is reused as-is (callers only
     // read it), so a streaming frame pays for the one entry whose text moved.
-    const key = entryRenderKey(entry, width, config);
+    const key = entryRenderKey(entry, width, config, view);
     let byKey = entryRenderCache.get(entry);
     if (!byKey) {
       byKey = new Map();
@@ -1516,7 +1570,7 @@ export function renderTranscriptDetailed(
       rendered = cached.lines;
       hasMore = cached.hasMoreToSee;
     } else {
-      rendered = renderEntry(entry, width, config);
+      rendered = renderEntry(entry, width, config, view);
       hasMore =
         rendered.length > 0 &&
         entry.fileRead === true &&
@@ -1557,8 +1611,13 @@ export function renderTranscriptDetailed(
   return { lines, regions, ranges };
 }
 
-export function renderTranscript(entries: Entry[], width: number, config: Config): string[] {
-  return renderTranscriptDetailed(entries, width, config).lines;
+export function renderTranscript(
+  entries: Entry[],
+  width: number,
+  config: Config,
+  view?: TranscriptView,
+): string[] {
+  return renderTranscriptDetailed(entries, width, config, view).lines;
 }
 
 /**
@@ -1573,12 +1632,13 @@ export function fitTranscript(
   cols: number,
   config: Config,
   area: number,
+  view?: TranscriptView,
 ): TranscriptRender {
-  const full = renderTranscriptDetailed(entries, cols, config);
+  const full = renderTranscriptDetailed(entries, cols, config, view);
   if (area <= 0 || full.lines.length <= area) {
     return { ...full, width: cols, showBar: false };
   }
-  const narrower = renderTranscriptDetailed(entries, Math.max(1, cols - 2), config);
+  const narrower = renderTranscriptDetailed(entries, Math.max(1, cols - 2), config, view);
   return { ...narrower, width: cols - 2, showBar: true };
 }
 
@@ -1888,7 +1948,10 @@ export function statusSegments(state: ScreenState): {
   return {
     speed: speedSegmentText(state),
     ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
-    thinking: `think ${state.config.thinkingLevel}`,
+    // A persona's thinking is not a channel the user is talking to, so chat
+    // mode drops the readout rather than advertising "think high" above an
+    // answer that was never meant to look machine-made.
+    thinking: chat ? "" : `think ${state.config.thinkingLevel}`,
     shell: chat ? "no tools" : state.config.shell === "bash" ? "bash (git)" : "pwsh",
     mode: chat ? `CHAT ${state.persona || "persona"}` : modeIndicator(state.mode ?? "build"),
   };
@@ -2096,8 +2159,14 @@ function renderStatus(
     : "idle";
   const scroll = state.scrollOffset > 0 ? `  ·  ↑${state.scrollOffset}` : "";
   const queue = state.queueCount > 0 ? `  ·  queue ${state.queueCount}` : "";
-  const base = `${speed}  ·  ${ctx}  ·  ${thinking}  ·  ${shell}  ·  ${modeText}  ·  ${activity}${scroll}${queue}`;
-  const baseStyled = `${speed}  ·  ${ctx}  ·  ${thinking}  ·  ${shell}  ·  ${modeStyled}  ·  ${activityStyled}${scroll}${queue}`;
+  // Segments join with the dim separator; an empty one (chat mode's thinking
+  // readout) leaves the row alone rather than printing a bare " · ".
+  const plainParts = [speed, ctx, thinking, shell, modeText, activity].filter((part) => part !== "");
+  const styledParts = [speed, ctx, thinking, shell, modeStyled, activityStyled].filter(
+    (part) => part !== "",
+  );
+  const base = `${plainParts.join("  ·  ")}${scroll}${queue}`;
+  const baseStyled = `${styledParts.join("  ·  ")}${scroll}${queue}`;
   // One column narrower than the window, always. The status row is the frame's
   // last row, and a write that fills the final column parks the cursor one line
   // past the bottom on terminals that wrap immediately (Windows Terminal/ConPTY
@@ -3457,6 +3526,15 @@ function renderSpecialScreen(
 interface StartScreenRow {
   line: string;
   choice?: number;
+  /** Row of the open persona chooser; drives its own click region. */
+  persona?: number;
+}
+
+/** Pack short labels into rows of `size`, joined by the panel separator. */
+function chunkRows(items: string[], size: number): string[] {
+  const rows: string[] = [];
+  for (let i = 0; i < items.length; i += size) rows.push(items.slice(i, i + size).join("  ·  "));
+  return rows;
 }
 
 // A dense, lowercase block wordmark: three rows using full, half and quarter blocks.
@@ -3472,13 +3550,18 @@ function centerStartLine(line: string, cols: number, width: number): string {
   return `${" ".repeat(left)}${line}${" ".repeat(right)}`;
 }
 
-function renderStartScreen(state: ScreenState, cols: number, rows: number) {
+function renderStartScreen(state: ScreenState, cols: number, rows: number, chrome = true) {
   const selected = state.startScreenIndex ?? 0;
   const inputBox = renderInputBox(state.input, state.cursor, cols, rows, "❯ ");
   const panelWidth = Math.max(1, Math.min(cols - 2, 64));
   const panelLeft = Math.max(0, Math.floor((cols - panelWidth) / 2));
   const accent = "\x1b[96m▍\x1b[39m";
-  const panelRow = (text: string, color = INPUT_FG, choice?: number): StartScreenRow => ({
+  const panelRow = (
+    text: string,
+    color = INPUT_FG,
+    choice?: number,
+    persona?: number,
+  ): StartScreenRow => ({
     // Tool calls use an accent bar and a dark band. The start menu uses the
     // same band geometry, but the input box's gray background instead.
     line: centerStartLine(
@@ -3487,30 +3570,92 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
       panelWidth,
     ),
     choice,
+    persona,
   });
   const blank = panelRow("");
-  const title = panelRow("choose a mode", "\x1b[1;97m");
-  const descriptions = [
-    panelRow("Code mode · files, shell, and tools"),
-    panelRow("Chat mode · tool-free persona conversation"),
-  ];
-  const choices: SpecialScreenChoice[] = [
-    { label: `${selected === 0 ? "▸" : " "} 1. Code mode`, index: 0 },
-    { label: `${selected === 1 ? "▸" : " "} 2. Chat mode`, index: 1 },
-  ];
-  const choiceRows = choices.map((choice) =>
-    panelRow(
-      choice.label,
-      choice.index === selected ? "\x1b[1;35m" : INPUT_FG,
-      choice.index,
-    ),
-  );
-  const hints = [
-    panelRow("↑↓ select · 1/2 choose · Enter confirm", "\x1b[38;5;251m"),
-    panelRow("Type a message and Enter to enter code mode", "\x1b[38;5;251m"),
-  ];
+  const pick = state.personaPick ?? null;
+  const wizard = state.personaWizard ?? null;
+  let title: StartScreenRow;
+  let descriptions: StartScreenRow[];
+  let choiceRows: StartScreenRow[];
+  let hints: StartScreenRow[];
+  let compactPanel: StartScreenRow[];
+
+  if (wizard) {
+    // The new-persona wizard is a stage of this same window: the wordmark and
+    // the band stay put and only the panel text moves. A chooser that jumps to
+    // its own screen is how picking a persona came to feel like a detour.
+    title = panelRow(wizard.name ? `new persona · ${wizard.name}` : "new persona", "\x1b[1;97m");
+    descriptions =
+      wizard.step === "name"
+        ? [
+            panelRow("Type a name for the persona, then Enter."),
+            panelRow("It becomes the folder under ~/.cucode/personas."),
+          ]
+        : wizard.step === "archetype"
+          ? [
+              panelRow(`Step 1 of 3 · choose an archetype (now: ${archetypeById(wizard.archetype).name}).`),
+              panelRow("Type a number or a name, then Enter."),
+              ...chunkRows(
+                ARCHETYPES.map((entry, index) => `${index + 1} ${entry.name}`),
+                4,
+              ).map((row) => panelRow(row, "\x1b[38;5;251m")),
+            ]
+          : wizard.step === "soul"
+            ? [
+                panelRow(`Step 2 of 3 · the SOUL.md prompt for ${archetypeById(wizard.archetype).name}.`),
+                panelRow("Edit it in the input box below, then Enter to continue."),
+                panelRow("An empty prompt keeps the archetype's own baseline."),
+              ]
+            : [
+                panelRow("Step 3 of 3 · where this persona keeps its memory."),
+                panelRow("  1. local · a private database in this folder, named after the persona"),
+                panelRow("  2. global · the shared store, one brain across every folder"),
+                panelRow("Type local or global, then Enter. Enter alone chooses local."),
+              ];
+    choiceRows = [];
+    hints = [panelRow("Enter to continue · /cancel goes back", "\x1b[38;5;251m")];
+    compactPanel = [title, ...descriptions.slice(0, 2), hints[0]];
+  } else if (pick) {
+    title = panelRow("choose a persona", "\x1b[1;97m");
+    descriptions = [
+      panelRow("Chat mode talks to one person, not to an assistant."),
+      panelRow("Pick who answers, or type a new name below and press Enter."),
+    ];
+    choiceRows = pick.items.map((item, index) =>
+      panelRow(
+        `${index === pick.index ? "▸" : " "} ${index + 1}. ${item.name}${item.isNew ? "" : ` · ${item.archetype}`}`,
+        index === pick.index ? "\x1b[1;35m" : INPUT_FG,
+        undefined,
+        index,
+      ),
+    );
+    hints = [panelRow("↑↓ select · Enter confirm · Esc back to modes", "\x1b[38;5;251m")];
+    compactPanel = [title, ...choiceRows.slice(0, 6), hints[0]];
+  } else {
+    title = panelRow("choose a mode", "\x1b[1;97m");
+    descriptions = [
+      panelRow("Code mode · files, shell, and tools"),
+      panelRow("Chat mode · tool-free persona conversation"),
+    ];
+    const choices: SpecialScreenChoice[] = [
+      { label: `${selected === 0 ? "▸" : " "} 1. Code mode`, index: 0 },
+      { label: `${selected === 1 ? "▸" : " "} 2. Chat mode`, index: 1 },
+    ];
+    choiceRows = choices.map((choice) =>
+      panelRow(
+        choice.label,
+        choice.index === selected ? "\x1b[1;35m" : INPUT_FG,
+        choice.index,
+      ),
+    );
+    hints = [
+      panelRow("↑↓ select · 1/2 choose · Enter confirm", "\x1b[38;5;251m"),
+      panelRow("Type a message and Enter to enter code mode", "\x1b[38;5;251m"),
+    ];
+    compactPanel = [title, ...choiceRows, hints[0]];
+  }
   const fullPanel = [title, blank, ...descriptions, blank, ...choiceRows, blank, ...hints];
-  const compactPanel = [title, ...choiceRows, hints[0]];
   const artRows: StartScreenRow[] = CUCODE_BLOCK_ART.map((text) => {
     // fitVisible clips without adding an ellipsis, keeping the wordmark
     // block-only even when the console is narrow.
@@ -3541,6 +3686,15 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
         xEnd: panelLeft + panelWidth,
         startScreenChoice: row.choice,
       });
+    } else if (row.persona !== undefined) {
+      clickRegions.push({
+        start: lines.length + 1,
+        end: lines.length + 1,
+        entryIndex: -1,
+        xStart: panelLeft + 1,
+        xEnd: panelLeft + panelWidth,
+        startScreenPersona: row.persona,
+      });
     }
     lines.push(row.line);
   }
@@ -3565,8 +3719,10 @@ function renderPersonaWizardScreen(state: ScreenState, cols: number, rows: numbe
     `New persona: ${wizard.name}`,
     "",
     wizard.step === "archetype"
-      ? `Step 1 of 2 — choose an archetype (selected: ${archetype.name}).`
-      : `Step 2 of 2 — edit the SOUL.md prompt for ${archetype.name}.`,
+      ? `Step 1 of 3 — choose an archetype (selected: ${archetype.name}).`
+      : wizard.step === "soul"
+        ? `Step 2 of 3 — edit the SOUL.md prompt for ${archetype.name}.`
+        : `Step 3 of 3 — where ${wizard.name || "this persona"} keeps its memory.`,
     "",
   ];
   if (wizard.step === "archetype") {
@@ -3576,12 +3732,21 @@ function renderPersonaWizardScreen(state: ScreenState, cols: number, rows: numbe
       "",
       "The next step lets you edit the persona's SOUL.md. /cancel cancels.",
     );
-  } else {
+  } else if (wizard.step === "soul") {
     body.push(
-      "Edit the prompt in the input box, then Enter to create the profile.",
+      "Edit the prompt in the input box, then Enter to continue.",
       "An empty prompt is allowed. /cancel cancels.",
       "",
       `SOUL.md will be stored with persona "${wizard.name}".`,
+    );
+  } else {
+    body.push(
+      "  1. local  — a private database in this folder, named after the persona.",
+      "             Two personas in one folder stay two separate heads, and the",
+      "             same persona started elsewhere begins clean there.",
+      "  2. global — the shared store, one brain across every folder.",
+      "",
+      "Type local or global, then Enter. Enter alone chooses local.",
     );
   }
   return renderSpecialScreen(state, cols, rows, "cucode — new persona", body, []);
@@ -3601,6 +3766,11 @@ export function renderScreen(state: ScreenState): {
   // embedders that install a menu on a fresh state working normally.
   if (state.startScreen && !state.menu && !state.memoryPopup && !state.promptEdit) {
     return renderStartScreen(state, cols, rows);
+  }
+  // A persona chooser opened mid-session (from /chat or /persona) uses the same
+  // panel without the wordmark, so the step looks identical wherever it appears.
+  if (state.personaPick && !state.menu && !state.memoryPopup && !state.promptEdit) {
+    return renderStartScreen(state, cols, rows, false);
   }
   if (state.personaWizard) return renderPersonaWizardScreen(state, cols, rows);
   // The status segments feed the status row in every branch below plus the
@@ -3925,7 +4095,7 @@ export function renderScreen(state: ScreenState): {
       pickLines.length - askLines.length,
   );
   const transcriptDetails =
-    state.transcript ?? fitTranscript(state.entries, cols, state.config, area);
+    state.transcript ?? fitTranscript(state.entries, cols, state.config, area, transcriptViewFor(state));
   const transcript = transcriptDetails.lines;
   const maxOffset = Math.max(0, transcript.length - area);
   const offset = Math.min(Math.max(0, state.scrollOffset), maxOffset);

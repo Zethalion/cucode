@@ -57,7 +57,11 @@ describe("plan mode restricts tools, build mode restores them", () => {
     const roomy: Config = { ...config, providerParallel: 2 };
     const names: string[] = enabledToolDefinitions(roomy, "build").map((t) => t.function.name);
     expect(names).toEqual([...BUILTIN_TOOL_NAMES]);
-    expect(enabledToolDefinitions(config, "build").map((t) => t.function.name)).not.toContain("subagent");
+    // Pin the one-slot case rather than trusting whatever the saved config
+    // detected: a live serve that answers batch_slots 2 makes the real config
+    // roomy, and the assertion then measures the machine instead of the rule.
+    const tight: Config = { ...config, providerParallel: 1 };
+    expect(enabledToolDefinitions(tight, "build").map((t) => t.function.name)).not.toContain("subagent");
   });
 
   test("a write call arriving in plan mode is refused in words", async () => {

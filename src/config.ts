@@ -70,6 +70,14 @@ export interface Config {
   reasoningInContext: boolean;
   showReasoning: boolean;
   /**
+   * Chat mode's own thinking visibility. A persona's inner monologue stays
+   * hidden by default: chat is a conversation with a person, and a `think`
+   * channel in front of them breaks the fiction the SOUL.md is built on.
+   * The code surface keeps `showReasoning`; the two are set apart so turning
+   * thinking on while debugging an agent does not also expose a persona.
+   */
+  chatShowReasoning: boolean;
+  /**
    * Provider thinking level. "auto" omits thinking kwargs, "none" disables
    * thinking, and named/numeric values are forwarded as reasoning_effort.
    * Detected from provider /props chat_template at startup and model change.
@@ -141,6 +149,14 @@ export interface Config {
   debugEnabled: boolean;
   debugChannels: string[];
   memoryEnabled: boolean;
+  /**
+   * Which store a coding session writes to. "local" (the default) is this
+   * folder's own database at `<cwd>/.cucode/memory.db`: what cucode learns
+   * about a repository stays with the repository, and a new folder starts with
+   * a clean head. "global" is the machine-wide store, one brain across every
+   * folder, which is what chat personas use unless they opt out.
+   */
+  memoryScope: "local" | "global";
   memoryMaxChars: number;
   ambiguousWide: boolean;
   /** How write/edit results show the file diff (see DiffMode). */
@@ -337,6 +353,7 @@ const DEFAULTS: Config = {
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   reasoningInContext: true,
   showReasoning: false,
+  chatShowReasoning: false,
   thinkingLevel: "auto",
   shellMode: "auto",
   allowOutsideWorkspace: false,
@@ -362,6 +379,7 @@ const DEFAULTS: Config = {
   debugEnabled: false,
   debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn", "session"],
   memoryEnabled: true,
+  memoryScope: "local",
   memoryMaxChars: 4_000,
   ambiguousWide: false,
   diffMode: "merged",
@@ -487,6 +505,7 @@ function applyConfigFile(config: Config, file: string): void {
   }
   if (typeof saved.reasoningInContext === "boolean") config.reasoningInContext = saved.reasoningInContext;
   if (typeof saved.showReasoning === "boolean") config.showReasoning = saved.showReasoning;
+  if (typeof saved.chatShowReasoning === "boolean") config.chatShowReasoning = saved.chatShowReasoning;
   if (typeof saved.thinkingLevel === "string" && saved.thinkingLevel.trim()) {
     config.thinkingLevel = saved.thinkingLevel.trim().toLowerCase();
   }
@@ -544,6 +563,7 @@ function applyConfigFile(config: Config, file: string): void {
     );
   }
   if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
+  if (saved.memoryScope === "global" || saved.memoryScope === "local") config.memoryScope = saved.memoryScope;
   if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
   if (saved.diffMode === "merged" || saved.diffMode === "side-by-side") {
     config.diffMode = saved.diffMode;
@@ -703,6 +723,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   if (process.env.CUCODE_SHOW_REASONING !== undefined) {
     config.showReasoning = envBool("CUCODE_SHOW_REASONING", config.showReasoning);
   }
+  if (process.env.CUCODE_CHAT_SHOW_REASONING !== undefined) {
+    config.chatShowReasoning = envBool("CUCODE_CHAT_SHOW_REASONING", config.chatShowReasoning);
+  }
   if (process.env.CUCODE_THINKING_LEVEL !== undefined) {
     config.thinkingLevel = process.env.CUCODE_THINKING_LEVEL.trim().toLowerCase();
   }
@@ -765,6 +788,10 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   }
   if (process.env.CUCODE_MEMORY !== undefined) {
     config.memoryEnabled = envBool("CUCODE_MEMORY", config.memoryEnabled);
+  }
+  if (process.env.CUCODE_MEMORY_SCOPE !== undefined) {
+    const scope = process.env.CUCODE_MEMORY_SCOPE.trim().toLowerCase();
+    if (scope === "global" || scope === "local") config.memoryScope = scope;
   }
   if (process.env.CUCODE_AMBIGUOUS_WIDE !== undefined) {
     config.ambiguousWide = envBool("CUCODE_AMBIGUOUS_WIDE", config.ambiguousWide);
