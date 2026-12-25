@@ -125,3 +125,41 @@ describe("projectOverrides: what a global save cannot outvote", () => {
     expect(projectOverrides(loadConfig(dir), dir)).toEqual([]);
   });
 });
+
+describe("the saved default system prompt follows the next-steps contract", () => {
+  // The retired defaults, rebuilt here verbatim: a saved config holding one
+  // of them unchanged is an uncustomized install, and it must inherit the
+  // current default - including the promise that a reply needing input
+  // frames its choices, which is what makes the next-steps popup appear.
+  const sharedRules = [
+    "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
+    "Tool paths are workspace-relative or absolute; omit a directory argument to use the current one.",
+    "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
+    "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
+  ];
+  const retiredDefaults = [
+    [
+      "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
+      ...sharedRules,
+      "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
+    ].join(" "),
+    [
+      "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
+      ...sharedRules,
+      "Keep answers concise, concrete, and easy to follow. Use DSML tags only for tool calls, never in prose; do not emit delimiter fragments elsewhere.",
+    ].join(" "),
+  ];
+
+  for (const [index, retired] of retiredDefaults.entries()) {
+    test(`retired default ${index + 1} upgrades to the current one`, () => {
+      const config = loadConfig(workspace({ systemPrompt: retired }));
+      expect(config.systemPrompt).not.toBe(retired);
+      expect(config.systemPrompt).toContain("Next steps:");
+    });
+  }
+
+  test("a hand-edited prompt is left alone, contract or no contract", () => {
+    const edited = retiredDefaults[1] + " Be extra terse.";
+    expect(loadConfig(workspace({ systemPrompt: edited })).systemPrompt).toBe(edited);
+  });
+});

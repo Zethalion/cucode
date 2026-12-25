@@ -372,36 +372,70 @@ export function acceptFilePopup(submitAfter = false): void {
 
 /**
  * Extract the numbered direction choices from an assistant reply so they can be
- * offered as a clickable popup above the input box. The system prompt asks the
- * model for at most 4 suggestions, so we cap the list at 4 and ignore replies
- * with fewer than 2 items (a lone numbered line is prose, not a menu). The
- * matched lines are also removed from `stripped` so the transcript shows the
- * prose only — the choices live in the popup, not twice on screen.
+ * offered as a clickable popup above the input box. A numbered list alone is
+ * not a menu: the same shape carries a recap of finished work, a list of
+ * findings, or a changelog, and stealing those into a popup turns a statement
+ * into a question the model never asked. A run of numbered lines becomes
+ * choices only when an offer frames it — the nearest preceding line asks a
+ * question or names the choice ("Next steps:", "Want me to…?", "Which one?").
+ * The system prompt asks for at most 4 suggestions, so the run is capped at 4
+ * and runs shorter than 2 are no menu at all (a lone numbered line is prose).
+ * Indented follow-up lines fold into the choice above them, and the matched
+ * lines are removed from `stripped` so the transcript shows the prose only —
+ * the choices live in the popup, not twice on screen.
  */
 export function parseSuggestions(text: string): { items: SuggestionItem[]; stripped: string } {
+  const lines = text.split("\n");
+  const numbered = (line: string): RegExpExecArray | null => /^\s*(\d)[.)]\s+(\S.*)$/.exec(line);
+  const follow = (line: string): boolean => /^\s{2,}\S/.test(line);
+  // The offer vocabulary, deliberately narrow: a question mark, or words that
+  // name a choice. "Both requirements are in and verified:" matches none of
+  // them and stays prose, which is the whole point.
+  const offer = (line: string): boolean =>
+    /(?:\?|\bnext steps?\b|\boptions?\b|\bsuggestions?\b|\bwant me to\b|\bshould i\b|\bwould you\b|\bwhich\b|\bchoose\b|\bpick\b|\btell me\b|\bproceed\b|\bhow should\b|\bwhat (?:would|do) you\b)/i.test(
+      line,
+    );
+
   const items: SuggestionItem[] = [];
-  const kept: string[] = [];
-  for (const line of text.split("\n")) {
-    const match = /^\s*(\d{1})[.)]\s+(\S.*)$/.exec(line);
-    if (match && items.length < 4) {
-      const label = match[2].replace(/\*\*/g, "").trim();
-      if (label) {
-        items.push(splitSuggestion(label));
+  let from = -1;
+  let to = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (!numbered(lines[i])) continue;
+    // The framing line: the nearest preceding non-blank line that is not
+    // itself part of this numbered run.
+    let intro = i - 1;
+    while (intro >= 0 && !lines[intro].trim()) intro--;
+    if (intro < 0 || numbered(lines[intro]) || !offer(lines[intro])) continue;
+    // An offered list: consume up to four choices with their indented
+    // follow-ups.
+    let j = i;
+    while (j < lines.length && items.length < 4) {
+      const m = numbered(lines[j]);
+      if (m?.[2]) {
+        items.push(splitSuggestion(m[2].replace(/\*\*/g, "").trim()));
+        j++;
         continue;
       }
+      if (items.length && follow(lines[j])) {
+        const last = items[items.length - 1];
+        const extra = lines[j].trim().replace(/^[-*]\s+/, "");
+        last.detail = last.detail ? `${last.detail} ${extra}` : extra;
+        j++;
+        continue;
+      }
+      break;
     }
-    // An indented follow-up line belongs to the last choice: fold it into
-    // that choice's explanation instead of leaving it in the prose.
-    if (items.length && /^\s{2,}\S/.test(line)) {
-      const last = items[items.length - 1];
-      const extra = line.trim().replace(/^[-*]\s+/, "");
-      last.detail = last.detail ? `${last.detail} ${extra}` : extra;
-      continue;
+    if (items.length >= 2) {
+      from = i;
+      to = j;
+      break;
     }
-    kept.push(line);
+    // Two numbered lines never came: the list was prose after all.
+    items.length = 0;
   }
-  if (items.length < 2) return { items: [], stripped: text };
-  return { items, stripped: kept.join("\n").trim() };
+  if (from < 0) return { items: [], stripped: text };
+  const stripped = [...lines.slice(0, from), ...lines.slice(to)].join("\n").trim();
+  return { items, stripped };
 }
 
 /**

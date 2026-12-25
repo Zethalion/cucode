@@ -246,6 +246,18 @@ const PRE_DSML_PROMPT = [
   "Keep answers concise, concrete, and easy to follow. Do not emit DSML tags or delimiter fragments.",
 ].join(" ");
 
+// The default before the next-steps contract, kept so loadConfig can upgrade
+// saved configs that still hold it verbatim (a saved prompt the user edited by
+// hand is left alone).
+const PRE_SUGGESTIONS_PROMPT = [
+  "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
+  "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
+  "Tool paths are workspace-relative or absolute; omit a directory argument to use the current one.",
+  "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
+  "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
+  "Keep answers concise, concrete, and easy to follow. Use DSML tags only for tool calls, never in prose; do not emit delimiter fragments elsewhere.",
+].join(" ");
+
 const DEFAULT_SYSTEM_PROMPT = [
   "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
   "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
@@ -253,6 +265,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
   "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
   "Keep answers concise, concrete, and easy to follow. Use DSML tags only for tool calls, never in prose; do not emit delimiter fragments elsewhere.",
+  "When a reply needs the user's input or a decision, close it with a framing line such as 'Next steps:' and 2-4 numbered choices of one clause each, so the harness can offer them; when the work is finished, say so plainly and add no such list.",
 ].join(" ");
 
 // The pre-compaction default, kept only so loadConfig can upgrade saved configs
@@ -499,7 +512,9 @@ function applyConfigFile(config: Config, file: string): void {
   if (saved.shell === "bash" || saved.shell === "pwsh") config.shell = saved.shell;
   if (typeof saved.systemPrompt === "string" && saved.systemPrompt.trim()) {
     config.systemPrompt =
-      saved.systemPrompt === LEGACY_SYSTEM_PROMPT || saved.systemPrompt === PRE_DSML_PROMPT
+      saved.systemPrompt === LEGACY_SYSTEM_PROMPT ||
+      saved.systemPrompt === PRE_DSML_PROMPT ||
+      saved.systemPrompt === PRE_SUGGESTIONS_PROMPT
         ? DEFAULT_SYSTEM_PROMPT
         : saved.systemPrompt;
   }
