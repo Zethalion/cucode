@@ -116,6 +116,15 @@ describe("shellOutsideTargets", () => {
   test("unknown verbs that name an outside path still ask", () => {
     expect(outsidePaths(`widget --emit ${o("out.bin")}`)).toEqual([o("out.bin")]);
   });
+
+  test("a quoted grep pattern is one word, not a verb plus an outside path", () => {
+    // The real shape that fooled the gate: the pattern contains an escaped
+    // double quote and a pipe, so closing the word at the inner quote made a
+    // stray `from` verb name an outside path built from the leftovers.
+    const grep =
+      `cd ${CWD} && ls tests/ && grep -ln "from \\"../src/sessions\\"\\|from '../src/sessions'" tests/*.ts | head`;
+    expect(outsidePaths(grep)).toEqual([]);
+  });
 });
 
 function grantKeyOf(path: string): string {

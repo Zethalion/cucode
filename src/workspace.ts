@@ -152,8 +152,16 @@ function segments(command: string): string[][] {
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
     if (quote) {
+      // Inside double quotes, a backslash still escapes a quote, another
+      // backslash, and the shell's own sigils; `"from \"../x\""` is ONE word,
+      // and closing the word at that inner quote is how a grep pattern turned
+      // into a stray verb naming an outside path. Single quotes escape
+      // nothing: only the matching quote ends them.
       if (ch === quote) quote = null;
-      else token += ch;
+      else if (quote === '"' && ch === "\\" && /["\\$`]/.test(command[i + 1] ?? "")) {
+        token += command[i + 1];
+        i += 1;
+      } else token += ch;
       continue;
     }
     if (ch === '"' || ch === "'") {
