@@ -52,8 +52,10 @@ describe("start screen and persona wizard", () => {
       personaWizard: { name: "New persona", step: "archetype", archetype: "sage", soul: "" },
     });
     const plain = screen.lines.map(strip).join("\n");
-    expect(plain).toContain("New persona: New persona");
+    expect(plain).toContain("new persona · New persona");
     expect(plain).toContain("Step 1 of 3");
     expect(plain).toContain("Sage");
+    // Same panel as /persona, but the ascii stays at program start.
+    expect(plain).not.toContain("▖▀▀▀");
   });
 });

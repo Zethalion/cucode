@@ -631,8 +631,8 @@ export function forkUndoPopup(): void {
 // --- Persona chooser ---------------------------------------------------
 // Picking Chat must end with a name on the screen, not with a default persona
 // chosen behind the user's back. The chooser is therefore a stage of the start
-// window (same wordmark, same band), and mid-session it renders the same panel
-// without the wordmark rather than a different kind of surface.
+// window (same band, no wordmark), and mid-session it renders the same panel
+// rather than a different kind of surface.
 
 /** The rows the chooser offers: every saved persona, then the create row. */
 function personaPickItems(): PersonaPickItem[] {
@@ -644,9 +644,12 @@ function personaPickItems(): PersonaPickItem[] {
   return [...saved, { name: saved.length ? "New persona" : "First persona", archetype: "", isNew: true }];
 }
 
-/** Open the chooser over the surface that asked for it. */
+/** Open the chooser over the surface that asked for it. Whoever answers now
+ *  wears the marker and starts highlighted, so Enter on the offered list keeps
+ *  the current persona instead of silently promoting the first row. */
 export function openPersonaPick(fromStart: boolean): void {
-  state.personaPick = { index: 0, fromStart, items: personaPickItems() };
+  const items = personaPickItems();
+  state.personaPick = { index: Math.max(0, items.findIndex((item) => item.current)), fromStart, items };
   state.input = "";
   state.cursor = 0;
   state.slashCycle = null;
@@ -693,13 +696,14 @@ export function cancelPersonaPick(): void {
  *
  * The mode is a property of the whole instance, not of one tab: choosing Chat
  * loads the folder's chat strip (or a single fresh chat when there is none), and
- * the code strip waits under its own key until it is chosen. A chat instance
- * with nobody to answer asks for a persona before it opens the conversation.
+ * the code strip waits under its own key until it is chosen. Chat never opens on
+ * its own terms: whoever chooses it is asked who should answer first, even when
+ * a persona is already active — the chooser is the door to the surface.
  */
 export function chooseCucodeMode(mode: CucodeMode): void {
   if (state.cucodeMode !== mode) switchInstanceMode(mode);
   else state.startScreen = false;
-  if (mode === "chat" && !state.persona && !state.personaPick) {
+  if (mode === "chat" && !state.personaPick) {
     openPersonaPick(true);
     return;
   }

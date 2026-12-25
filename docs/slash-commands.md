@@ -19,7 +19,7 @@ menu; `/help` prints the same summary in the terminal.
 ## Chat mode and personas
 
 ```text
-/chat              enter tool-free chat mode (asks who should answer if none is set)
+/chat              enter tool-free chat mode; the persona chooser asks who answers
 /code              back to the coding agent
 /persona           open the persona chooser (the same window a click on the
                    status row's CHAT <persona> segment opens)
@@ -36,9 +36,10 @@ menu; `/help` prints the same summary in the terminal.
 ```
 
 Chat mode runs a documented subset of commands (`/help` lists it); anything the
-coding agent needs says so rather than half-running. Choosing Chat at startup
-does not pick a persona for you: the start window asks who should answer, and
-the answer signs its replies with that name.
+coding agent needs says so rather than half-running. Chat never opens on its own
+terms: every choice of it — at startup or `/chat` mid-session — puts the persona
+chooser in front of you, with the persona answering now highlighted so Enter
+alone keeps it. The answer signs its replies with that name.
 
 Code and chat are separate instances, not two settings on one conversation. The
 mode is chosen at startup, each surface keeps its own tab strip, its own session

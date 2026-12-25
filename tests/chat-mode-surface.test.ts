@@ -97,9 +97,9 @@ describe("chat mode surface", () => {
     expect(text).toContain("choose a persona");
     expect(text).toContain("1. Nadia · caregiver");
     expect(text).toContain("3. New persona");
-    // The wordmark is still there: this is a stage of the start window, not a
-    // different screen the user was bounced to.
-    expect(text).toContain("▖▀▀▀");
+    // The panel is the same window, but the ascii belongs to the program
+    // start's first screen: the persona stage never repeats it.
+    expect(text).not.toContain("▖▀▀▀");
     expect(screen.clickRegions.some((region) => region.startScreenPersona === 1)).toBe(true);
   });
 
@@ -112,7 +112,7 @@ describe("chat mode surface", () => {
     const text = screen.lines.map(plain).join("\n");
     expect(text).toContain("new persona");
     expect(text).toContain("Type a name for the persona");
-    expect(text).toContain("▖▀▀▀");
+    expect(text).not.toContain("▖▀▀▀");
   });
 
   test("the archetype step lists all twelve inside the same panel", () => {
@@ -124,7 +124,7 @@ describe("chat mode surface", () => {
     const text = screen.lines.map(plain).join("\n");
     expect(text).toContain("Step 1 of 3");
     for (const name of ["Innocent", "Sage", "Jester", "Caregiver"]) expect(text).toContain(name);
-    expect(text).toContain("▖▀▀▀");
+    expect(text).not.toContain("▖▀▀▀");
   });
 
   test("clicking the chat status segment asks who answers, not plan or build", () => {
@@ -139,7 +139,7 @@ describe("chat mode surface", () => {
     expect(code.clickRegions.some((region) => region.personaToggle)).toBe(false);
   });
 
-  test("the chooser opened mid-session is the start window, wordmark and all", () => {
+  test("the chooser opened mid-session is the start window, minus the wordmark", () => {
     const screen = renderScreen({
       ...base,
       startScreen: false,
@@ -155,7 +155,7 @@ describe("chat mode surface", () => {
     });
     const text = screen.lines.map(plain).join("\n");
     expect(text).toContain("choose a persona");
-    expect(text).toContain("▖▀▀▀");
+    expect(text).not.toContain("▖▀▀▀");
     expect(text).toContain("1. Nadia · caregiver · answering now");
     expect(text).toContain("2. Otto · jester");
     expect(text).not.toContain("Otto · jester · answering now");

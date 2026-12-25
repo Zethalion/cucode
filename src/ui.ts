@@ -3489,64 +3489,6 @@ function renderJobMonitor(
   return { lines, clear };
 }
 
-interface SpecialScreenChoice {
-  label: string;
-  index: number;
-}
-
-/** Shared chrome for the fresh-launch chooser and the persona wizard. */
-function renderSpecialScreen(
-  state: ScreenState,
-  cols: number,
-  rows: number,
-  title: string,
-  body: string[],
-  choices: SpecialScreenChoice[],
-): {
-  lines: string[];
-  cursorRow: number;
-  cursorCol: number;
-  clickRegions: ClickRegion[];
-  scrollbar: ScrollbarInfo | null;
-} {
-  const inputBox = renderInputBox(state.input, state.cursor, cols, rows, "❯ ");
-  const lines: string[] = [];
-  const add = (text = "", color = ""): void => {
-    lines.push(`${color}${fitVisible(text, cols)}${RESET}`);
-  };
-  add(title, START_LOGO);
-  add("");
-  for (const line of body) add(line, line.startsWith("  ") ? "\x1b[90m" : "\x1b[97m");
-  const choiceRows: { row: number; index: number }[] = [];
-  for (const choice of choices) {
-    choiceRows.push({ row: lines.length, index: choice.index });
-    add(choice.label, choice.index === (state.startScreenIndex ?? 0) ? "\x1b[35;1m" : "\x1b[97m");
-  }
-  add("");
-  add("Type a message and Enter to enter code mode, or use /code and /chat.", "\x1b[90m");
-  add("↑↓ select · 1/2 choose · Enter confirm · slash commands remain available", "\x1b[90m");
-  const inputStart = Math.max(lines.length, rows - 1 - inputBox.lines.length - 1);
-  while (lines.length < inputStart) lines.push("");
-  const actualInputStart = lines.length;
-  lines.push(...inputBox.lines);
-  lines.push(renderStatus(state, cols));
-  const clickRegions: ClickRegion[] = choiceRows.map((choice) => ({
-    start: choice.row + 1,
-    end: choice.row + 1,
-    entryIndex: -1,
-    xStart: 1,
-    xEnd: cols,
-    startScreenChoice: choice.index,
-  }));
-  return {
-    lines,
-    cursorRow: actualInputStart + inputBox.cursorRow + 1,
-    cursorCol: inputBox.cursorCol,
-    clickRegions,
-    scrollbar: null,
-  };
-}
-
 interface StartScreenRow {
   line: string;
   choice?: number;
@@ -3638,9 +3580,10 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
   let compactPanel: StartScreenRow[];
 
   if (wizard) {
-    // The new-persona wizard is a stage of this same window: the wordmark and
-    // the band stay put and only the panel text moves. A chooser that jumps to
-    // its own screen is how picking a persona came to feel like a detour.
+    // The new-persona wizard is a stage of this same window: the band stays
+    // put and only the panel text moves; the wordmark is the program start's
+    // alone. A chooser that jumps to its own screen is how picking a persona
+    // came to feel like a detour.
     title = panelRow(wizard.name ? `new persona · ${wizard.name}` : "new persona", START_TITLE);
     const chosenArchetype = archetypeById(wizard.archetype);
     descriptions =
@@ -3716,17 +3659,28 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
     compactPanel = [title, ...choiceRows, hints[0]];
   }
   const fullPanel = [title, blank, ...descriptions, blank, ...choiceRows, blank, ...hints];
-  const artRows: StartScreenRow[] = CUCODE_BLOCK_ART.map((text) => {
-    // fitVisible clips without adding an ellipsis, keeping the wordmark
-    // block-only even when the console is narrow. The logo wears the same
-    // colour as the user's own transcript lines: it is the house, not a tool.
-    const clipped = fitVisible(text, cols).trimEnd();
-    return {
-      line: centerStartLine(`${START_LOGO}${clipped}${RESET}`, cols, displayWidth(clipped)),
-    };
-  });
-  const fullBlock = [...artRows, { line: "" }, ...fullPanel];
-  const compactBlock = [...artRows, { line: "" }, ...compactPanel];
+  // The wordmark belongs to the program start alone: it heads the mode chooser
+  // this window first shows, and nothing after it. Persona picking and the
+  // new-persona wizard — at launch or mid-session — draw the same panel
+  // without the ascii.
+  const artBlock: StartScreenRow[] =
+    pick || wizard
+      ? []
+      : [
+          ...CUCODE_BLOCK_ART.map((text) => {
+            // fitVisible clips without adding an ellipsis, keeping the wordmark
+            // block-only even when the console is narrow. The logo wears the
+            // same colour as the user's own transcript lines: it is the house,
+            // not a tool.
+            const clipped = fitVisible(text, cols).trimEnd();
+            return {
+              line: centerStartLine(`${START_LOGO}${clipped}${RESET}`, cols, displayWidth(clipped)),
+            };
+          }),
+          { line: "" },
+        ];
+  const fullBlock = [...artBlock, ...fullPanel];
+  const compactBlock = [...artBlock, ...compactPanel];
   const inputStart = Math.max(0, rows - 1 - inputBox.lines.length);
   let block: StartScreenRow[];
   if (fullBlock.length <= inputStart) block = fullBlock;
@@ -3772,47 +3726,6 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
   };
 }
 
-function renderPersonaWizardScreen(state: ScreenState, cols: number, rows: number) {
-  const wizard = state.personaWizard;
-  if (!wizard) return renderStartScreen(state, cols, rows);
-  const archetype = archetypeById(wizard.archetype);
-  const body: string[] = [
-    `New persona: ${wizard.name}`,
-    "",
-    wizard.step === "archetype"
-      ? `Step 1 of 3 — choose an archetype (selected: ${archetype.name}).`
-      : wizard.step === "soul"
-        ? `Step 2 of 3 — edit the SOUL.md prompt for ${archetype.name}.`
-        : `Step 3 of 3 — where ${wizard.name || "this persona"} keeps its memory.`,
-    "",
-  ];
-  if (wizard.step === "archetype") {
-    body.push(
-      "Type an archetype name or number, then Enter.",
-      ...ARCHETYPES.map((entry, index) => `  ${index + 1}. ${START_NAME}${entry.name}${RESET}`),
-      "",
-      "The next step lets you edit the persona's SOUL.md. /cancel cancels.",
-    );
-  } else if (wizard.step === "soul") {
-    body.push(
-      "Edit the prompt in the input box, then Enter to continue.",
-      "An empty prompt is allowed. /cancel cancels.",
-      "",
-      `SOUL.md will be stored with persona "${wizard.name}".`,
-    );
-  } else {
-    body.push(
-      `  1. ${START_NAME}local${RESET}  — a private database in this folder, named after the persona.`,
-      "             Two personas in one folder stay two separate heads, and the",
-      "             same persona started elsewhere begins clean there.",
-      `  2. ${START_NAME}global${RESET}  — the shared store, one brain across every folder.`,
-      "",
-      "Type local or global, then Enter. Enter alone chooses local.",
-    );
-  }
-  return renderSpecialScreen(state, cols, rows, "cucode — new persona", body, []);
-}
-
 export function renderScreen(state: ScreenState): {
   lines: string[];
   cursorRow: number;
@@ -3829,13 +3742,15 @@ export function renderScreen(state: ScreenState): {
     return renderStartScreen(state, cols, rows);
   }
   // A persona chooser opened mid-session (from /chat, /persona, or a click on
-  // the status row's CHAT segment) draws through the start window itself, wordmark
-  // and all: changing who answers is the same decision as the one made at launch,
-  // so it gets the same surface rather than a look-alike popup.
+  // the status row's CHAT segment) draws through the start window itself, minus
+  // the wordmark: changing who answers is the same decision as the one made at
+  // launch, so it gets the same surface rather than a look-alike popup.
   if (state.personaPick && !state.menu && !state.memoryPopup && !state.promptEdit) {
     return renderStartScreen(state, cols, rows);
   }
-  if (state.personaWizard) return renderPersonaWizardScreen(state, cols, rows);
+  // The new-persona wizard is a stage of that same window at any hour: one
+  // panel, no ascii. The wordmark belongs to the program start's first frame.
+  if (state.personaWizard) return renderStartScreen(state, cols, rows);
   // The status segments feed the status row in every branch below plus the
   // click-region sizing: computed once per frame.
   const segs = statusSegments(state);

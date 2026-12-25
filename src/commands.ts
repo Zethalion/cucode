@@ -120,8 +120,8 @@ function currentMemoryPersona(): string {
 /** Start the guided creation flow for a name that has no profile yet. */
 export function startPersonaWizard(nameValue: string): void {
   // The wizard is a stage of the start window when it was opened from there:
-  // the wordmark and the band stay, so the step never feels like a different
-  // application. Mid-session (/nick:<new name>) it keeps its own panel.
+  // the band stays put, so the step never feels like a different application;
+  // the wordmark belongs to the program start's first screen alone.
   const fromStart = state.startScreen || state.personaPick?.fromStart === true;
   state.personaPick = null;
   const name = normalizePersonaName(nameValue);
