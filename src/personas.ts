@@ -84,6 +84,8 @@ export interface PersonaPickItem {
   archetype: string;
   /** The trailing "new persona" row. */
   isNew?: boolean;
+  /** The persona answering right now, so the chooser says who to leave. */
+  current?: boolean;
 }
 
 /**

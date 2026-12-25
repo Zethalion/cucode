@@ -10,7 +10,7 @@ import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
-import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveModelPopup, moveSessionPopup, moveUndoPopup } from "./pickers";
+import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveModelPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
 import { config, info, start } from "./main";
@@ -649,6 +649,13 @@ export function handleTranscriptClick(x: number, y: number): void {
   // The mode indicator is a button: clicking flips plan/build.
   if (region.modeToggle) {
     switchMode(state, state.mode === "plan" ? "build" : "plan");
+    return;
+  }
+
+  // In chat there is no plan/build to flip, so the same button asks who is
+  // answering: the chooser opens in the start window's own panel style.
+  if (region.personaToggle) {
+    openPersonaPick(false);
     return;
   }
 

@@ -99,6 +99,20 @@ optimistic spike at stream start. When the request ends, the number is
 calibrated with the provider's real counts: usage `completion_tokens` and, on
 llama.cpp-style servers, the exact `timings` reported in the final chunk.
 
+The mode segment is a button as well, and what it does depends on the surface.
+In code it toggles **plan** and **build**. In chat there is no plan/build to
+flip, so clicking `CHAT <persona>` opens the **persona chooser**, drawn by the
+start window itself: wordmark, band and all, with the saved personas listed by
+name and archetype, the one answering marked `answering now`, and a create row
+at the end. `↑↓`, a digit or a click picks, typing a new name and pressing
+`Enter` takes it through the creation wizard, and `Esc` puts the conversation
+back exactly as it was. Changing persona starts a fresh chat conversation, which
+is what a different person means; the session you were in stays resumable.
+
+The chat row carries no thinking readout, and its click regions are computed
+from the segments actually drawn rather than from a fixed list, so the shell and
+mode buttons sit under their text instead of a separator to the right of it.
+
 The session average deliberately counts **generation time only**: each
 provider request is folded in as its first-token-to-last-token window (or the
 engine's `timings.predicted_ms` when it reports one), so tool rounds, prefill

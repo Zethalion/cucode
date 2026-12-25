@@ -639,6 +639,7 @@ function personaPickItems(): PersonaPickItem[] {
   const saved = listPersonas().map((profile) => ({
     name: profile.name,
     archetype: profile.archetype,
+    current: profile.name === state.persona,
   }));
   return [...saved, { name: saved.length ? "New persona" : "First persona", archetype: "", isNew: true }];
 }

@@ -126,4 +126,54 @@ describe("chat mode surface", () => {
     for (const name of ["Innocent", "Sage", "Jester", "Caregiver"]) expect(text).toContain(name);
     expect(text).toContain("▖▀▀▀");
   });
+
+  test("clicking the chat status segment asks who answers, not plan or build", () => {
+    const chat = renderScreen({ ...base, cucodeMode: "chat", persona: "Nadia" });
+    const chatRegion = chat.clickRegions.find((region) => region.personaToggle);
+    expect(chatRegion).toBeDefined();
+    expect(chatRegion?.modeToggle).toBeUndefined();
+    expect(chat.clickRegions.some((region) => region.modeToggle)).toBe(false);
+
+    const code = renderScreen({ ...base, cucodeMode: "code" });
+    expect(code.clickRegions.some((region) => region.modeToggle)).toBe(true);
+    expect(code.clickRegions.some((region) => region.personaToggle)).toBe(false);
+  });
+
+  test("the chooser opened mid-session is the start window, wordmark and all", () => {
+    const screen = renderScreen({
+      ...base,
+      startScreen: false,
+      personaPick: {
+        index: 0,
+        fromStart: false,
+        items: [
+          { name: "Nadia", archetype: "caregiver", current: true },
+          { name: "Otto", archetype: "jester" },
+          { name: "New persona", archetype: "", isNew: true },
+        ],
+      },
+    });
+    const text = screen.lines.map(plain).join("\n");
+    expect(text).toContain("choose a persona");
+    expect(text).toContain("▖▀▀▀");
+    expect(text).toContain("1. Nadia · caregiver · answering now");
+    expect(text).toContain("2. Otto · jester");
+    expect(text).not.toContain("Otto · jester · answering now");
+    expect(screen.clickRegions.some((region) => region.personaToggle)).toBe(false);
+    expect(screen.clickRegions.some((region) => region.startScreenPersona === 1)).toBe(true);
+  });
+
+  test("chat status regions line up with the row that omits thinking", () => {
+    const screen = renderScreen({ ...base, cucodeMode: "chat", persona: "Nadia" });
+    const row = plain(screen.lines.at(-1) ?? "");
+    const shell = screen.clickRegions.find((region) => region.shellPick);
+    expect(row).not.toContain("think");
+    if (shell) {
+      // The region must sit over the text the user can see, and the chat row
+      // has one fewer segment than the code row.
+      const from = shell.xStart ?? 0;
+      const to = shell.xEnd ?? from;
+      expect(row.slice(from - 1, to)).toContain("no tools");
+    }
+  });
 });

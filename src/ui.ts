@@ -51,6 +51,8 @@ export interface ClickRegion {
   speedToggle?: boolean;
   /** Set on the status row's mode segment: clicking toggles plan/build. */
   modeToggle?: boolean;
+  /** Set on the chat status row's mode segment: clicking opens the persona chooser. */
+  personaToggle?: boolean;
   /** Start-screen mode choice: 0 = code, 1 = chat. */
   startScreenChoice?: number;
   /** Start-screen persona choice: the i-th row of the open persona chooser. */
@@ -3572,7 +3574,7 @@ function centerStartLine(line: string, cols: number, width: number): string {
   return `${" ".repeat(left)}${line}${" ".repeat(right)}`;
 }
 
-function renderStartScreen(state: ScreenState, cols: number, rows: number, chrome = true) {
+function renderStartScreen(state: ScreenState, cols: number, rows: number) {
   const selected = state.startScreenIndex ?? 0;
   const inputBox = renderInputBox(state.input, state.cursor, cols, rows, "❯ ");
   const panelWidth = Math.max(1, Math.min(cols - 2, 64));
@@ -3646,7 +3648,8 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number, chrom
     ];
     choiceRows = pick.items.map((item, index) =>
       panelRow(
-        `${index === pick.index ? "▸" : " "} ${index + 1}. ${item.name}${item.isNew ? "" : ` · ${item.archetype}`}`,
+        `${index === pick.index ? "▸" : " "} ${index + 1}. ${item.name}` +
+          `${item.isNew ? "" : ` · ${item.archetype}${item.current ? " · answering now" : ""}`}`,
         index === pick.index ? "\x1b[1;35m" : INPUT_FG,
         undefined,
         index,
@@ -3789,10 +3792,12 @@ export function renderScreen(state: ScreenState): {
   if (state.startScreen && !state.menu && !state.memoryPopup && !state.promptEdit) {
     return renderStartScreen(state, cols, rows);
   }
-  // A persona chooser opened mid-session (from /chat or /persona) uses the same
-  // panel without the wordmark, so the step looks identical wherever it appears.
+  // A persona chooser opened mid-session (from /chat, /persona, or a click on
+  // the status row's CHAT segment) draws through the start window itself, wordmark
+  // and all: changing who answers is the same decision as the one made at launch,
+  // so it gets the same surface rather than a look-alike popup.
   if (state.personaPick && !state.menu && !state.memoryPopup && !state.promptEdit) {
-    return renderStartScreen(state, cols, rows, false);
+    return renderStartScreen(state, cols, rows);
   }
   if (state.personaWizard) return renderPersonaWizardScreen(state, cols, rows);
   // The status segments feed the status row in every branch below plus the
@@ -4264,34 +4269,47 @@ export function renderScreen(state: ScreenState): {
       speedToggle: true,
     });
     const sep = displayWidth("  ·  ");
-    const ctxStart = 1 + displayWidth(segs.speed) + sep;
+    // The row is built by joining the segments that are not empty, so the hit
+    // regions have to walk that same list. Chat mode carries no thinking
+    // readout, and reserving its separator anyway slid the shell and mode
+    // buttons a few columns to the right of what the user actually sees.
+    let cursor = 1;
+    const spanOf = (text: string): { start: number; width: number } => {
+      const start = cursor;
+      cursor += displayWidth(text) + sep;
+      return { start, width: displayWidth(text) };
+    };
+    spanOf(segs.speed); // the tok/s segment keeps its own region above
+    const ctxSpan = spanOf(segs.ctx);
+    if (segs.thinking !== "") spanOf(segs.thinking);
+    const shellSpan = spanOf(segs.shell);
+    const modeSpan = spanOf(segs.mode);
     clickRegions.push({
       start: row,
       end: row,
-      xStart: ctxStart,
-      xEnd: ctxStart + displayWidth(segs.ctx) - 1,
+      xStart: ctxSpan.start,
+      xEnd: ctxSpan.start + ctxSpan.width - 1,
       entryIndex: -1,
       ctxStats: true,
     });
-    const shellStart =
-      ctxStart + displayWidth(segs.ctx) + sep + displayWidth(segs.thinking) + sep;
     clickRegions.push({
       start: row,
       end: row,
-      xStart: shellStart,
-      xEnd: shellStart + displayWidth(segs.shell),
+      xStart: shellSpan.start,
+      xEnd: shellSpan.start + shellSpan.width,
       entryIndex: -1,
       shellPick: true,
     });
-    // The mode indicator is a toggle button: clicking flips plan/build.
-    const modeStart = shellStart + displayWidth(segs.shell) + sep;
+    // The mode indicator is a button. In code it flips plan/build; in chat the
+    // plan/build distinction does not exist, so the same click opens the
+    // persona chooser, drawn in the start window's own style.
     clickRegions.push({
       start: row,
       end: row,
-      xStart: modeStart,
-      xEnd: modeStart + displayWidth(segs.mode),
+      xStart: modeSpan.start,
+      xEnd: modeSpan.start + modeSpan.width,
       entryIndex: -1,
-      modeToggle: true,
+      ...(state.cucodeMode === "chat" ? { personaToggle: true } : { modeToggle: true }),
     });
   }
 

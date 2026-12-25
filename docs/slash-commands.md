@@ -21,7 +21,8 @@ menu; `/help` prints the same summary in the terminal.
 ```text
 /chat              enter tool-free chat mode (asks who should answer if none is set)
 /code              back to the coding agent
-/persona           open the persona chooser
+/persona           open the persona chooser (the same window a click on the
+                   status row's CHAT <persona> segment opens)
 /persona list      list personas with their archetype and folder
 /persona <name>    talk as that persona from here on
 /persona new <name>  create one: an archetype, then its SOUL.md prompt, then
