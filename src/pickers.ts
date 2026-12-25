@@ -20,7 +20,7 @@ import { jumpHistory } from "./jump";
 import { SuggestionItem, type Entry, type ModelPopupItem } from "./ui";
 import { UndoTarget, undoHistory } from "./undo";
 import { config, info, start } from "./main";
-import { startContextDetection, startThinkingDetection } from "./telemetry";
+import { startDeferredStartupDetection } from "./telemetry";
 
 
 export let fileIndex: string[] | null = null;
@@ -186,8 +186,7 @@ export function acceptModelPopup(): void {
 
   saveConfig(config);
   applySystemPrompt(state, true);
-  startContextDetection();
-  startThinkingDetection();
+  void startDeferredStartupDetection(true);
   info(`Model set to ${config.model} (${item.provider} / ${item.server})`);
   drawNow();
 }

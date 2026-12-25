@@ -44,17 +44,24 @@ const screenNow = async (): Promise<string> => {
 };
 // Click the shell word wherever it sits on the status row. The redrawn
 // screen has no newlines (row updates use cursor positioning), so derive
-// the column from the parsed ctx width: speed(11) + sep(5) + ctx + sep(5).
+// the column from the parsed ctx and think widths: speed(11) + sep(5) + ctx
+// + sep(5) + think + sep(5).
 const clickShellSegment = async (): Promise<void> => {
   const scr = await screenNow();
   const ctxMatch = scr.match(/ctx [\d,]+\/[\d,]+/);
   if (!ctxMatch) throw new Error("no ctx segment on status row");
-  const col = "— tok/s avg".length + 5 + ctxMatch[0].length + 5 + 2;
+  const thinkMatch = scr.match(/think [a-z]+/);
+  const thinkWidth = thinkMatch ? thinkMatch[0].length + 5 : 0;
+  const col = "— tok/s avg".length + 5 + ctxMatch[0].length + 5 + thinkWidth + 2;
   proc.terminal!.write(`\x1b[<0;${col};30M\x1b[<0;${col};30m`);
   await wait(300);
 };
 
 await wait(1200);
+// Enter on the launch chooser picks the default code surface, which is the
+// screen that carries the shell segment on its status row.
+proc.terminal!.write("\r");
+await wait(400);
 
 await clickShellSegment();
 check("click opens the picker", clean(output).includes("┌─ tool shell"));
@@ -69,8 +76,11 @@ proc.terminal!.write("2"); // PowerShell
 await wait(350);
 const saved = JSON.parse(readFileSync(join(profile, ".cucode", "config.json"), "utf8"));
 check("choice 2 saves pwsh to config", saved.shell === "pwsh");
-check("status row follows", (await screenNow()).includes("·  pwsh  ·"));
 check("info line confirms", clean(output).includes("Tool shell set to pwsh."));
+// The info line trails the status row until its notice expires; wait for the
+// plain readout to return before sampling it.
+await wait(5500);
+check("status row follows", (await screenNow()).includes("·  pwsh  ·"));
 
 // Reopen: the picker must be pre-selected on PowerShell now; Enter keeps it.
 await clickShellSegment();

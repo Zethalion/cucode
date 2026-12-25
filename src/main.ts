@@ -112,7 +112,7 @@ import { startWebServer } from "./web";
 import { startAcpServer } from "./acp";
 import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
 import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
-import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection } from "./input";
+import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection, thinkPick } from "./input";
 import { handleSlash } from "./commands";
 import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
 import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, stripHasContent, tabs } from "./sessions";
@@ -120,7 +120,7 @@ import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
 import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpAll, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
-import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startSpeedWorker, startThinkingDetection, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
+import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startDeferredStartupDetection, startSpeedWorker, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -556,7 +556,7 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   autoBindProfile();
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
-  startThinkingDetection();
+  void startDeferredStartupDetection(true);
   // The memory/skill/tool/profile blocks are config-derived and tab-agnostic:
   // scan once, hand every tab the same precomputed blocks.
   const blocks = precomputePromptBlocks();
@@ -736,7 +736,6 @@ export function startModelDetection(force = false): Promise<string | null> {
     if (field) field.value = name;
     info(`Model detected from provider: ${name}.`);
     drawNow();
-    startThinkingDetection();
     return name;
   });
 }
@@ -1161,7 +1160,7 @@ export function start(): void {
   // render diff turns each flip into a single-row update.
   const cursorBlinkTick = setInterval(() => {
     if (!state.overwrite) return;
-    if (state.menu || state.sessionPopup || state.modelPopup || state.jumpPopup || state.undoPopup || state.memoryPopup || state.confirm || state.askUser || state.imagePopup || shellPick) return;
+    if (state.menu || state.sessionPopup || state.modelPopup || state.jumpPopup || state.undoPopup || state.memoryPopup || state.confirm || state.askUser || state.imagePopup || shellPick || thinkPick) return;
     cursorBlinkOn = !cursorBlinkOn;
     drawNow();
   }, 500);

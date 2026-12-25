@@ -32,7 +32,7 @@ import {
 import { bumpTranscript, addEntry, drawNow, rows } from "./render";
 import { discoverSkills, loadSkill } from "./skills";
 import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines, sessionLogPath, sessionsForMode } from "./session";
-import { startContextDetection, startThinkingDetection, thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
+import { startDeferredStartupDetection, thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 import { displayWidth, setAmbiguousWide, stripControls } from "./text";
 import { undoHistory } from "./undo";
 import { applyMouseCapture, config, info, quit, setConfig, startModelDetection } from "./main";
@@ -487,7 +487,7 @@ export function handleSlash(line: string): void {
       setAmbiguousWide(config.ambiguousWide);
       applyMouseCapture();
       applySystemPrompt(state, true);
-      startThinkingDetection();
+      void startDeferredStartupDetection(true);
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
       state.filePopup = null;
@@ -515,7 +515,7 @@ export function handleSlash(line: string): void {
           }
           if (state.modelPopup) refreshModelPopup();
         });
-        startThinkingDetection();
+        void startDeferredStartupDetection(true);
       } else {
         clearProviderSelection(config);
         config.model = rest;
@@ -526,7 +526,7 @@ export function handleSlash(line: string): void {
         }
         saveConfig(config);
         info(`Model set to ${config.model}`);
-        startThinkingDetection();
+        void startDeferredStartupDetection(true);
       }
       return;
 
@@ -564,8 +564,7 @@ export function handleSlash(line: string): void {
         }
         persistProviderProfiles();
         applySystemPrompt(state, true);
-        startContextDetection();
-        startThinkingDetection();
+        void startDeferredStartupDetection(true);
         const profile = config.providerProfiles.find((candidate) => candidate.id === config.activeProviderProfile);
         info(profile
           ? `Provider profile "${profile.name}" active: ${config.providerUrl} · ${config.model}`
@@ -887,7 +886,7 @@ export function handleSlash(line: string): void {
         config.providerUrl = rest;
         saveConfig(config);
         info(`Provider URL set to ${config.providerUrl}`);
-        startContextDetection();
+        void startDeferredStartupDetection(true);
       }
       return;
 

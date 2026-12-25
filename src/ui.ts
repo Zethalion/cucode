@@ -67,6 +67,10 @@ export interface ClickRegion {
   shellPick?: boolean;
   /** Set on a shell-picker option row: clicking selects that shell. */
   shellPickOption?: number;
+  /** Set on the status row's think segment: clicking opens the thinking-level picker. */
+  thinkPick?: boolean;
+  /** Set on a thinking-level picker option row: clicking selects that level. */
+  thinkPickOption?: number;
   /** Click target: the i-th option row of an open ask_user popup. */
   askUserOption?: number;
   /** Set when the region belongs to a suggestion popup row, not a transcript entry. */
@@ -382,6 +386,8 @@ export interface ScreenState {
   speedMode?: "avg" | "live";
   /** Open tool-shell picker popup (from clicking the status shell segment). */
   shellPick?: { index: number } | null;
+  /** Open thinking-level picker popup (from clicking the status think segment). */
+  thinkPick?: { index: number; levels: readonly string[] } | null;
   usedTokens: number;
   streaming: boolean;
   /** Background shell jobs still running; drives the animated status spinner. */
@@ -2016,6 +2022,64 @@ export function renderShellPick(
   return { lines, left, width };
 }
 
+// Thinking-level colours: blue for none, then green, yellow, orange, red and
+// purple for max, with bright white for auto. Each level carries its own
+// palette colour rather than a blue-to-purple interpolation.
+const THINKING_LEVEL_COLOR = new Map<string, string>([
+  ["none", "\x1b[38;2;0;135;255m"], // blue
+  ["minimal", "\x1b[38;2;0;200;0m"], // green
+  ["low", "\x1b[38;2;0;200;0m"], // green
+  ["medium", "\x1b[38;2;255;255;0m"], // yellow
+  ["high", "\x1b[38;2;255;165;0m"], // orange
+  ["xhigh", "\x1b[38;2;255;0;0m"], // red
+  ["max", "\x1b[38;2;175;0;255m"], // purple
+]);
+const THINKING_FALLBACK_COLOR = "\x1b[38;2;255;255;0m"; // yellow for unknown levels
+
+export function thinkingLevelColor(level: string): string {
+  const l = level.trim().toLowerCase();
+  if (l === "auto") return "\x1b[97m";
+  return THINKING_LEVEL_COLOR.get(l) ?? THINKING_FALLBACK_COLOR;
+}
+
+/**
+ * The thinking-level picker: a centered box offered when the status row's
+ * think segment is clicked. Rows are the provider's available levels (auto,
+ * none, detected named levels), each painted in its own blue-to-purple shade
+ * with auto in bright white. Arrows, digits and clicks choose; Enter applies
+ * and saves, Esc cancels.
+ */
+export function renderThinkPick(
+  index: number,
+  levels: readonly string[],
+  cols: number,
+): { lines: string[]; left: number; width: number; optionRows: { start: number; end: number }[] } {
+  const width = Math.max(24, Math.min(50, cols - 4));
+  const left = Math.max(0, Math.floor((cols - width) / 2));
+  const padL = " ".repeat(left);
+  const padR = " ".repeat(Math.max(0, cols - left - width));
+  const inner = width - 2;
+  const row = (styled: string): string => {
+    const clipped = fitVisible(styled, inner);
+    const pad = Math.max(0, inner - visibleLength(clipped));
+    return `${padL}\x1b[36m│${RESET} ${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
+  };
+  const title = " thinking level ";
+  const option = (i: number, level: string): string => {
+    const marker = index === i ? "\x1b[97m▸\x1b[0m " : "  ";
+    const name = `${thinkingLevelColor(level)}${level}${RESET}`;
+    return row(`${marker}${name}`);
+  };
+  const lines = [
+    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
+    ...levels.map((level, i) => option(i, level)),
+    row(`\x1b[90m↑↓ select · 1-${Math.min(9, levels.length)} pick · Enter set · Esc close${RESET}`),
+    `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
+  ];
+  const optionRows = levels.map((_, i) => ({ start: i + 1, end: i + 1 }));
+  return { lines, left, width, optionRows };
+}
+
 /**
  * The ask_user popup: the model's question with numbered choices, in the same
  * box language as the tool-shell picker. The pick travels back to the model
@@ -2184,9 +2248,13 @@ function renderStatus(
   const scroll = state.scrollOffset > 0 ? `  ·  ↑${state.scrollOffset}` : "";
   const queue = state.queueCount > 0 ? `  ·  queue ${state.queueCount}` : "";
   // Segments join with the dim separator; an empty one (chat mode's thinking
-  // readout) leaves the row alone rather than printing a bare " · ".
+  // readout) leaves the row alone rather than printing a bare " · ". The think
+  // segment wears its level colour (auto is bright white) and restores the dim
+  // gray after its reset so the separators that follow stay quiet.
   const plainParts = [speed, ctx, thinking, shell, modeText, activity].filter((part) => part !== "");
-  const styledParts = [speed, ctx, thinking, shell, modeStyled, activityStyled].filter(
+  const thinkingStyled =
+    thinking !== "" ? `${thinkingLevelColor(state.config.thinkingLevel)}${thinking}${RESET}\x1b[90m` : "";
+  const styledParts = [speed, ctx, thinkingStyled, shell, modeStyled, activityStyled].filter(
     (part) => part !== "",
   );
   const base = `${plainParts.join("  ·  ")}${scroll}${queue}`;
@@ -4044,6 +4112,7 @@ export function renderScreen(state: ScreenState): {
         "❯ ",
         !state.confirm &&
           !state.shellPick &&
+          !state.thinkPick &&
           !!(state.overwrite && state.cursorBlinkOn !== false),
       );
 
@@ -4056,9 +4125,18 @@ export function renderScreen(state: ScreenState): {
     ? renderJobMonitor(state.jobs, cols)
     : { lines: [] as string[], clear: null };
   const jobLines = jobStrip.lines;
-  // The tool-shell picker (opened by clicking the status shell segment)
-  // sits directly above the input box; the transcript gives up those rows.
-  const pick = state.shellPick ? renderShellPick(state.shellPick.index, cols) : null;
+  // The status-row pickers sit directly above the input box; the transcript
+  // gives up those rows. The thinking-level picker takes the same slot as the
+  // tool-shell picker, so only one of them is open at a time.
+  const thinkPickRender = state.thinkPick
+    ? renderThinkPick(state.thinkPick.index, state.thinkPick.levels, cols)
+    : null;
+  const shellPickRender = state.thinkPick
+    ? null
+    : state.shellPick
+      ? renderShellPick(state.shellPick.index, cols)
+      : null;
+  const pick = thinkPickRender ?? shellPickRender;
   const pickLines = pick ? pick.lines : [];
   // The ask_user popup takes the shell picker's slot: the model's question
   // with its choices, directly above the input box, transcript rows yielded.
@@ -4170,19 +4248,33 @@ export function renderScreen(state: ScreenState): {
   if (pick) {
     const pickTop = lines.length; // 0-based row of the picker's top border
     for (const line of pickLines) lines.push(line);
-    // Option rows are lines 1 and 2 of the box; clicking one picks it.
-    for (const [offset, option] of [
-      [1, 0],
-      [2, 1],
-    ] as const) {
-      clickRegions.push({
-        start: pickTop + offset + 1,
-        end: pickTop + offset + 1,
-        xStart: pick.left + 1,
-        xEnd: pick.left + pick.width,
-        entryIndex: -1,
-        shellPickOption: option,
+    if (thinkPickRender) {
+      // Thinking-level option rows: clicking one selects that level.
+      thinkPickRender.optionRows.forEach((row, option) => {
+        clickRegions.push({
+          start: pickTop + row.start + 1,
+          end: pickTop + row.end + 1,
+          xStart: pick.left + 1,
+          xEnd: pick.left + pick.width,
+          entryIndex: -1,
+          thinkPickOption: option,
+        });
       });
+    } else {
+      // Shell-picker option rows are lines 1 and 2 of the box; clicking one picks it.
+      for (const [offset, option] of [
+        [1, 0],
+        [2, 1],
+      ] as const) {
+        clickRegions.push({
+          start: pickTop + offset + 1,
+          end: pickTop + offset + 1,
+          xStart: pick.left + 1,
+          xEnd: pick.left + pick.width,
+          entryIndex: -1,
+          shellPickOption: option,
+        });
+      }
     }
   }
 
@@ -4232,7 +4324,7 @@ export function renderScreen(state: ScreenState): {
     };
     spanOf(segs.speed); // the tok/s segment keeps its own region above
     const ctxSpan = spanOf(segs.ctx);
-    if (segs.thinking !== "") spanOf(segs.thinking);
+    const thinkSpan = segs.thinking !== "" ? spanOf(segs.thinking) : null;
     const shellSpan = spanOf(segs.shell);
     const modeSpan = spanOf(segs.mode);
     clickRegions.push({
@@ -4243,6 +4335,16 @@ export function renderScreen(state: ScreenState): {
       entryIndex: -1,
       ctxStats: true,
     });
+    if (thinkSpan) {
+      clickRegions.push({
+        start: row,
+        end: row,
+        xStart: thinkSpan.start,
+        xEnd: thinkSpan.start + thinkSpan.width - 1,
+        entryIndex: -1,
+        thinkPick: true,
+      });
+    }
     clickRegions.push({
       start: row,
       end: row,

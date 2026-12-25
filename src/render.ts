@@ -1,7 +1,7 @@
 import { handleKey } from "./dispatch";
 import { headerTabs, sessionTabScroll, sessionViewTabs, state, tabScroll, tabs } from "./sessions";
 import { runTurn, runningShellJobCount, shellJobs } from "./turn";
-import { selection, shellPick, speedMode } from "./input";
+import { selection, shellPick, speedMode, thinkPick } from "./input";
 import { buildFullStatsRows, buildStatsRows } from "./stats";
 // (phase 7) moved to input.ts:
 // The TUI screen layer: transcript windowing and its render cache, the
@@ -588,6 +588,7 @@ export function drawNow(): void {
     speedLive: state.speedLive,
     speedSession: state.speedSession,
     shellPick,
+    thinkPick,
     overwrite: state.overwrite,
     cursorBlinkOn,
     streaming: state.streaming,
@@ -734,7 +735,8 @@ export function drawNow(): void {
     !state.memoryPopup &&
     !state.confirm &&
     !state.imagePopup &&
-    !shellPick;
+    !shellPick &&
+    !thinkPick;
   const wantCursor = state.overwrite && inputFocused ? "ovr" : "ins";
   if (wantCursor !== lastCursorStyle) {
     lastCursorStyle = wantCursor;

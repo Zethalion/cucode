@@ -5,7 +5,7 @@
 
 import { compactMessages, compactionReport, compactionTriggerTokens, contextTokensGuard } from "./compact";
 import { isShellNotice, parseFileReferences } from "./dispatch";
-import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, hasUserPrompted, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
+import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import type { ToolCall } from "./api";
 import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
@@ -710,6 +710,10 @@ export async function runTurn(st: AppState = state): Promise<void> {
   };
 
   st.streaming = true;
+  // Deferred startup detection runs only at the very start of the conversation,
+  // in front of the first message sent to the provider. It is not run at turn
+  // end: probes there would displace the parked KV cache the title request uses.
+  await startDeferredStartupDetection();
   st.escPending = false;
   st.firstTokenAt = null;
   st.outputTokens = 0;
@@ -1363,7 +1367,6 @@ export async function runTurn(st: AppState = state): Promise<void> {
       messages: st.messages.length,
     });
     refineSessionTitle(st);
-    if (hasUserPrompted) startDeferredStartupDetection();
     // A shell result that landed mid-turn but never reached a step boundary
     // (interrupted/failed turn) still belongs in the context. The user queue
     // is left for processQueue, which starts the follow-up turn.

@@ -34,7 +34,7 @@ import { McpConnection, McpServerConfig, McpTool, closeMcpConnection, connectMcp
 import { MEMORY_KINDS, MemoryRow, addMemory, deleteMemory, listMemories, setPinned, updateMemory } from "./memory";
 import { cols, drawNow, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
-import { startContextDetection, startThinkingDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
+import { startDeferredStartupDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
 import { normalizeProviderProfiles, selectProviderProfile, type ProviderProfile, type ProviderServerProfile } from "./providerProfiles";
 import { setAmbiguousWide, stripControls } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
@@ -2209,8 +2209,7 @@ export function saveMenu(): void {
   }
   // A new provider may run a different context window: re-probe it.
   if (providerChanged) {
-    startContextDetection();
-    startThinkingDetection();
+    void startDeferredStartupDetection(true);
   }
   // MCP switches: connect newly enabled servers, drop disabled ones.
   for (const entry of config.mcpServers) {

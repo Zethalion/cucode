@@ -91,9 +91,13 @@ const flatA = flat(cleanA);
 const flatB = flat(cleanB);
 
 const checks = {
-  "gate blocks, continue on Enter": flatA.includes("Continuing on the served engine") && flatA.includes("Model is back."),
+  "gate blocks, continue on Enter":
+    flatA.includes('Served engine "swapped-in-engine" adopted and saved as the default model.') &&
+    flatA.includes("Model is back."),
   "gate blocks, n pauses without spending the turn":
-    flatB.includes("Paused: served model") && !flatB.includes("Model is back.") && !flatB.includes("Continuing on the served engine"),
+    flatB.includes("Paused: served model") &&
+    !flatB.includes("Model is back.") &&
+    !flatB.includes('Served engine "swapped-in-engine" adopted'),
 };
 // Informative only: cell-addressed modal text need not appear as a
 // contiguous run in the data stream.

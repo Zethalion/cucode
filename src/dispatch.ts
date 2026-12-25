@@ -9,7 +9,7 @@ import { ARCHETYPES } from "./personas";
 import { completeSlashCommand, handlePromptKey, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { config } from "./config";
 import { debugCall } from "./debug";
-import { handleMouse, handleShellPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick } from "./input";
+import { handleMouse, handleShellPickKey, handleThinkPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick, thinkPick } from "./input";
 import { Key } from "./keys";
 import { handleMemoryKey, handleMenuKey, openMenu } from "./menu";
 import { acceptFilePopup, acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, cancelPersonaPick, chooseCucodeMode, closeJumpPopup, closeModelPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, moveModelPopup, movePersonaPick, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
@@ -259,6 +259,13 @@ export function handleKey(key: Key): void {
 
   if (state.menu) {
     handleMenuKey(key);
+    return;
+  }
+
+  // The thinking-level picker owns the keyboard while open (arrows/digits
+  // select, Enter applies, Esc closes).
+  if (thinkPick) {
+    handleThinkPickKey(key);
     return;
   }
 

@@ -240,25 +240,29 @@ export function updateText(): string {
       return "check failed (offline?)";
   }
 }
-export function startContextDetection(): void {
+export async function startContextDetection(): Promise<void> {
   const probedUrl = config.providerUrl;
-  void detectContextSize(probedUrl).then((size) => {
-    // The URL may have moved on while the probe was in flight.
-    if (!size || config.providerUrl !== probedUrl) return;
-    if (size === config.maxContext) return;
-    config.maxContext = size;
-    saveConfig(config);
-    state.tokensUsed = estimateContextTokens(state.messages);
-    // A menu left open shows the detected number instead of the old one.
-    const field = state.menu?.groups
-      .flatMap((g) => g.fields)
-      .find((f) => f.key === "maxContext");
-    if (field) field.value = String(size);
-    info(`Context size detected from provider: ${size} tokens.`);
-    drawNow();
-  });
-  startModelDetection();
-  startBatchDetection();
+  // Adopt the served model first so batch/thinking probes name the model the
+  // provider actually runs, not the stale configured id.
+  await startModelDetection();
+  await Promise.all([
+    detectContextSize(probedUrl).then((size) => {
+      // The URL may have moved on while the probe was in flight.
+      if (!size || config.providerUrl !== probedUrl) return;
+      if (size === config.maxContext) return;
+      config.maxContext = size;
+      saveConfig(config);
+      state.tokensUsed = estimateContextTokens(state.messages);
+      // A menu left open shows the detected number instead of the old one.
+      const field = state.menu?.groups
+        .flatMap((g) => g.fields)
+        .find((f) => f.key === "maxContext");
+      if (field) field.value = String(size);
+      info(`Context size detected from provider: ${size} tokens.`);
+      drawNow();
+    }),
+    startBatchDetection(),
+  ]);
 }
 
 /**
@@ -336,41 +340,54 @@ export function thinkingAllowedValues(caps: ThinkingCapabilities | null): string
   return [...new Set(values)];
 }
 
-export function startThinkingDetection(): void {
+export async function startThinkingDetection(): Promise<void> {
   const probedUrl = config.providerUrl;
   const probedModel = config.model.trim();
-  void detectThinkingCapabilities(probedUrl).then((caps) => {
-    if (!caps || config.providerUrl !== probedUrl) return;
-    const served = caps.model?.trim();
-    if (served && served !== probedModel) return;
-    thinkingCapabilities = caps;
-    const allowed = thinkingAllowedValues(caps);
-    if (config.thinkingLevel !== "auto" && !allowed.includes(config.thinkingLevel)) {
-      config.thinkingLevel = "auto";
-      saveConfig(config);
-      info(`Thinking level reset to auto: "${allowed.join(", ")}" are available on this provider.`);
-    }
-    debugCall(config, "config", "thinking_detected", {
-      model: served ?? probedModel,
-      levels: caps.levels,
-      budgets: caps.budgets,
-      defaultBudget: caps.defaultBudget,
-      thinkingToggle: caps.supportsThinkingToggle,
-      numericBudget: caps.supportsNumericBudget,
-    });
-    info(`Thinking levels detected for ${served ?? probedModel}: ${caps.levels.join(", ") || "none"}.`);
-    drawNow();
+  const caps = await detectThinkingCapabilities(probedUrl);
+  if (!caps || config.providerUrl !== probedUrl) return;
+  const served = caps.model?.trim();
+  if (served && served !== probedModel) return;
+  thinkingCapabilities = caps;
+  const allowed = thinkingAllowedValues(caps);
+  if (config.thinkingLevel !== "auto" && !allowed.includes(config.thinkingLevel)) {
+    config.thinkingLevel = "auto";
+    saveConfig(config);
+    info(`Thinking level reset to auto: "${allowed.join(", ")}" are available on this provider.`);
+  }
+  debugCall(config, "config", "thinking_detected", {
+    model: served ?? probedModel,
+    levels: caps.levels,
+    budgets: caps.budgets,
+    defaultBudget: caps.defaultBudget,
+    thinkingToggle: caps.supportsThinkingToggle,
+    numericBudget: caps.supportsNumericBudget,
   });
+  info(`Thinking levels detected for ${served ?? probedModel}: ${caps.levels.join(", ") || "none"}.`);
+  drawNow();
 }
 
 let startupDetectionStarted = false;
+let startupDetectionPromise: Promise<void> | null = null;
 
-/** Start provider probes after the first completed user turn, never at launch. */
-export function startDeferredStartupDetection(): void {
-  if (startupDetectionStarted) return;
+/**
+ * Deferred provider detection. It runs only at the very start of a
+ * conversation, in front of the first message sent to the provider, or on an
+ * active model/provider change inside a session (which sends the complete
+ * conversation anyway). Running it at a turn end would displace the parked KV
+ * cache the title request relies on.
+ *
+ * A forced model-change run replaces the tracked promise, so the next turn
+ * awaits it before sending its first message.
+ */
+export function startDeferredStartupDetection(force = false): Promise<void> {
+  if (!force && startupDetectionStarted) {
+    return startupDetectionPromise ?? Promise.resolve();
+  }
   startupDetectionStarted = true;
-  startContextDetection();
-  startThinkingDetection();
+  startupDetectionPromise = startContextDetection()
+    .then(() => startThinkingDetection())
+    .then(() => undefined);
+  return startupDetectionPromise;
 }
 
 export function startUpdateCheck(): void {

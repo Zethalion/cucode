@@ -1,0 +1,101 @@
+import { describe, expect, test } from "bun:test";
+import { loadConfig } from "../src/config";
+import { renderScreen, renderThinkPick, statusSegments, thinkingLevelColor, type ScreenState } from "../src/ui";
+
+const config = loadConfig();
+
+const base: ScreenState = {
+  cols: 100,
+  rows: 30,
+  config,
+  entries: [{ kind: "assistant", text: "hi" }],
+  input: "",
+  cursor: 0,
+  speed: null,
+  usedTokens: 10,
+  streaming: false,
+  activeJobs: 0,
+  scrollOffset: 0,
+  queueCount: 0,
+  confirm: null,
+  filePopup: null,
+  suggestions: null,
+  statusNote: "",
+  imagePopup: null,
+  tabs: [{ kind: "session", label: "new", index: 0, active: true, streaming: false }],
+  tabScroll: 0,
+  sessionPopup: null,
+  menu: null,
+};
+
+const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const levels = ["auto", "none", "low", "medium", "high", "max"] as const;
+
+describe("thinking-level picker", () => {
+  test("the status row exposes a think-segment click region covering its own text", () => {
+    const cfg = { ...config, thinkingLevel: "high" };
+    const screen = renderScreen({ ...base, config: cfg });
+    const region = screen.clickRegions.find((r) => r.thinkPick);
+    expect(region).toBeDefined();
+    expect(region!.start).toBe(screen.lines.length); // the status row
+    const segs = statusSegments({ ...base, config: cfg });
+    const statusLine = strip(screen.lines[screen.lines.length - 1]);
+    const at = statusLine.slice(region!.xStart! - 1, region!.xEnd!);
+    expect(at).toBe(segs.thinking);
+  });
+
+  test("chat mode drops the think readout and its click region", () => {
+    const screen = renderScreen({ ...base, cucodeMode: "chat", persona: "Nadia" });
+    expect(screen.clickRegions.some((r) => r.thinkPick)).toBe(false);
+    expect(strip(screen.lines[screen.lines.length - 1])).not.toContain("think");
+  });
+
+  test("levels wear the blue-green-yellow-orange-red-purple palette and auto bright white", () => {
+    expect(thinkingLevelColor("auto")).toBe("\x1b[97m");
+    expect(thinkingLevelColor("none")).toBe("\x1b[38;2;0;135;255m"); // blue
+    expect(thinkingLevelColor("low")).toBe("\x1b[38;2;0;200;0m"); // green
+    expect(thinkingLevelColor("medium")).toBe("\x1b[38;2;255;255;0m"); // yellow
+    expect(thinkingLevelColor("high")).toBe("\x1b[38;2;255;165;0m"); // orange
+    expect(thinkingLevelColor("xhigh")).toBe("\x1b[38;2;255;0;0m"); // red
+    expect(thinkingLevelColor("max")).toBe("\x1b[38;2;175;0;255m"); // purple
+    const shades = ["none", "low", "medium", "high", "xhigh", "max"].map(thinkingLevelColor);
+    expect(new Set(shades).size).toBe(shades.length);
+  });
+
+  test("the status row paints the think segment in its level colour", () => {
+    for (const level of ["auto", "none", "low", "medium", "high", "xhigh", "max"]) {
+      const cfg = { ...config, thinkingLevel: level };
+      const screen = renderScreen({ ...base, config: cfg });
+      const status = screen.lines[screen.lines.length - 1];
+      expect(status).toContain(`${thinkingLevelColor(level)}think ${level}`);
+    }
+  });
+
+  test("open picker lists the levels in their colours and marks the selection", () => {
+    const pick = renderThinkPick(2, levels, 100);
+    const text = pick.lines.map(strip).join("\n");
+    expect(text).toContain("thinking level");
+    expect(text).toContain("▸ low");
+    expect(text).toContain("  auto");
+    expect(text).toContain("Enter set · Esc close");
+    levels.forEach((level, i) => {
+      expect(pick.lines[i + 1]).toContain(thinkingLevelColor(level));
+    });
+  });
+
+  test("option rows are clickable with the right indices", () => {
+    const screen = renderScreen({ ...base, thinkPick: { index: 3, levels } });
+    const options = screen.clickRegions.filter((r) => r.thinkPickOption !== undefined);
+    expect(options.map((r) => r.thinkPickOption)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(options[0]!.start).not.toBe(options[1]!.start);
+    expect(options[5]!.end).toBeLessThan(screen.lines.length);
+    // The shell picker shares the slot, so it is not drawn alongside.
+    expect(screen.lines.map(strip).join("\n")).not.toContain("tool shell");
+  });
+
+  test("no picker regions when closed", () => {
+    const screen = renderScreen(base);
+    expect(screen.clickRegions.some((r) => r.thinkPickOption !== undefined)).toBe(false);
+    expect(screen.lines.map(strip).join("\n")).not.toContain("thinking level");
+  });
+});

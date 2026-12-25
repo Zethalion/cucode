@@ -14,6 +14,7 @@ import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopu
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
 import { config, info, start } from "./main";
+import { thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 
 
 // In-app text selection: LMB or RMB press arms a drag; dragging highlights the
@@ -67,6 +68,10 @@ export let speedMode: "avg" | "live" = "avg";
 // Open tool-shell picker (index 0 = Git Bash, 1 = PowerShell), opened by
 // clicking the status row's shell segment. Global: config.shell is global.
 export let shellPick: { index: number } | null = null;
+// Open thinking-level picker, opened by clicking the status row's think
+// segment. The levels are snapshotted at open time from the provider's
+// detected capabilities (or the default list before detection).
+export let thinkPick: { index: number; levels: string[] } | null = null;
 export function handleMouse(key: {
   kind: "mouse";
   button: number;
@@ -433,6 +438,12 @@ export function handleMouse(key: {
   // terminals report 66 for wheel down as well; button 3 is a release and
   // must not be treated as a wheel-down press.
   if (key.button === 64 || key.button === 65 || key.button === 66) {
+    if (thinkPick) {
+      const n = thinkPick.levels.length;
+      if (n) thinkPick.index = (thinkPick.index + (key.button === 64 ? n - 1 : 1)) % n;
+      drawNow();
+      return;
+    }
     if (shellPick) {
       shellPick.index = (shellPick.index + 1) % 2;
       drawNow();
@@ -545,6 +556,61 @@ export function handleShellPickKey(key: Key): void {
   drawNow();
 }
 
+/** Open the thinking-level picker on the current config.thinkingLevel. */
+export function openThinkPick(): void {
+  const levels = thinkingAllowedValues(thinkingCapabilities);
+  const current = config.thinkingLevel.trim().toLowerCase();
+  const at = levels.indexOf(current);
+  thinkPick = { index: at >= 0 ? at : 0, levels };
+  shellPick = null;
+  drawNow();
+}
+
+/** Apply the picker's current/clicked thinking level and close it. */
+export function applyThinkChoice(index: number): void {
+  const pick = thinkPick;
+  if (!pick) return;
+  const level = pick.levels[index] ?? pick.levels[0];
+  thinkPick = null;
+  if (level && config.thinkingLevel.trim().toLowerCase() !== level) {
+    config.thinkingLevel = level;
+    saveConfig(config);
+    info(`Thinking level set to ${level}. Applies to the next request.`);
+  }
+  drawNow();
+}
+
+export function handleThinkPickKey(key: Key): void {
+  if (!thinkPick) return;
+  const levels = thinkPick.levels;
+  if (key.kind === "esc") {
+    thinkPick = null;
+    drawNow();
+    return;
+  }
+  if (key.kind === "up" || key.kind === "down") {
+    const n = levels.length;
+    if (n) {
+      thinkPick.index =
+        (thinkPick.index + (key.kind === "down" ? 1 : n - 1)) % n;
+    }
+    drawNow();
+    return;
+  }
+  if (key.kind === "enter") {
+    applyThinkChoice(thinkPick.index);
+    return;
+  }
+  if (key.kind === "char") {
+    const digit = Number(key.ch);
+    if (/^[1-9]$/.test(key.ch) && digit <= levels.length) {
+      applyThinkChoice(digit - 1);
+      return;
+    }
+  }
+  drawNow();
+}
+
 /** The click action for a press that never turned into a selection drag. */
 export function handleTranscriptClick(x: number, y: number): void {
   // While an image preview is expanded, any click closes it.
@@ -583,6 +649,10 @@ export function handleTranscriptClick(x: number, y: number): void {
       shellPick = null;
       drawNow();
     }
+    if (thinkPick) {
+      thinkPick = null;
+      drawNow();
+    }
     return;
   }
 
@@ -605,11 +675,27 @@ export function handleTranscriptClick(x: number, y: number): void {
   // The shell segment on the status row opens (or dismisses) the picker.
   if (region.shellPick) {
     shellPick = shellPick ? null : { index: config.shell === "bash" ? 0 : 1 };
+    thinkPick = null;
     drawNow();
     return;
   }
   if (region.shellPickOption !== undefined) {
     applyShellChoice(region.shellPickOption);
+    return;
+  }
+  // The think segment on the status row opens (or dismisses) the thinking
+  // level picker; its option rows select a level directly.
+  if (region.thinkPick) {
+    if (thinkPick) {
+      thinkPick = null;
+      drawNow();
+    } else {
+      openThinkPick();
+    }
+    return;
+  }
+  if (region.thinkPickOption !== undefined) {
+    applyThinkChoice(region.thinkPickOption);
     return;
   }
   if (region.askUserOption !== undefined && state.askUser) {
@@ -624,6 +710,12 @@ export function handleTranscriptClick(x: number, y: number): void {
   if (shellPick) {
     // Any other click while the picker is open just dismisses it.
     shellPick = null;
+    drawNow();
+    return;
+  }
+  if (thinkPick) {
+    // Any other click while the thinking-level picker is open dismisses it.
+    thinkPick = null;
     drawNow();
     return;
   }
