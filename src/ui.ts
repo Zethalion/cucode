@@ -3514,7 +3514,7 @@ function renderSpecialScreen(
   const add = (text = "", color = ""): void => {
     lines.push(`${color}${fitVisible(text, cols)}${RESET}`);
   };
-  add(title, "\x1b[1;36m");
+  add(title, START_LOGO);
   add("");
   for (const line of body) add(line, line.startsWith("  ") ? "\x1b[90m" : "\x1b[97m");
   const choiceRows: { row: number; index: number }[] = [];
@@ -3555,18 +3555,31 @@ interface StartScreenRow {
 }
 
 /** Pack short labels into rows of `size`, joined by the panel separator. */
-function chunkRows(items: string[], size: number): string[] {
+function chunkRows(items: string[], size: number, sep = "  ·  "): string[] {
   const rows: string[] = [];
-  for (let i = 0; i < items.length; i += size) rows.push(items.slice(i, i + size).join("  ·  "));
+  for (let i = 0; i < items.length; i += size) rows.push(items.slice(i, i + size).join(sep));
   return rows;
 }
 
 // A dense, lowercase block wordmark: three rows using full, half and quarter blocks.
+// The final glyph is an 'e': the same open 'c' shell with the middle line drawn
+// out, rather than a closed box that reads as an 'o' with a flat top.
 const CUCODE_BLOCK_ART = [
-  "▖▀▀▀  █   █ ▖▀▀▀  ▖▀▀▀▗     █  ▄▀▀█",
-  "█     █   █ █     █   █ █▀▀▀█  █▄▄▄",
-  "▘▄▄▄  ▘▄▄▄▝ ▘▄▄▄  ▘▄▄▄▝ ▙▄▄▄▜  ▀▄▄▄",
+  "▖▀▀▀  █   █ ▖▀▀▀  ▖▀▀▀▗     █  ▖▀▀▀",
+  "█     █   █ █     █   █ █▀▀▀█  █▀▀▀",
+  "▘▄▄▄  ▘▄▄▄▝ ▘▄▄▄  ▘▄▄▄▝ ▙▄▄▄▜  ▘▄▄▄",
 ];
+
+// The start window is a choice, not a transcript: nothing in it is code, so it
+// does not borrow the code-span yellow, the tool amber or the reasoning grey.
+// One palette, and the only colours in the window are the wordmark, the name
+// being offered, and the dim meta text that says what a name is.
+const START_LOGO = ENTRY_COLOR.user; // the same cyan the user's own lines wear
+const START_TITLE = "\x1b[1;97m";
+const START_BODY = INPUT_FG;
+const START_META = "\x1b[90m";
+const START_NAME = "\x1b[35m";
+const START_NAME_ON = "\x1b[1;35m";
 
 function centerStartLine(line: string, cols: number, width: number): string {
   const left = Math.max(0, Math.floor((cols - width) / 2));
@@ -3597,6 +3610,25 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
     persona,
   });
   const blank = panelRow("");
+  // Row pieces: a dim ordinal, the name in the window's one accent colour, and
+  // dim meta text saying what that name is. The selected row's name (and its
+  // marker) go bright, which is the only emphasis the window needs.
+  const dim = (text: string): string => `${START_META}${text}${RESET}`;
+  const nameStyle = (text: string, on: boolean): string => `${on ? START_NAME_ON : START_NAME}${text}${RESET}`;
+  const optionRow = (
+    index: number,
+    label: string,
+    meta: string,
+    selected: boolean,
+    personaRow?: number,
+  ): StartScreenRow =>
+    panelRow(
+      `${selected ? `${START_NAME_ON}▸${RESET}` : " "} ${selected ? START_NAME_ON : START_META}${index + 1}.${RESET} ` +
+        `${nameStyle(label, selected)}${meta ? dim(` ${meta}`) : ""}`,
+      "",
+      personaRow === undefined ? index : undefined,
+      personaRow,
+    );
   const pick = state.personaPick ?? null;
   const wizard = state.personaWizard ?? null;
   let title: StartScreenRow;
@@ -3609,7 +3641,8 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
     // The new-persona wizard is a stage of this same window: the wordmark and
     // the band stay put and only the panel text moves. A chooser that jumps to
     // its own screen is how picking a persona came to feel like a detour.
-    title = panelRow(wizard.name ? `new persona · ${wizard.name}` : "new persona", "\x1b[1;97m");
+    title = panelRow(wizard.name ? `new persona · ${wizard.name}` : "new persona", START_TITLE);
+    const chosenArchetype = archetypeById(wizard.archetype);
     descriptions =
       wizard.step === "name"
         ? [
@@ -3618,62 +3651,64 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
           ]
         : wizard.step === "archetype"
           ? [
-              panelRow(`Step 1 of 3 · choose an archetype (now: ${archetypeById(wizard.archetype).name}).`),
+              panelRow(`Step 1 of 3 · choose an archetype (now: ${chosenArchetype.name}).`),
               panelRow("Type a number or a name, then Enter."),
               ...chunkRows(
-                ARCHETYPES.map((entry, index) => `${index + 1} ${entry.name}`),
+                ARCHETYPES.map((entry, index) =>
+                  `${dim(`${index + 1}`)} ${nameStyle(entry.name, entry.id === chosenArchetype.id)}`,
+                ),
                 4,
-              ).map((row) => panelRow(row, "\x1b[38;5;251m")),
+                dim("  ·  "),
+              ).map((row) => panelRow(row, START_BODY)),
             ]
           : wizard.step === "soul"
             ? [
-                panelRow(`Step 2 of 3 · the SOUL.md prompt for ${archetypeById(wizard.archetype).name}.`),
+                panelRow(`Step 2 of 3 · the SOUL.md prompt for ${chosenArchetype.name}.`),
                 panelRow("Edit it in the input box below, then Enter to continue."),
                 panelRow("An empty prompt keeps the archetype's own baseline."),
               ]
             : [
                 panelRow("Step 3 of 3 · where this persona keeps its memory."),
-                panelRow("  1. local · a private database in this folder, named after the persona"),
-                panelRow("  2. global · the shared store, one brain across every folder"),
+                panelRow(
+                  `${dim("  1. ")}${nameStyle("local", wizard.memory !== "global")}` +
+                    dim(" · a private database in this folder, named after the persona"),
+                ),
+                panelRow(
+                  `${dim("  2. ")}${nameStyle("global", wizard.memory === "global")}` +
+                    dim(" · the shared store, one brain across every folder"),
+                ),
                 panelRow("Type local or global, then Enter. Enter alone chooses local."),
               ];
     choiceRows = [];
     hints = [panelRow("Enter to continue · /cancel goes back", "\x1b[38;5;251m")];
     compactPanel = [title, ...descriptions.slice(0, 2), hints[0]];
   } else if (pick) {
-    title = panelRow("choose a persona", "\x1b[1;97m");
+    title = panelRow("choose a persona", START_TITLE);
     descriptions = [
-      panelRow("Chat mode talks to one person, not to an assistant."),
+      panelRow("Chat mode talks to one person."),
       panelRow("Pick who answers, or type a new name below and press Enter."),
     ];
     choiceRows = pick.items.map((item, index) =>
-      panelRow(
-        `${index === pick.index ? "▸" : " "} ${index + 1}. ${item.name}` +
-          `${item.isNew ? "" : ` · ${item.archetype}${item.current ? " · answering now" : ""}`}`,
-        index === pick.index ? "\x1b[1;35m" : INPUT_FG,
-        undefined,
+      optionRow(
+        index,
+        item.name,
+        item.isNew ? "" : `· ${item.archetype}${item.current ? " · answering now" : ""}`,
+        index === pick.index,
         index,
       ),
     );
     hints = [panelRow("↑↓ select · Enter confirm · Esc back to modes", "\x1b[38;5;251m")];
     compactPanel = [title, ...choiceRows.slice(0, 6), hints[0]];
   } else {
-    title = panelRow("choose a mode", "\x1b[1;97m");
+    title = panelRow("choose a mode", START_TITLE);
     descriptions = [
       panelRow("Code mode · files, shell, and tools"),
       panelRow("Chat mode · tool-free persona conversation"),
     ];
-    const choices: SpecialScreenChoice[] = [
-      { label: `${selected === 0 ? "▸" : " "} 1. Code mode`, index: 0 },
-      { label: `${selected === 1 ? "▸" : " "} 2. Chat mode`, index: 1 },
+    choiceRows = [
+      optionRow(0, "Code mode", "", selected === 0),
+      optionRow(1, "Chat mode", "", selected === 1),
     ];
-    choiceRows = choices.map((choice) =>
-      panelRow(
-        choice.label,
-        choice.index === selected ? "\x1b[1;35m" : INPUT_FG,
-        choice.index,
-      ),
-    );
     hints = [
       panelRow("↑↓ select · 1/2 choose · Enter confirm", "\x1b[38;5;251m"),
       panelRow("Type a message and Enter to enter code mode", "\x1b[38;5;251m"),
@@ -3683,10 +3718,11 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
   const fullPanel = [title, blank, ...descriptions, blank, ...choiceRows, blank, ...hints];
   const artRows: StartScreenRow[] = CUCODE_BLOCK_ART.map((text) => {
     // fitVisible clips without adding an ellipsis, keeping the wordmark
-    // block-only even when the console is narrow.
+    // block-only even when the console is narrow. The logo wears the same
+    // colour as the user's own transcript lines: it is the house, not a tool.
     const clipped = fitVisible(text, cols).trimEnd();
     return {
-      line: centerStartLine(`\x1b[1;36m${clipped}${RESET}`, cols, displayWidth(clipped)),
+      line: centerStartLine(`${START_LOGO}${clipped}${RESET}`, cols, displayWidth(clipped)),
     };
   });
   const fullBlock = [...artRows, { line: "" }, ...fullPanel];
@@ -3753,7 +3789,7 @@ function renderPersonaWizardScreen(state: ScreenState, cols: number, rows: numbe
   if (wizard.step === "archetype") {
     body.push(
       "Type an archetype name or number, then Enter.",
-      ...ARCHETYPES.map((entry, index) => `  ${index + 1}. ${entry.name}`),
+      ...ARCHETYPES.map((entry, index) => `  ${index + 1}. ${START_NAME}${entry.name}${RESET}`),
       "",
       "The next step lets you edit the persona's SOUL.md. /cancel cancels.",
     );
@@ -3766,10 +3802,10 @@ function renderPersonaWizardScreen(state: ScreenState, cols: number, rows: numbe
     );
   } else {
     body.push(
-      "  1. local  — a private database in this folder, named after the persona.",
+      `  1. ${START_NAME}local${RESET}  — a private database in this folder, named after the persona.`,
       "             Two personas in one folder stay two separate heads, and the",
       "             same persona started elsewhere begins clean there.",
-      "  2. global — the shared store, one brain across every folder.",
+      `  2. ${START_NAME}global${RESET}  — the shared store, one brain across every folder.`,
       "",
       "Type local or global, then Enter. Enter alone chooses local.",
     );

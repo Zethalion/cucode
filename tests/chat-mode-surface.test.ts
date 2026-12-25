@@ -176,4 +176,42 @@ describe("chat mode surface", () => {
       expect(row.slice(from - 1, to)).toContain("no tools");
     }
   });
+
+  test("the wordmark wears the user's colour, and its last glyph is an e", () => {
+    const screen = renderScreen({ ...base, startScreen: true });
+    const art = screen.lines.filter((line) => /[▖▘█]/.test(line));
+    expect(art.length).toBe(3);
+    // The house colour is the colour the user's own lines wear, not a third
+    // cyan nobody else in the app uses.
+    for (const line of art) expect(line).toContain("\x1b[96m");
+    const rows = art.map((line) => plain(line).trimEnd());
+    // A 'c' has an empty middle row; the 'e' draws the middle line out.
+    expect(rows[1].endsWith("█▀▀▀")).toBe(true);
+    expect(rows[0].endsWith("▖▀▀▀")).toBe(true);
+  });
+
+  test("persona names carry the accent colour and their meta stays dim", () => {
+    const screen = renderScreen({
+      ...base,
+      startScreen: true,
+      personaPick: {
+        index: 0,
+        fromStart: true,
+        items: [
+          { name: "Nadia", archetype: "caregiver", current: true },
+          { name: "Otto", archetype: "jester" },
+        ],
+      },
+    });
+    const text = screen.lines.map(plain).join("\n");
+    expect(text).not.toContain("not to an assistant");
+    const nadia = screen.lines.find((line) => line.includes("Nadia")) ?? "";
+    const otto = screen.lines.find((line) => line.includes("Otto")) ?? "";
+    // The selected name is bright, the rest are the plain accent, and what a
+    // name IS (archetype, "answering now") is dim meta, never the accent.
+    expect(nadia).toContain("\x1b[1;35mNadia\x1b[0m");
+    expect(otto).toContain("\x1b[35mOtto\x1b[0m");
+    expect(otto).toContain("\x1b[90m · jester\x1b[0m");
+    expect(otto).not.toContain("\x1b[33m"); // no code-span yellow in a choice
+  });
 });
