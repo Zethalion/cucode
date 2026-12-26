@@ -17,7 +17,7 @@ import { redactSecrets } from "./redact";
 import { clearStatusNote, drawInputOnly, drawNow, escHintShown, rows, scrollUp, setEscHintShown, setStatusNote } from "./render";
 import { logAction, state } from "./sessions";
 import { nextCluster, prevCluster, snapToCluster, stripControls } from "./text";
-import { adjustPopupView, exitJobView, openImageExternally, sendPopupViewToModel, submitPrompt } from "./turn";
+import { adjustPopupView, exitJobView, openImageExternally, resumeModel, sendPopupViewToModel, submitPrompt } from "./turn";
 import { Entry, renderInputBox } from "./ui";
 import { info, quit, setCursorBlink } from "./main";
 
@@ -166,6 +166,7 @@ export function handleKey(key: Key): void {
       // Not "choose for me": mark the dismissal so the turn loop ends after
       // this tool round instead of letting the model pick a course.
       state.askUserDismissed = true;
+      state.resumePending = true;
       finish(null);
       return;
     }
@@ -571,6 +572,7 @@ export function handleKey(key: Key): void {
       state.escPending = false;
       setEscHintShown(false);
       state.abort?.abort();
+      state.resumePending = true;
       info("Interrupting generation.");
     } else {
       state.escPending = true;
@@ -605,6 +607,7 @@ export function handleKey(key: Key): void {
   if (key.kind === "ctrl-c") {
     if (state.streaming) {
       state.abort?.abort();
+      state.resumePending = true;
     } else {
       quit(0);
     }
@@ -843,10 +846,26 @@ export function submit(): void {
   // reappear above a prompt that was already processed.
   state.draft = null;
   if (!line.trim()) {
+    // Enter in an empty composer resumes a turn that stopped without finishing
+    // (interrupted stream, ask_user dismissed with Esc, guardrail stop). The
+    // context already carries the partial answer or the tool result, so the
+    // model continues from there instead of doing nothing.
+    if (state.resumePending && !state.streaming && !state.compacting) {
+      resumeModel();
+      return;
+    }
+    if (state.resumePending && state.streaming) {
+      // The stopped turn is still unwinding (Esc just dismissed ask_user or
+      // interrupted the stream): remember the Enter and resume once it settles.
+      state.resumeAfterTurn = true;
+      return;
+    }
     drawNow();
     return;
   }
 
+  state.resumePending = false;
+  state.resumeAfterTurn = false;
   if (line.startsWith("/")) {
     state.input = "";
     state.cursor = 0;

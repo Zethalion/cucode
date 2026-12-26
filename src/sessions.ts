@@ -70,6 +70,8 @@ export function createState(name?: string, startScreen = false): AppState {
     confirm: null,
     askUser: null,
     modelPause: null,
+    resumePending: false,
+    resumeAfterTurn: false,
     filePopup: null,
     suggestions: null,
     imagePopup: null,

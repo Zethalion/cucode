@@ -154,7 +154,7 @@ check("ask 1 opens the popup with the question", popped1);
 if (popped1) {
   const scr = await screenNow();
   check("ask 1 lists numbered options, first highlighted", scr.includes("▸ 1. Red") && scr.includes("  2. Green"));
-  check("ask 1 shows the key hints", scr.includes("↑↓ select") && scr.includes("1-3 pick"));
+  check("ask 1 shows the key hints", scr.includes("↑↓ select") && scr.includes("1-4 pick"));
   proc.terminal!.write("\x1b[B"); // ArrowDown
   await wait(300);
   check("arrow moves the marker", (await screenNow()).includes("▸ 2. Green"));
@@ -178,6 +178,8 @@ const popped3 = await waitScreen("Retry anyway?");
 check("ask 3 popup shows its own question", popped3);
 if (!popped3) console.log("DEBUG screen after ask 3 timeout:\n" + (await screenNow()));
 proc.terminal!.write("\x1b"); // Esc
+proc.terminal!.write("\r"); // Enter in the empty composer resumes once the turn settles
+check("ask 3 dismissal stops the turn", await waitScreen("Ask dismissed"));
 check("ask 3 dismissal reached the model", await waitFor(() => (answers["Retry anyway?"] ?? "").includes(ASKS[2].expect)));
 check("every answer got its turn continuation", await waitFor(() => continuations >= 3));
 

@@ -32,7 +32,8 @@ different:
 
 Esc is a fourth thing again: it closes the box and **stops the turn**, because
 the floor went back to the person. The model is told not to re-ask, not to pick
-a course, and not to carry on.
+a course, and not to carry on. Pressing `Enter` in the empty input box after
+that resumes the model from the dismissal tool result already in context.
 
 `/tools` lists them inside the TUI, each with its current on/off state. Every
 one of them can be switched off from the config menu's **Tools** tab (or for a

@@ -387,6 +387,19 @@ export interface AppState {
    * prompt acknowledges (or resolves) the swap.
    */
   modelPause: string | null;
+  /**
+   * The last turn ended without a finished answer: the user interrupted the
+   * stream, dismissed an ask_user box with Esc, or a guardrail stopped the
+   * loop. With the composer empty, Enter resumes the model from the context
+   * already on the wire instead of doing nothing.
+   */
+  resumePending?: boolean;
+  /**
+   * Enter was pressed in the empty composer while the stopped turn was still
+   * unwinding (e.g. right after Esc dismissed ask_user or interrupted the
+   * stream). The resume lands once the turn settles instead of being dropped.
+   */
+  resumeAfterTurn?: boolean;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
   /** Expanded image preview shown over the chat; any click or Esc closes it. */

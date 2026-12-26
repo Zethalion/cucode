@@ -55,6 +55,8 @@ function chatMemoryContent(text: string, attachmentPaths: string[]): string {
 
 
 export function submitPrompt(text: string, st: AppState = state): void {
+  st.resumePending = false;
+  st.resumeAfterTurn = false;
   const shellNotice = isShellNotice(text);
   if (!shellNotice) markUserPromptStarted();
   // The user typed something: show them the conversation again. A delivered
@@ -699,12 +701,15 @@ export async function gateServedModel(st: AppState): Promise<boolean> {
     return true;
   }
   st.modelPause = name;
+  st.resumePending = true;
   info(`Paused: served model is "${name}". Run /model to adopt it (or restart the engine), then send a prompt to resume.`);
   return false;
 }
 
 export async function runTurn(st: AppState = state): Promise<void> {
   if (st.streaming) return;
+  st.resumePending = false;
+  st.resumeAfterTurn = false;
 
   // Served-model gate: continue or pause (n/Y) before spending a turn on
   // an engine that is not the one this session was configured against.
@@ -1061,9 +1066,12 @@ export async function runTurn(st: AppState = state): Promise<void> {
         });
         info("Interrupted generation kept in the conversation as a partial turn.");
         if (drainQueueIntoContext(st)) {
+          st.resumePending = false;
+          st.resumeAfterTurn = false;
           steps += 1;
           continue;
         }
+        st.resumePending = true;
         break;
       }
 
@@ -1138,6 +1146,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
           steps += 1;
           continue;
         }
+        if (result.loopAborted) st.resumePending = true;
         break;
       }
 
@@ -1374,6 +1383,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
       if (st.askUserDismissed) {
         st.askUserDismissed = false;
         stopReason = "Ask dismissed - the turn stopped; the floor is yours.";
+        st.resumePending = true;
         broke = true;
       }
       if (broke) break;
@@ -1383,8 +1393,13 @@ export async function runTurn(st: AppState = state): Promise<void> {
       steps += 1;
     }
 
-    if (stopReason) info(stopReason);
-    else if (config.maxSteps > 0 && steps >= config.maxSteps) info(`Stopped after ${config.maxSteps} steps.`);
+    if (stopReason) {
+      info(stopReason);
+      st.resumePending = true;
+    } else if (config.maxSteps > 0 && steps >= config.maxSteps) {
+      info(`Stopped after ${config.maxSteps} steps.`);
+      st.resumePending = true;
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logAction("turn_error", { message });
@@ -1399,6 +1414,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
     } else {
       addEntry({ kind: "error", text: message });
     }
+    st.resumePending = true;
   } finally {
     flushStepEntries();
     st.streaming = false;
@@ -1421,5 +1437,49 @@ export async function runTurn(st: AppState = state): Promise<void> {
     // is left for processQueue, which starts the follow-up turn.
     if (st.pendingShell.length) drainQueueIntoContext(st, true);
     processQueue(st);
+    // Enter pressed while the stopped turn was still unwinding lands here,
+    // after the turn settles and the queue had its chance to start a prompt.
+    if (st.resumeAfterTurn && st.resumePending && !st.streaming && st.queue.length === 0) {
+      st.resumeAfterTurn = false;
+      resumeModel(st);
+    }
   }
+}
+
+/** Nudge appended when an interrupted/stopped partial answer is resumed. */
+const RESUME_NUDGE =
+  "(cucode resume) Your previous generation was interrupted or stopped before it finished. Continue from where you stopped; do not repeat what you already wrote.";
+
+/**
+ * Resume a turn that stopped without finishing: an interrupted stream, an
+ * ask_user dismissed with Esc, or a guardrail stop. The context already holds
+ * the partial answer or the tool result, so the model continues from there.
+ * Called when Enter lands in an empty composer while resumePending is set.
+ */
+export function resumeModel(st: AppState = state): void {
+  if (st.streaming || st.compacting || !st.resumePending) return;
+  st.resumePending = false;
+  st.resumeAfterTurn = false;
+  const last = st.messages[st.messages.length - 1];
+  if (last?.role === "assistant") {
+    const pendingCalls = last.tool_calls ?? [];
+    if (pendingCalls.length) {
+      // The turn stopped before these calls ran: answer each with a synthetic
+      // tool result so the wire stays valid and the model can continue.
+      for (const call of pendingCalls) {
+        st.messages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          name: call.function.name,
+          content: "[cucode resume] This tool call was not executed because the turn stopped; continue the task.",
+        });
+      }
+    } else {
+      st.messages.push({ role: "user", content: RESUME_NUDGE });
+    }
+    st.tokensUsed = estimateContextTokens(st.messages);
+    drawNow();
+  }
+  logAction("turn_resume", { messages: st.messages.length });
+  void runTurn(st);
 }
