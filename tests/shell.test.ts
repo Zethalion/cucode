@@ -240,7 +240,7 @@ describe("parallel-task gate (shared slot budget)", () => {
       // Every slot is handed back once the batch drains.
       expect(TOOL_SLOTS.stats()).toEqual({ running: 0, queued: 0 });
     },
-    10_000, // 18 real process spawns: the default 5s budget is tight on slow machines
+    { timeout: 30_000 }, // 18 real process spawns: loaded machines can take longer than 10s
   );
 
   test(
@@ -261,6 +261,6 @@ describe("parallel-task gate (shared slot budget)", () => {
       await Promise.all(fillers.map((j) => j.finished));
       expect(TOOL_SLOTS.stats()).toEqual({ running: 0, queued: 0 });
     },
-    10_000, // same 16-spawn fill: give the process table time on loaded machines
+    { timeout: 30_000 }, // same 16-spawn fill: give the process table time on loaded machines
   );
 });

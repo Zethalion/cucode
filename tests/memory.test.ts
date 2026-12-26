@@ -288,6 +288,15 @@ describe("memory v2: the index goes into the prompt, the text stays on disk", ()
     expect(report.chars).toBeLessThanOrEqual(4000);
     expect(report.omitted).toBeGreaterThanOrEqual(0);
   });
+
+  test("chat memory block is summary-only and advertises no tools", () => {
+    memory.addMemory({ content: "A substantive chat note", kind: "note", persona: "persona:jane" });
+    const block = memory.renderMemoryBlock(4000, memory.activeMemories("persona:jane"), true);
+    expect(block).toContain("each line is a summary");
+    expect(block).not.toContain("recall");
+    expect(block).not.toContain("remember");
+    expect(block).not.toContain("/memory list");
+  });
 });
 
 afterAll(() => {

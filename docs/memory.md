@@ -34,7 +34,9 @@ third step of the persona wizard. **local** gives it a private database inside
 the folder cucode was launched from, named after the persona, which is what lets
 several personas share a folder without sharing a head, and lets the same
 persona be a different person somewhere else. **global** shares the
-machine-wide store, and is what every persona written before the setting has.
+machine-wide store file, and is what every persona written before the setting
+has. Even a global persona keeps its facts in its own `persona:<name>` namespace:
+the shared store is the database file, not a shared namespace.
 
 `CUCODE_MEMORY_DB` / `CUCODE_MEMORY_MD` pin the store to one file and win over
 every switch, which is what the tests and embedders rely on.
@@ -98,7 +100,12 @@ The memory block rides in the system prompt and then goes still:
 What is injected is an **index**, not the records: pinned first, then by
 recency, one line each, capped by `memoryMaxChars` so the store can never crowd
 out the task. A line carries the id, the kind, whether it is pinned, the topic
-and the summary - enough to decide whether to `recall` it:
+and the summary - enough to decide whether to `recall` it. Chat mode is
+tool-free, so its block says the lines are summaries only and does not advertise
+`recall` or `remember` tools; chat prompts are saved as persona notes only when
+they are substantive enough to be durable facts. The chat auto-save policy is a
+setting: `prompts` (default) saves substantive user prompts only; `both` also
+saves substantive assistant replies; `off` saves neither:
 
 ```text
 * #367 [decision/pinned] Strata core update landed in the terminal folder (#strata #engines)

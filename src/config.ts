@@ -158,6 +158,12 @@ export interface Config {
    */
   memoryScope: "local" | "global";
   memoryMaxChars: number;
+  /**
+   * What chat mode auto-saves into the persona's memory namespace:
+   * "prompts" saves substantive user prompts only, "both" also saves
+   * substantive assistant replies, "off" saves neither.
+   */
+  chatMemoryPolicy: "prompts" | "both" | "off";
   ambiguousWide: boolean;
   /** How write/edit results show the file diff (see DiffMode). */
   diffMode: DiffMode;
@@ -394,6 +400,7 @@ const DEFAULTS: Config = {
   memoryEnabled: true,
   memoryScope: "local",
   memoryMaxChars: 4_000,
+  chatMemoryPolicy: "prompts",
   ambiguousWide: false,
   diffMode: "merged",
   mcpServers: [],
@@ -625,6 +632,13 @@ function applyConfigFile(config: Config, file: string): void {
   if (typeof saved.memoryMaxChars === "number" && saved.memoryMaxChars >= 0) {
     config.memoryMaxChars = Math.floor(saved.memoryMaxChars);
   }
+  if (
+    saved.chatMemoryPolicy === "prompts" ||
+    saved.chatMemoryPolicy === "both" ||
+    saved.chatMemoryPolicy === "off"
+  ) {
+    config.chatMemoryPolicy = saved.chatMemoryPolicy;
+  }
   if (typeof saved.wheelScrollLines === "number" && Number.isFinite(saved.wheelScrollLines)) {
     config.wheelScrollLines = Math.min(20, Math.max(1, Math.floor(saved.wheelScrollLines)));
   }
@@ -824,6 +838,10 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   if (process.env.CUCODE_MEMORY_MAX_CHARS !== undefined) {
     const n = Number(process.env.CUCODE_MEMORY_MAX_CHARS);
     if (Number.isFinite(n) && n >= 0) config.memoryMaxChars = Math.floor(n);
+  }
+  if (process.env.CUCODE_CHAT_MEMORY_POLICY !== undefined) {
+    const policy = process.env.CUCODE_CHAT_MEMORY_POLICY.trim().toLowerCase();
+    if (policy === "prompts" || policy === "both" || policy === "off") config.chatMemoryPolicy = policy;
   }
   if (process.env.CUCODE_WHEEL_SCROLL_LINES !== undefined) {
     const n = Number(process.env.CUCODE_WHEEL_SCROLL_LINES);

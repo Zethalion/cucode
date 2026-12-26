@@ -232,6 +232,8 @@ export function compactionReport(
 export async function compactMessages(
   messages: ChatMessage[],
   config: Config,
+  chatMode = false,
+  personaName?: string,
 ): Promise<CompactOutcome> {
   const untouched: CompactOutcome = { messages, summary: "", failure: "", dropped: 0 };
   if (messages.length <= 1) return untouched;
@@ -263,47 +265,37 @@ export async function compactMessages(
       transcriptLength: transcript.text.length,
       elidedTurns: transcript.elided,
     });
+    const compactionSystemPrompt = chatMode
+      ? `You are compacting a persona chat conversation${personaName ? ` with ${personaName}` : ""} into continuity notes for the same persona. These notes replace the transcript: anything you omit is lost to the persona that continues.`
+      : "You are compacting a coding-assistant conversation into the handoff notes for the next session of the same work. These notes replace the transcript: anything you omit is lost to the agent that continues.";
+    const compactionUserPrompt = chatMode
+      ? `${config.compactInstructions}\n\n` +
+        "Write the continuity notes for the persona chat. Keep details that change what the persona says or remembers next: persona identity and tone, relationship context, user facts/preferences, open topics, unresolved questions, and continuity notes. Do not turn it into coding handoff notes. Cover, in this order, skipping sections that are empty:\n" +
+        "1. Persona - identity, tone, boundaries.\n" +
+        "2. Relationship - how the persona and user talk, nicknames, context.\n" +
+        "3. User facts - preferences, decisions, personal details stated.\n" +
+        "4. Open topics - what is unresolved or in flight.\n" +
+        "5. Continuity - what the persona should remember next.\n" +
+        "The transcript below may be clipped per message and may open with an elision marker: summarize what is there, and say plainly that older history was cut. No filler prose, no hedging.\n\n" +
+        `Conversation to compact:\n\n${transcript.text}`
+      : `${config.compactInstructions}\n\n` +
+        "Write the handoff notes. Density beats brevity: every detail that could change the next action stays, and file paths, identifiers, commands, commit hashes, version numbers, and error messages are kept verbatim. Cover, in this order, skipping sections that are empty:\n" +
+        "1. Task - what was asked, and how the ask evolved.\n" +
+        "2. Decisions - what was chosen and why, including what was rejected.\n" +
+        "3. Changes - files touched and what changed in each; commits made, with hashes.\n" +
+        "4. State - what works or fails right now; test and build results; exact error text.\n" +
+        "5. Pending - what was in flight when this cut, and the next concrete step.\n" +
+        "6. Traps - environment facts, flaky behavior, and dead ends worth not repeating.\n" +
+        "Turns may quote the assistant's working notes in [reasoning] blocks: mine them for decisions, state, and traps instead of dropping them. The transcript below may be clipped per message and may open with an elision marker: summarize what is there, and say plainly that older history was cut. No filler prose, no hedging.\n\n" +
+        `Conversation to compact:\n\n${transcript.text}`;
     const result = await streamChat({
       config,
       messages: [
-        {
-          role: "system",
-          content:
-            "You are compacting a coding-assistant conversation into the " +
-            "handoff notes for the next session of the same work. These " +
-            "notes replace the transcript: anything you omit is lost to " +
-            "the agent that continues.",
-        },
-        {
-          role: "user",
-          content:
-            `${config.compactInstructions}\n\n` +
-            "Write the handoff notes. Density beats brevity: every detail " +
-            "that could change the next action stays, and file paths, " +
-            "identifiers, commands, commit hashes, version numbers, and " +
-            "error messages are kept verbatim. Cover, in this order, " +
-            "skipping sections that are empty:\n" +
-            "1. Task - what was asked, and how the ask evolved.\n" +
-            "2. Decisions - what was chosen and why, including what was " +
-            "rejected.\n" +
-            "3. Changes - files touched and what changed in each; commits " +
-            "made, with hashes.\n" +
-            "4. State - what works or fails right now; test and build " +
-            "results; exact error text.\n" +
-            "5. Pending - what was in flight when this cut, and the next " +
-            "concrete step.\n" +
-            "6. Traps - environment facts, flaky behavior, and dead ends " +
-            "worth not repeating.\n" +
-            "Turns may quote the assistant's working notes in [reasoning] " +
-            "blocks: mine them for decisions, state, and traps instead of " +
-            "dropping them. The transcript below may be clipped per message " +
-            "and may open with an elision marker: summarize what is there, " +
-            "and say plainly that older history was cut. No filler prose, " +
-            "no hedging.\n\n" +
-            `Conversation to compact:\n\n${transcript.text}`,
-        },
+        { role: "system", content: compactionSystemPrompt },
+        { role: "user", content: compactionUserPrompt },
       ],
       tools: [],
+      chatMode,
     });
 
     summary = (result.content || result.reasoning).trim();
@@ -388,7 +380,12 @@ export async function compactNow(): Promise<void> {
   try {
     // The copy `/compact restore` rolls back to, taken before anything is cut.
     saveCompactSnapshot(st);
-    const outcome = await compactMessages(st.messages, config);
+    const outcome = await compactMessages(
+      st.messages,
+      config,
+      st.cucodeMode === "chat",
+      st.persona ?? undefined,
+    );
     st.messages = outcome.messages;
     st.enginePrompt = undefined;
     st.compactFailedAt = outcome.failure ? Date.now() : 0;

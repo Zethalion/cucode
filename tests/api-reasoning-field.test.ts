@@ -152,3 +152,27 @@ test("the degrade ladder strips the thinking field under its dialect name", asyn
   expect(bodies[2].tools).toBeDefined(); // level 1 cost speed, not capability
   server.stop();
 });
+
+test("chat mode with hidden thinking strips reasoning and omits empty tools", async () => {
+  const bodies: any[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      bodies.push(await req.json());
+      return okSse();
+    },
+  });
+  const config = { ...testConfig(server.port as number), chatShowReasoning: false };
+  await streamChat({
+    config,
+    messages: history() as any,
+    tools: [],
+    chatMode: true,
+  });
+  const body = bodies[0];
+  expect(body.messages[1].reasoning_content).toBeUndefined();
+  expect(body.messages[1].reasoning).toBeUndefined();
+  expect(body.tools).toBeUndefined();
+  expect(body.tool_choice).toBeUndefined();
+  server.stop();
+});

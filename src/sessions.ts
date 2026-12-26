@@ -8,7 +8,7 @@ import { estimateContextTokens, streamChat } from "./api";
 import { config } from "./config";
 import { actionCall, debugCall } from "./debug";
 import { setPendingClick, setSelection } from "./input";
-import { MemoryRow, getMemory, listMemories, renderMemoryBlock, setMemorySource } from "./memory";
+import { MemoryRow, activeMemories, getMemory, renderMemoryBlock, setMemorySource } from "./memory";
 import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
 import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
@@ -193,7 +193,7 @@ export interface PromptBlocks {
 
 export function precomputePromptBlocks(): PromptBlocks {
   return {
-    memories: config.memoryEnabled ? listMemories(undefined, "") : [],
+    memories: config.memoryEnabled ? activeMemories("") : [],
     skillsBlock: renderSkillIndexBlock(config, process.cwd()),
     disabledTools: disabledToolNames(config),
     profileAddendum: profileById(config.modelProfileId)?.addendum ?? "",
@@ -212,12 +212,13 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
     const scope = personaMemoryScope(profile?.name ?? "");
     let chatText = profile ? personaSystemPrompt(profile) : "";
     if (config.memoryEnabled) {
-      const all = listMemories(undefined, scope);
+      const all = activeMemories(scope);
       if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
       const armed = new Set(st.memoryBlockIds);
       const block = renderMemoryBlock(
         config.memoryMaxChars,
         all.filter((row) => armed.has(row.id)),
+        true,
       );
       if (block) chatText = `${chatText}\n\n${block}`;
     }
@@ -226,7 +227,7 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
 
   let text = config.systemPrompt;
   if (config.memoryEnabled) {
-    const all = precomputed?.memories ?? listMemories(undefined, "");
+    const all = precomputed?.memories ?? activeMemories("");
     if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
     const armed = new Set(st.memoryBlockIds);
     const block = renderMemoryBlock(config.memoryMaxChars, all.filter((row) => armed.has(row.id)));
@@ -330,6 +331,9 @@ export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
     if (headMoved) applySystemPrompt(st, true);
     return;
   }
+  // Chat mode is tool-free: tool-state changes need no tail note, and the chat
+  // head carries no tool availability line to diff against.
+  if (st.cucodeMode === "chat") return;
   const parts: string[] = [];
   if (enabled.length) parts.push(`now available: ${enabled.join(", ")}`);
   if (disabled.length)
@@ -745,6 +749,12 @@ export function refineSessionTitle(st: AppState = state): void {
   // continues the conversation and reads only that small tail.
   const live = st.messages.slice();
   const tools = allToolDefinitions(st.mode, st.cucodeMode);
+  const chatMode = st.cucodeMode === "chat";
+  const titleInstruction = chatMode
+    ? "You title persona chat sessions. The conversation above is this session. " +
+      "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation."
+    : "You title coding-agent sessions. The conversation above is this session. " +
+      "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation.";
   void (async () => {
     try {
       const result = await streamChat({
@@ -753,12 +763,11 @@ export function refineSessionTitle(st: AppState = state): void {
           ...live,
           {
             role: "user",
-            content:
-              "You title coding-agent sessions. The conversation above is this session. " +
-              "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation.",
+            content: titleInstruction,
           },
         ],
         tools,
+        chatMode,
       });
       const raw = stripControls(result.content || result.reasoning || "").trim();
       const title = raw
@@ -951,6 +960,9 @@ export function startNewSession(name?: string): void {
   const st = createState(name);
   st.cucodeMode = state.cucodeMode;
   st.persona = state.cucodeMode === "chat" ? state.persona : null;
+  // The new tab's persona decides its store; sync before building its head so
+  // the memory block reads the right database, not the previous tab's.
+  syncMemoryStore(st);
   st.messages = [{ role: "system", content: systemPromptText(st) }];
   st.tokensUsed = estimateContextTokens(st.messages);
   clearSessionEntries(st.session.id);

@@ -58,13 +58,30 @@ export function normalizePersonaMemoryScope(value: unknown): PersonaMemoryScope 
 /**
  * Build the provider prompt without changing the editable SOUL.md on disk.
  * The instruction is appended for old profiles and custom souls as well, so
- * every archetype retains the same human-role boundary.
+ * every archetype retains the same human-role boundary. The persona's name is
+ * stated explicitly so the model knows who it is answering as; SOUL.md is
+ * trimmed for the prompt while the file keeps its original bytes.
  */
+function soulNamesPersona(soul: string, name: string): boolean {
+  const lower = soul.toLowerCase();
+  const wanted = name.toLowerCase();
+  return (
+    lower.includes(`your name is ${wanted}`) ||
+    lower.includes(`my name is ${wanted}`) ||
+    lower.includes(`i am ${wanted}`) ||
+    lower.includes(`i'm ${wanted}`)
+  );
+}
+
 export function personaSystemPrompt(profile: PersonaProfile): string {
   const archetype = archetypeById(profile.archetype);
-  const soul = profile.soul.trim() ? profile.soul : archetype.soul;
-  if (soul.includes(HUMAN_PERSONA_INSTRUCTION)) return soul;
-  return soul ? `${soul}\n\n${HUMAN_PERSONA_INSTRUCTION}` : HUMAN_PERSONA_INSTRUCTION;
+  const soul = profile.soul.trim() ? profile.soul.trim() : archetype.soul;
+  const name = normalizePersonaName(profile.name);
+  const parts: string[] = [];
+  if (name && !soulNamesPersona(soul, name)) parts.push(`Your name is ${name}.`);
+  if (soul) parts.push(soul);
+  if (!soul.includes(HUMAN_PERSONA_INSTRUCTION)) parts.push(HUMAN_PERSONA_INSTRUCTION);
+  return parts.join("\n\n");
 }
 
 export interface PersonaWizardState {
@@ -304,8 +321,12 @@ export function setPersonaMemoryScope(name: string, scope: PersonaMemoryScope): 
 /** Chat starts with a blank, tool-free persona when no profiles exist yet. */
 export function ensureDefaultPersona(): PersonaProfile {
   const existing = listPersonas();
-  if (existing.length) return existing.find((profile) => profile.name.toLowerCase() === "default") ?? existing[0];
-  return createPersona("Default", "sage", "");
+  const defaultProfile = existing.find((profile) => profile.name.toLowerCase() === "default");
+  if (defaultProfile) return defaultProfile;
+  // Never silently pick the first alphabetical profile: create the blank
+  // Default persona instead, with an explicit global memory scope matching
+  // legacy profiles that omitted the setting.
+  return createPersona("Default", "sage", "", "global");
 }
 
 /** The memory namespace belonging to one persona. */

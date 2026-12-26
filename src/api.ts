@@ -443,6 +443,8 @@ interface StreamOptions {
   messages: ChatMessage[];
   tools: readonly unknown[];
   signal?: AbortSignal;
+  /** Tool-free persona chat: hidden thinking is not replayed on the wire. */
+  chatMode?: boolean;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
   /**
@@ -1372,9 +1374,11 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
       // loses replay speed, not tools or sampling. The config knob drops it
       // from the start: every later turn then re-reads the whole previous
       // thinking reply.
-      if (!config.reasoningInContext || degrade >= 1) {
-        // Knob off or ladder level 1 and beyond: no thinking on the wire,
-        // under any dialect spelling an earlier detection may have chosen.
+      if (!config.reasoningInContext || degrade >= 1 || (options.chatMode && !config.chatShowReasoning)) {
+        // Knob off, ladder level 1 and beyond, or chat with thinking hidden:
+        // no thinking on the wire, under any dialect spelling an earlier
+        // detection may have chosen. Chat keeps the human-persona fiction;
+        // replaying the AI reasoning channel would hand the mask back.
         for (const wire of wires) {
           const rec = wire as Record<string, unknown>;
           for (const field of REASONING_FIELDS) delete rec[field];
@@ -1403,7 +1407,7 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
         messages: plain ? toPlainReplayWire(wires) : wires,
         stream: true,
       };
-      if (degrade < 3) {
+      if (degrade < 3 && (tools.length || !options.chatMode)) {
         payload.tools = tools;
         payload.tool_choice = "auto";
       }

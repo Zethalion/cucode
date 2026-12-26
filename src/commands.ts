@@ -1718,14 +1718,15 @@ export function handleSlash(line: string): void {
       if (sub === "index") {
         // What the prompt actually pays for memory, in the same terms the
         // setting is written in: lines, characters, and what did not fit.
-        const report = memoryIndexReport(config.memoryMaxChars, memoryPersona);
+        const chat = state.cucodeMode === "chat";
+        const report = memoryIndexReport(config.memoryMaxChars, memoryPersona, chat);
         info(
           [
             `the prompt carries ${report.lines} index line(s), ${report.chars} of ${config.memoryMaxChars} chars; ` +
               `${activeMemories(memoryPersona).length} of ${countMemories(memoryPersona)} records are active (schema v${memorySchemaVersion()}, ` +
               `injection ${config.memoryEnabled ? "on" : "off"}).`,
             "",
-            renderMemoryBlock(config.memoryMaxChars, activeMemories(memoryPersona)) ||
+            renderMemoryBlock(config.memoryMaxChars, activeMemories(memoryPersona), chat) ||
               "(nothing injected: memory is off, the budget is too small, or the store is empty)",
           ].join("\n"),
         );

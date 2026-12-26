@@ -114,7 +114,7 @@ test("thinking budget trips the watchdog and retries", async () => {
     },
   });
   const result = await streamChat({
-    config: mockConfig(server.port, { maxReasoningChars: 200 }),
+    config: mockConfig(server.port, { maxReasoningChars: 200, thinkingLevel: "auto" }),
     messages: [{ role: "user", content: "go" }],
     tools: [],
   });
@@ -218,7 +218,7 @@ test("a thinking-budget retry disables thinking via chat_template_kwargs", async
     },
   });
   const result = await streamChat({
-    config: mockConfig(server.port, { maxReasoningChars: 200 }),
+    config: mockConfig(server.port, { maxReasoningChars: 200, thinkingLevel: "auto" }),
     messages: [{ role: "user", content: "go" }],
     tools: [],
   });

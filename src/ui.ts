@@ -127,6 +127,7 @@ export type MenuFieldKey =
   | "memoryEnabled"
   | "memoryScope"
   | "memoryMaxChars"
+  | "chatMemoryPolicy"
   | "debugEnabled"
   | "debugChannels"
   | "debugChannelState"

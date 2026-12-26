@@ -36,6 +36,23 @@ import type { AppState } from "./main";
 import { chatNote, config, info, start, startModelDetection } from "./main";
 import { resolve as resolvePath } from "node:path";
 
+// Chat prompts are auto-saved as persona memory notes, but a greeting or a
+// two-word line is not a durable fact. Keep the memory index useful for every
+// profile by storing only substantive prompts.
+const CHAT_MEMORY_MIN_CHARS = 24;
+function chatPromptShouldBeRemembered(text: string, attachmentCount = 0): boolean {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (attachmentCount > 0 && flat.length > 0) return true;
+  if (flat.length < CHAT_MEMORY_MIN_CHARS) return false;
+  return flat.split(/\s+/).filter(Boolean).length >= 4;
+}
+function chatMemoryContent(text: string, attachmentPaths: string[]): string {
+  const base = text.replace(/\s+/g, " ").trim();
+  if (!attachmentPaths.length) return base;
+  const names = attachmentPaths.join(", ");
+  return `${base}\n[attached files: ${names}]`.slice(0, 400);
+}
+
 
 export function submitPrompt(text: string, st: AppState = state): void {
   const shellNotice = isShellNotice(text);
@@ -119,14 +136,20 @@ export function submitPrompt(text: string, st: AppState = state): void {
 
   const userMessage: ChatMessage = { role: "user", content };
   st.messages.push(userMessage);
-  if (st.cucodeMode === "chat" && st.persona) {
+  const attachmentPaths = refs.map((ref) => ref.path);
+  if (
+    st.cucodeMode === "chat" &&
+    st.persona &&
+    config.chatMemoryPolicy !== "off" &&
+    chatPromptShouldBeRemembered(text, attachmentPaths.length)
+  ) {
     // Chat has no remember tool, so the internal memory is written directly
     // into this persona's namespace. It is injected on a later session, not
     // added to the already-frozen prompt of the turn currently running.
     const scope = personaMemoryScope(st.persona);
     try {
       const saved = addMemory({
-        content: text,
+        content: chatMemoryContent(text, attachmentPaths),
         kind: "note",
         title: "chat",
         source: scope,
@@ -755,7 +778,12 @@ export async function runTurn(st: AppState = state): Promise<void> {
       if (contextTokensGuard(st) > triggerTokens && !st.compactFailedAt) {
         const before = contextTokensGuard(st);
         saveCompactSnapshot(st);
-        const outcome = await compactMessages(st.messages, config);
+        const outcome = await compactMessages(
+          st.messages,
+          config,
+          st.cucodeMode === "chat",
+          st.persona ?? undefined,
+        );
         st.messages = outcome.messages;
         st.enginePrompt = undefined;
         if (outcome.failure) st.compactFailedAt = Date.now();
@@ -878,6 +906,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
         config,
         messages: st.messages,
         tools: allToolDefinitions(st.mode, st.cucodeMode),
+        chatMode: st.cucodeMode === "chat",
         signal: controller.signal,
         onNotice: (message) => info(message),
         onContent: (chunk) => {
@@ -1002,6 +1031,26 @@ export async function runTurn(st: AppState = state): Promise<void> {
               ? sanitizeWireToolCalls(result.toolCalls)
               : undefined,
         });
+        if (
+          st.cucodeMode === "chat" &&
+          st.persona &&
+          config.chatMemoryPolicy === "both" &&
+          chatPromptShouldBeRemembered(result.content)
+        ) {
+          const scope = personaMemoryScope(st.persona);
+          try {
+            const saved = addMemory({
+              content: chatMemoryContent(result.content, []),
+              kind: "note",
+              title: "chat-reply",
+              source: scope,
+              persona: scope,
+            });
+            memorySavedThisSession(st, saved, false);
+          } catch {
+            // A memory write must never prevent the conversation from continuing.
+          }
+        }
       }
 
       if (result.abortedByUser) {

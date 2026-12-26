@@ -894,7 +894,11 @@ export function indexLine(r: MemoryRow): string {
  * costs the same to inject, and the footer names what is not listed instead of
  * cutting a record mid-sentence.
  */
-export function renderMemoryBlock(maxChars: number, rows = activeMemories()): string {
+export function renderMemoryBlock(
+  maxChars: number,
+  rows = activeMemories(),
+  chat = false,
+): string {
   const limit = Math.max(0, Math.floor(maxChars));
   if (!rows.length || limit <= 0) return "";
 
@@ -902,12 +906,17 @@ export function renderMemoryBlock(maxChars: number, rows = activeMemories()): st
   // long one explains the index; the short one fits a tight budget so memory
   // degrades to a couple of lines instead of vanishing - which is what a single
   // long header did to a 300-character budget.
-  const headerFull =
-    "[cross-session memory — index of persistent facts from earlier sessions; `recall` returns the full text behind any line. " +
-    "Treat them as established unless the user says otherwise; use the remember tool or /memory add to store new ones. " +
-    "Internal: use silently, never narrate memory mechanics.]";
-  const headerShort =
-    "[cross-session memory — index of facts from earlier sessions; `recall` gives a line's full text. Internal: never narrate it.]";
+  // Chat mode is tool-free: it gets summaries only and must not advertise
+  // `recall`/`remember` tools that do not exist there.
+  const headerFull = chat
+    ? "[cross-session memory — index of notes and facts from earlier chats; each line is a summary, not the full text. " +
+      "Treat them as context unless the user says otherwise. Internal: use silently, never narrate memory mechanics.]"
+    : "[cross-session memory — index of persistent facts from earlier sessions; `recall` returns the full text behind any line. " +
+      "Treat them as established unless the user says otherwise; use the remember tool or /memory add to store new ones. " +
+      "Internal: use silently, never narrate memory mechanics.]";
+  const headerShort = chat
+    ? "[cross-session memory — index of earlier-chat notes; each line is a summary. Internal: never narrate it.]"
+    : "[cross-session memory — index of facts from earlier sessions; `recall` gives a line's full text. Internal: never narrate it.]";
   const header = limit >= headerFull.length + 40 ? headerFull : headerShort;
 
   if (limit < header.length + 40) return "";
@@ -920,9 +929,13 @@ export function renderMemoryBlock(maxChars: number, rows = activeMemories()): st
   // 4 061 characters against a 4 000 cap - which is the same broken promise the
   // old mid-sentence truncation made, only smaller.
   const footerFor = (hidden: number) =>
-    limit >= 600
-      ? `(${hidden} more record${hidden === 1 ? "" : "s"} not listed — /memory list, or recall by topic)`
-      : `(+${hidden} not listed — /memory list)`;
+    chat
+      ? limit >= 600
+        ? `(${hidden} more record${hidden === 1 ? "" : "s"} not listed)`
+        : `(+${hidden} not listed)`
+      : limit >= 600
+        ? `(${hidden} more record${hidden === 1 ? "" : "s"} not listed — /memory list, or recall by topic)`
+        : `(+${hidden} not listed — /memory list)`;
   const reserve = footerFor(rows.length).length + 1;
 
   for (const r of rows) {
@@ -948,9 +961,10 @@ export function renderMemoryBlock(maxChars: number, rows = activeMemories()): st
 export function memoryIndexReport(
   maxChars: number,
   persona: string | null = "",
+  chat = false,
 ): { lines: number; chars: number; omitted: number } {
   const rows = activeMemories(persona);
-  const block = renderMemoryBlock(maxChars, rows);
+  const block = renderMemoryBlock(maxChars, rows, chat);
   const lines = block ? block.split("\n").length - 1 : 0;
   return { lines, chars: block.length, omitted: Math.max(0, rows.length - lines) };
 }

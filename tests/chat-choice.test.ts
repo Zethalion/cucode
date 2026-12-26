@@ -32,6 +32,8 @@ const initial = {
   persona: live().persona,
   startScreen: live().startScreen,
   personaPick: live().personaPick,
+  messages: live().messages,
+  entries: live().entries,
 };
 
 afterAll(() => {
@@ -58,6 +60,12 @@ describe("choosing chat mode asks who should answer", () => {
     live().persona = "Nadia";
     live().startScreen = false;
     live().personaPick = null;
+    // A chat strip already carrying a conversation must not trigger a saved
+    // layout restore that overwrites the active persona in a shared suite.
+    live().messages = [
+      { role: "system", content: "" },
+      { role: "user", content: "existing chat" },
+    ];
     pickers.chooseCucodeMode("chat");
     const pick = live().personaPick;
     expect(pick).not.toBeNull();

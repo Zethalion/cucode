@@ -86,6 +86,7 @@ saved persona with `↑↓` or a click, or type a new name and press `Enter` to
 create one in three steps (an archetype, then the `SOUL.md` prompt that makes
 that persona a person rather than a template, then **where its memory lives**:
 a private database in this folder named after the persona, or the shared global
+store file; a global persona still keeps its own persona namespace inside that
 store). Nothing is chosen behind your back: the window keeps the wordmark and the
 panel throughout, so it stays one decision instead of several screens.
 

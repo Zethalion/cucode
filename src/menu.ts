@@ -1159,6 +1159,13 @@ export function openMenu(): void {
             hint: "Character budget for the injected memory block. Oldest unpinned memories are dropped first when it overflows.",
           },
           {
+            key: "chatMemoryPolicy",
+            label: "Chat memory",
+            value: config.chatMemoryPolicy,
+            cycle: ["prompts", "both", "off"],
+            hint: "What chat mode auto-saves into the persona's namespace: prompts saves substantive user prompts only; both also saves substantive assistant replies; off saves neither.",
+          },
+          {
             key: "memoryManage",
             label: "Records",
             value: "manage…",
@@ -1905,6 +1912,16 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
+  const chatMemoryPolicyValue = get("chatMemoryPolicy").trim().toLowerCase();
+  if (
+    chatMemoryPolicyValue !== "prompts" &&
+    chatMemoryPolicyValue !== "both" &&
+    chatMemoryPolicyValue !== "off"
+  ) {
+    menu.notice = "Chat memory policy must be 'prompts', 'both' or 'off'.";
+    drawNow();
+    return;
+  }
   const debugValue = get("debugEnabled").trim().toLowerCase();
   const debugChannels: DebugChannel[] = [];
   for (const field of allFields) {
@@ -2155,6 +2172,7 @@ export function saveMenu(): void {
   config.memoryEnabled = memoryValue === "on";
   config.memoryScope = memoryScopeValue === "global" ? "global" : "local";
   config.memoryMaxChars = memoryMaxChars;
+  config.chatMemoryPolicy = chatMemoryPolicyValue as "prompts" | "both" | "off";
   config.debugEnabled = debugValue === "on";
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";

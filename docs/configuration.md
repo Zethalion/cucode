@@ -258,6 +258,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `memoryEnabled` | true |
 | `memoryScope` | local |
 | `memoryMaxChars` | 4,000 |
+| `chatMemoryPolicy` | prompts |
 | `ambiguousWide` | false |
 | `diffMode` | `merged` |
 | `extendedSessionView` | true (second Chat/Stats/shell-tab bar) |
