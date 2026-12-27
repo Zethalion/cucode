@@ -230,6 +230,13 @@ export interface Config {
    * wins for the keys it holds); this only picks the write target.
    */
   settingsScope: ConfigScope;
+  /**
+   * Per-plugin switches keyed by plugin id. A missing entry means the plugin
+   * manifest's default (built-in plugins default on, external plugins default
+   * on unless their manifest says otherwise). Managed with /plugins and the
+   * config menu's Plugins tab.
+   */
+  pluginStates: Record<string, boolean>;
 }
 
 export const DEFAULT_MODEL = "deepseek-v4.1-flash-uncensored-gsq-rco-iq2_xxs";
@@ -417,6 +424,7 @@ const DEFAULTS: Config = {
   skillStates: {},
   toolStates: {},
   settingsScope: "global",
+  pluginStates: {},
 };
 
 function envBool(name: string, fallback: boolean): boolean {
@@ -670,6 +678,13 @@ function applyConfigFile(config: Config, file: string): void {
       }
     }
   }
+  if (saved.pluginStates && typeof saved.pluginStates === "object" && !Array.isArray(saved.pluginStates)) {
+    for (const [id, on] of Object.entries(saved.pluginStates as Record<string, unknown>)) {
+      if (typeof id === "string" && id.trim() && typeof on === "boolean") {
+        config.pluginStates[id.trim()] = on;
+      }
+    }
+  }
   if (saved.settingsScope === "global" || saved.settingsScope === "local") {
     config.settingsScope = saved.settingsScope;
   }
@@ -720,6 +735,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   // loaded config never mutates the next.
   config.skillStates = { ...DEFAULTS.skillStates };
   config.toolStates = { ...DEFAULTS.toolStates };
+  config.pluginStates = { ...DEFAULTS.pluginStates };
   config.providerProfiles = normalizeProviderProfiles(DEFAULTS.providerProfiles);
   config.activeProviderProfile = DEFAULTS.activeProviderProfile;
   config.activeProviderServer = DEFAULTS.activeProviderServer;

@@ -53,9 +53,11 @@ import { Worker } from "node:worker_threads";
 import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configEquals, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
+import { ensureBuiltinPluginsActivated, loadPlugins, reloadPlugins, shutdownPlugins } from "./plugins";
+import { invokePluginHook } from "./surfaces";
 import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
 import { clearProviderSelection } from "./providerProfiles";
-import type { AgentMode, CucodeMode } from "./mode";
+import { normalizeCucodeMode, type AgentMode, type CucodeMode } from "./mode";
 import type { PersonaPickState, PersonaWizardState } from "./personas";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
@@ -570,19 +572,28 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
   void startDeferredStartupDetection(true);
-  // The memory/skill/tool/profile blocks are config-derived and tab-agnostic:
-  // scan once, hand every tab the same precomputed blocks.
-  const blocks = precomputePromptBlocks();
-  for (const tab of tabs) {
-    applySystemPrompt(tab, true, blocks);
-    tab.enginePrompt = undefined;
-    tab.tokensUsed = estimateContextTokens(tab.messages);
-    scheduleSaveCurrentSession(tab);
-  }
   setFileIndex(null);
   logAction("config_reload", { configFile: changedFile, source: "disk-watch" });
-  info(`Config changed on disk (${changedFile}): reloaded live, all tabs included.`);
-  requestRender();
+  // Plugin switches may have changed in the file: reload the registry before
+  // rebuilding prompts, then announce the reload through plugin hooks.
+  void reloadPlugins(process.cwd())
+    .then(() => {
+      invokePluginHook("configReload", { state, configFile: changedFile });
+      // The memory/skill/tool/profile blocks are config-derived and tab-agnostic:
+      // scan once, hand every tab the same precomputed blocks.
+      const blocks = precomputePromptBlocks();
+      for (const tab of tabs) {
+        tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
+        applySystemPrompt(tab, true, blocks);
+        tab.enginePrompt = undefined;
+        tab.tokensUsed = estimateContextTokens(tab.messages);
+        scheduleSaveCurrentSession(tab);
+      }
+      state.cucodeMode = normalizeCucodeMode(state.cucodeMode);
+      info(`Config changed on disk (${changedFile}): reloaded live, all tabs included.`);
+      requestRender();
+    })
+    .catch((error) => info(`Config reload failed: ${(error as Error).message}`));
 }
 /**
  * Watch every settings layer that exists: the global file and, when this
@@ -850,6 +861,7 @@ function dumpTranscript(): void {
 }
 
 export function quit(code = 0): void {
+  shutdownPlugins(state);
   cleanup();
   // On Windows, stdout writes to a pseudo-terminal are asynchronous: exiting
   // immediately truncates the transcript dump. Wait for stdout to actually
@@ -1077,6 +1089,14 @@ export function start(): void {
   // ACP owns stdout from process start; the TUI profile notice would otherwise
   // render a frame before the first JSON-RPC response.
   if (process.argv[2] !== "acp") autoBindProfile();
+  ensureBuiltinPluginsActivated();
+  // Built-in plugins are synchronous; external plugin folders import on their
+  // own and redraw as soon as they land, so startup stays non-blocking.
+  void loadPlugins(process.cwd())
+    .then(() => {
+      if (process.argv[2] !== "acp") drawNow();
+    })
+    .catch((error) => info(`Plugin load failed: ${(error as Error).message}`));
 
   if (process.argv[2] === "web") {
     const args = process.argv.slice(3);

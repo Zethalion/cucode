@@ -324,6 +324,21 @@ export function dsmlWireEnabled(model: string): boolean {
   return profileForModel(model)?.dsml === true;
 }
 
+/** Whether a model id names the DeepSeek V4.1 Flash DS4 family. */
+export function isDs4Model(model: string): boolean {
+  const m = (model || "").trim().toLowerCase();
+  return m.includes("deepseek-v4.1-flash") || m.includes("deepseek-v4.1");
+}
+
+/** Whether a profile belongs to the DS4 family (id, patterns, or dsml opt-in). */
+export function isDs4Profile(profile: ModelProfile): boolean {
+  return (
+    profile.id.startsWith("ds4-") ||
+    profile.dsml === true ||
+    profile.patterns.some((pattern) => pattern.toLowerCase().includes("deepseek-v4.1"))
+  );
+}
+
 /** Checkpoint-specific DSML/channel dialect; defaults to the original 1017 dialect. */
 export function dsmlDialectFor(model: string): "1017" | "1214" {
   const profile = profileForModel(model);
@@ -375,6 +390,13 @@ export function applyProfile(config: Config, profile: ModelProfile | null): bool
       changed = true;
       (config as unknown as Record<string, unknown>)[key] = value;
     }
+  }
+  // DS4 detection always disables reasoning replay, even when a custom DS4
+  // profile file omits the knob: the DS4 family's reasoning replay is the
+  // expensive path and the shipped profiles store reasoningInContext false.
+  if (isDs4Profile(profile) && config.reasoningInContext !== false) {
+    config.reasoningInContext = false;
+    changed = true;
   }
   return changed;
 }

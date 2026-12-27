@@ -63,6 +63,7 @@ Start with [Getting started](docs/getting-started.md), or browse the
 - [Configuration](docs/configuration.md)
 - [Sessions](docs/sessions.md)
 - [Slash commands](docs/slash-commands.md)
+- [Plugins](docs/plugins.md)
 - [Development](docs/development.md)
 
 ## Defaults at a glance
@@ -93,6 +94,8 @@ environment variables, see [Configuration](docs/configuration.md).
 ~/.cucode/tabs.json            which tabs were open in which folder
 ~/.cucode/actions.log          global action log
 ~/.cucode/debug.log            debug channel log (opt-in)
+~/.cucode/plugins/              global external plugin folders (plugin.json + entry)
+<folder>/.cucode/plugins/       workspace external plugin folders
 ```
 
 ## Verify
@@ -105,6 +108,12 @@ bun run tests/tui-smoke.ts     # mock-provider TUI integration check
 
 The full list of smoke checks is in [Development](docs/development.md). The live
 smoke test (`tests/smoke.ts`) needs the local provider running.
+
+## Project status
+
+cucode is a personal, evolving project. Bug reports, ideas, and side-by-side
+comparisons are welcome at [GitHub issues](https://github.com/Zethalion/cucode/issues).
+ke.ts`) needs the local provider running.
 
 ## Project status
 

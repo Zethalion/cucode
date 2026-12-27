@@ -108,6 +108,21 @@ The `ESC` config menu's MCP tab adds, edits, deletes and reconnects servers,
 and lists each server's tools with a switch of their own.
 See [MCP tool servers](mcp.md).
 
+## Plugins
+
+```text
+/plugins                   list installed plugins: id, name, version, source and active state
+/plugins reload            re-read manifests/states, removing disabled plugins and re-importing external entries
+/plugins enable <id>       set pluginStates[id] = true, save, reload plugins
+/plugins disable <id>      set pluginStates[id] = false, save, reload plugins; removes everything the plugin added
+```
+
+Plugin switches are saved in `config.json` as `pluginStates`; the config menu's
+Plugins tab has a switch row per plugin plus read-only problem diagnostics. The
+built-in `persona-chat` plugin owns chat mode and `context-compaction` owns
+compaction; disabling either removes its surface/commands/config fields and
+compaction service. See [Plugins](plugins.md).
+
 ## Interface and shell
 
 ```text

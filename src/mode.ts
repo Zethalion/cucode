@@ -5,16 +5,17 @@
 // pattern the mid-session tool switches use (see applySavedSettingsPrompt).
 
 import type { ChatMessage } from "./api";
+import { normalizeSurfaceId, surfaceFor } from "./surfaces";
 
 export type AgentMode = "plan" | "build";
 
-/** The top-level cucode surface. Plan/build remain the agent modes inside code mode. */
-export type CucodeMode = "code" | "chat";
+/** The top-level cucode surface id. Core code is "code"; plugins add others. */
+export type CucodeMode = string;
 
 export const AGENT_MODES: readonly AgentMode[] = ["plan", "build"];
 
 export function normalizeCucodeMode(value: unknown): CucodeMode {
-  return value === "chat" ? "chat" : "code";
+  return normalizeSurfaceId(value);
 }
 
 /** Built-in tools that write: unavailable while plan mode is active. */
@@ -71,7 +72,8 @@ export function reasoningVisibleFor(
   showReasoning: boolean,
   chatShowReasoning: boolean,
 ): boolean {
-  return mode === "chat" ? chatShowReasoning : showReasoning;
+  const surface = surfaceFor(mode);
+  return surface?.reasoningKnob === "chatShowReasoning" ? chatShowReasoning : showReasoning;
 }
 
 /**

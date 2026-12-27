@@ -7,7 +7,8 @@ import { entryClockStamp, submit } from "./dispatch";
 import { startPersonaWizard } from "./commands";
 import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, restoreTabLayout, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty, tabs } from "./sessions";
 import { listPersonas, type PersonaPickItem } from "./personas";
-import type { CucodeMode } from "./mode";
+import { normalizeCucodeMode, type CucodeMode } from "./mode";
+import { surfaceFor } from "./surfaces";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import { saveConfig } from "./config";
@@ -734,7 +735,8 @@ export function cancelPersonaPick(): void {
  * a persona is already active — the chooser is the door to the surface.
  */
 export function chooseCucodeMode(mode: CucodeMode): void {
-  if (state.cucodeMode !== mode) switchInstanceMode(mode);
+  const nextMode = normalizeCucodeMode(mode);
+  if (state.cucodeMode !== nextMode) switchInstanceMode(nextMode);
   else {
     state.startScreen = false;
     state.startScreenResume = false;
@@ -742,10 +744,11 @@ export function chooseCucodeMode(mode: CucodeMode): void {
     // already in hand must still load this folder's saved strip for it. A strip
     // already restored behind the chooser (e.g. chat after Esc) is left alone:
     // restoreTabLayout fills tabs[0] and would duplicate the open tabs.
-    if (tabs.length === 1 && tabIsEmpty(tabs[0])) restoreTabLayout(mode, false);
+    if (tabs.length === 1 && tabIsEmpty(tabs[0])) restoreTabLayout(nextMode, false);
   }
-  if (mode === "chat" && !state.personaPick) {
-    openPersonaPick(true);
+  const surface = surfaceFor(nextMode);
+  if (surface?.onChoose) {
+    surface.onChoose(state);
     return;
   }
   drawNow();

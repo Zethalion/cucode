@@ -425,9 +425,37 @@ export function fitMessagesToWindow(
       : 1.35;
   const budget = Math.max(1, Math.floor((cap - Math.min(4096, Math.floor(cap * 0.05))) / ratio));
 
-  const head = messages[0]?.role === "system" ? 1 : 0;
+  // Keep every leading system message: the original prompt, and after a
+  // compaction the handoff summary at index 1. Dropping the summary to make
+  // room loses the notes the cut was made to preserve.
+  let headEnd = 0;
+  while (headEnd < messages.length && messages[headEnd].role === "system") headEnd += 1;
   let total = estimateContextTokens(messages);
-  let start = head;
+
+  // A single-user agentic loop has no later user boundary to drop at. Keep
+  // the leading system messages and the user's task, then drop whole
+  // assistant/tool-call steps from the oldest end until the calibrated budget
+  // fits. After a compaction the sole user turn sits after the summary note,
+  // so it is still the one user boundary to keep.
+  const userIndices: number[] = [];
+  for (let i = headEnd; i < messages.length; i += 1) {
+    if (messages[i].role === "user") userIndices.push(i);
+  }
+  if (userIndices.length === 1) {
+    const keepUpTo = userIndices[0] + 1;
+    let start = keepUpTo;
+    while (start < messages.length && messages[start].role !== "assistant") start += 1;
+    while (total > budget && start < messages.length) {
+      let next = start + 1;
+      while (next < messages.length && messages[next].role !== "assistant") next += 1;
+      if (next >= messages.length) break;
+      total -= estimateContextTokens(messages.slice(start, next));
+      start = next;
+    }
+    return [...messages.slice(0, keepUpTo), ...messages.slice(start)];
+  }
+
+  let start = headEnd;
   while (total > budget && start < messages.length) {
     let next = start + 1;
     while (next < messages.length && messages[next].role !== "user") next += 1;
@@ -435,7 +463,7 @@ export function fitMessagesToWindow(
     total -= estimateContextTokens(messages.slice(start, next));
     start = next;
   }
-  return [...messages.slice(0, head), ...messages.slice(start)];
+  return [...messages.slice(0, headEnd), ...messages.slice(start)];
 }
 
 interface StreamOptions {
@@ -496,6 +524,10 @@ async function fetchWithRetry(
       lastError = error;
     } catch (error) {
       if (isAbort(error, init.signal ?? undefined)) throw error;
+      // A client-error Response was thrown above; rethrow it here instead of
+      // swallowing it and retrying the same refusal once per attempt.
+      const status = (error as HttpRequestError)?.status;
+      if (typeof status === "number" && status !== 429 && status < 500) throw error;
       lastError = error instanceof Error ? error : new Error(String(error));
     }
 

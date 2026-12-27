@@ -5,6 +5,7 @@
 // (the tab strip clears selections; the scroll offset stays main-side).
 
 import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchMode, switchTab, tabScroll, tabs } from "./sessions";
+import { startScreenSurfaceId } from "./surfaces";
 import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
@@ -662,7 +663,7 @@ export function handleTranscriptClick(x: number, y: number): void {
   }
 
   if (state.startScreen && region.startScreenChoice !== undefined) {
-    chooseCucodeMode(region.startScreenChoice === 1 ? "chat" : "code");
+    chooseCucodeMode(startScreenSurfaceId(region.startScreenChoice));
     return;
   }
 

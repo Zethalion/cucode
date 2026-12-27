@@ -2,7 +2,9 @@ import { readFileSync, watchFile } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { loadConfig, saveConfig, compactTriggerTokensFor } from "./config";
+import { CONFIG_FILE, loadConfig, saveConfig } from "./config";
+import { invokePluginHook, pluginCompaction } from "./surfaces";
+import { ensureBuiltinPluginsActivated, loadPlugins, reloadPlugins } from "./plugins";
 import {
   appendSessionEntry,
   clearSessionEntries,
@@ -167,111 +169,25 @@ function sendMeta(): void {
   });
 }
 
-const COMPACT_INSTRUCTION =
-  "Summarize the conversation above into at most 900 words of terse notes. " +
-  "Preserve: the task and its direction, every decision taken, file paths touched, " +
-  "commands and their outcomes, unresolved questions and the immediate next step. " +
-  "Reply with the summary text only, no preamble.";
-
-/**
- * The transcript the summarizer is sent, capped: the request that asks for
- * notes has to fit the very window the conversation is being compacted for,
- * or every large-session compaction ends in the failure path below. Oldest
- * turns go first, and the model is told where the history was cut.
- */
-function summarizableHistory(
-  history: ChatMessage[],
-  budgetChars: number,
-): { messages: ChatMessage[]; elided: number } {
-  let from = 0;
-  let chars = history.reduce((n, m) => n + String(m.content ?? "").length, 0);
-  while (chars > budgetChars && from < history.length - 1) {
-    chars -= String(history[from].content ?? "").length;
-    from += 1;
-  }
-  const kept = history.slice(from);
-  if (!from) return { messages: kept, elided: 0 };
-  return {
-    messages: [
-      {
-        role: "system",
-        content:
-          `[${from} older turns elided: the transcript exceeded the summarizer ` +
-          "budget, so the notes start where the history was cut]",
-      } as ChatMessage,
-      ...kept,
-    ],
-    elided: from,
-  };
-}
-
-/** One-line, length-clipped form of a provider error: an HTTP body would
- *  otherwise bury the chat entry this text lands in. */
-function briefWebReason(reason: string): string {
-  const oneLine = reason.replace(/\s+/g, " ").trim();
-  return oneLine.length > 200 ? `${oneLine.slice(0, 200)}…` : oneLine;
-}
-
 async function compactContext(st: SessionRecord): Promise<void> {
+  const compaction = pluginCompaction();
+  if (!compaction) return;
   const before = contextTokensNow(st);
-  const head = st.messages[0]?.role === "system" ? [st.messages[0]] : [];
-  const history = st.messages.slice(head.length);
-  const trigger = Math.max(1, compactTriggerTokensFor(config));
-
-  // The summarization request carries the history, so it can hit the
-  // provider's context ceiling too. On any failure fall back to dropping
-  // older turns raw: the session must recover rather than stay bricked - but
-  // the drop gets announced inside the conversation, because a cut the model
-  // cannot see is how a session resumes mid-thought with no clue its past is
-  // gone, and then writes that empty state back as the saved session.
-  let summary = "";
-  let failure = "";
-  try {
-    const transcript = summarizableHistory(
-      history,
-      Math.max(4_000, Math.min(trigger * 4, 200_000)),
-    );
-    const res = await streamChat({
-      config,
-      messages: [...transcript.messages, { role: "user", content: COMPACT_INSTRUCTION }],
-      tools: [],
-      signal: turn?.controller.signal,
-    });
-    summary = (res.content || res.reasoning).trim();
-  } catch (error) {
-    summary = "";
-    failure = (error as Error)?.message || String(error);
-  }
-
-  // Keep the tail from a user-message boundary so no assistant tool_calls
-  // are orphaned from their tool results at the seam.
-  let keepFrom = Math.max(0, history.length - 6);
-  while (keepFrom > 0 && history[keepFrom].role !== "user") keepFrom -= 1;
-
-  const marker: ChatMessage[] = summary
-    ? ([{ role: "system", content: `[compacting older context]\n${summary}` }] as ChatMessage[])
-    : keepFrom > 0
-      ? ([{
-          role: "system",
-          content:
-            `[compaction: ${keepFrom} earlier turns were cut from this ` +
-            `conversation without notes (summarizer unavailable: ` +
-            `${briefWebReason(failure)}). The transcript still holds them; ` +
-            "the model no longer sees them. Do not assume the surviving turns " +
-            "are the start of the work.",
-        }] as ChatMessage[])
-      : [];
-
-  st.messages = [...head, ...marker, ...history.slice(keepFrom)];
+  const outcome = await compaction.compactMessages(
+    st.messages,
+    config,
+    st.cucodeMode === "chat",
+    st.persona ?? undefined,
+    undefined,
+    turn?.controller.signal,
+  );
+  st.messages = outcome.messages;
   enginePrompt.delete(st.id);
   st.tokensUsed = contextTokensNow(st);
-  if (turn && failure) turn.compactFailed = true;
+  if (turn && outcome.failure) turn.compactFailed = true;
   addEntry(st, {
     kind: "info",
-    text:
-      `Context compaction: ${before.toLocaleString("en-US")} request tokens -> ` +
-      `~${st.tokensUsed.toLocaleString("en-US")} estimated tokens kept.` +
-      (failure ? ` Summary request failed: ${briefWebReason(failure)}.` : ""),
+    text: compaction.report(before, st.tokensUsed, outcome),
   });
 }
 
@@ -296,7 +212,8 @@ async function executeTurn(prompt: string): Promise<void> {
   try {
     while (turn.steps < limit) {
       turn.steps += 1;
-      if (contextTokensNow(st) > compactTriggerTokensFor(config) && !turn.compactFailed) {
+      const compaction = pluginCompaction();
+      if (compaction && contextTokensNow(st) > compaction.triggerTokens(config) && !turn.compactFailed) {
         await compactContext(st);
       }
       const requestLength = st.messages.length;
@@ -475,11 +392,16 @@ async function handleCommand(raw: string): Promise<void> {
     const found = loadSessionInto(rest);
     output = found ? `Resumed ${found.name}.` : `No session matches ${rest}.`;
   } else if (name === "compact") {
-    addEntry(st, { kind: "info", text: "Manual compaction..." });
-    await compactContext(st);
+    if (!pluginCompaction()) {
+      output = "Compaction plugin is disabled.";
+    } else {
+      addEntry(st, { kind: "info", text: "Manual compaction..." });
+      await compactContext(st);
+    }
   } else if (name === "help") {
     output =
       "web commands: /clear /undo [n] /new /sessions /resume <id> /compact /abort /help";
+    if (!pluginCompaction()) output = output.replace(" /compact", "");
   } else {
     output = `Unknown command: ${raw}`;
   }
@@ -498,6 +420,9 @@ function startConfigWatch(): void {
       try {
         config = loadConfig();
         sendMeta();
+        void reloadPlugins(process.cwd())
+          .then(() => invokePluginHook("configReload", { configFile: CONFIG_FILE }))
+          .catch(() => {});
       } catch {
         // A half-written save: the next tick sees the settled file.
       }
@@ -542,6 +467,9 @@ async function applyConfigPatch(body: Record<string, unknown>): Promise<Response
   saveConfig(fresh);
   config = loadConfig();
   sendMeta();
+  void reloadPlugins(process.cwd())
+    .then(() => invokePluginHook("configReload", { configFile: CONFIG_FILE }))
+    .catch(() => {});
   return json(publicConfig());
 }
 
@@ -665,6 +593,10 @@ export interface WebOptions {
 }
 
 export function startWebServer(options: WebOptions = {}): ReturnType<typeof Bun.serve> {
+  ensureBuiltinPluginsActivated();
+  void loadPlugins(process.cwd())
+    .then(() => sendMeta())
+    .catch(() => {});
   if (!activeId) startSessionInternal();
   startConfigWatch();
   const server = Bun.serve({ port: options.port ?? port(), fetch: route });

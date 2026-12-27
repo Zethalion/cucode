@@ -1,4 +1,5 @@
 import { state } from "./sessions";
+import { slashCommandsForSurface } from "./surfaces";
 import { copyToClipboard, selection } from "./input";
 // (phase 7) moved to input.ts:
 // The composer: keys and mouse over the input box and the system-prompt
@@ -264,7 +265,7 @@ export function completeSlashCommand(): void {
       state.input === `/${cycle.matches[cycle.index]}`;
     const matches = resuming
       ? cycle.matches
-      : slashCommandsForMode(state.cucodeMode).filter((name) => name.startsWith(typed)).sort();
+      : slashCommandsForSurface(state.cucodeMode).filter((name) => name.startsWith(typed)).sort();
     if (!matches.length) {
       state.slashCycle = null;
       info("No matching slash command.");

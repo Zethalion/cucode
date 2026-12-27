@@ -16,6 +16,7 @@ import { acceptFilePopup, acceptJumpPopup, acceptModelPopup, acceptPersonaPick, 
 import { redactSecrets } from "./redact";
 import { clearStatusNote, drawInputOnly, drawNow, escHintShown, rows, scrollUp, setEscHintShown, setStatusNote } from "./render";
 import { logAction, state } from "./sessions";
+import { startScreenSurfaceId, startScreenSurfaces } from "./surfaces";
 import { nextCluster, prevCluster, snapToCluster, stripControls } from "./text";
 import { adjustPopupView, exitJobView, openImageExternally, resumeModel, sendPopupViewToModel, submitPrompt } from "./turn";
 import { Entry, renderInputBox } from "./ui";
@@ -100,14 +101,19 @@ export function handleKey(key: Key): void {
   }
 
   if (state.startScreen) {
+    const surfaces = startScreenSurfaces();
     if (key.kind === "up" || key.kind === "down") {
-      state.startScreenIndex = key.kind === "down" ? 1 : 0;
+      const step = key.kind === "down" ? 1 : -1;
+      state.startScreenIndex = Math.max(0, Math.min(surfaces.length - 1, state.startScreenIndex + step));
       drawNow();
       return;
     }
-    if (key.kind === "char" && !state.input && (key.ch === "1" || key.ch === "2")) {
-      chooseCucodeMode(key.ch === "2" ? "chat" : "code");
-      return;
+    if (key.kind === "char" && !state.input && /^[1-9]$/.test(key.ch)) {
+      const index = Number(key.ch) - 1;
+      if (index < surfaces.length) {
+        chooseCucodeMode(startScreenSurfaceId(index));
+        return;
+      }
     }
     if (key.kind === "enter") {
       submit();
@@ -817,7 +823,7 @@ export function submit(): void {
     if (!startLine.trim()) {
       state.input = "";
       state.cursor = 0;
-      chooseCucodeMode(state.startScreenIndex === 1 ? "chat" : "code");
+      chooseCucodeMode(startScreenSurfaceId(state.startScreenIndex));
       return;
     }
     if (/^\/(code|chat)(?:\s|$)/i.test(startLine)) {

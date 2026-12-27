@@ -22,23 +22,24 @@ single-line rows. Submenus and their fields:
   written to, see [Global and project settings](#global-and-project-settings)),
   then three read-only rows naming the file that saves now, the global file and
   this folder's own file (and whether it exists)
-- **Tools**: one switch row per built-in tool (`read_file`, `write_file`,
-  `edit_file`, `glob`, `grep`, `shell`, `remember`, `recall`,
-  `skill`, `ask_user`); `Space` or a click switches a tool off for every tab, see
-  [Built-in tool switches](#built-in-tool-switches)
 - **Context**: Max context, System prompt (Space or a click opens a full
   edit window with the whole text pre-selected for copy/paste, see
   below), Reasoning in context (`include` / `exclude`),
   Shell mode (`auto` / `confirm`), Wide ambiguous (`on` / `off`),
   Diff layout (`merged` / `side-by-side`), Mouse capture (`on` / `off`),
-  Extended session view (`on` / `off`)
-- **Compaction**: Compact trigger percentage, Compact keep tokens,
-  Compact instructions, Show summary (`on` / `off`, puts the generated
-  recap in the chat as a collapsible box after every compaction)
+  Extended session view (`on` / `off`); plugin-owned `Show thinking in chat`
+  (`show` / `hide`, persona-chat only, hidden by default) appears here while
+  that plugin is active
 - **Memory**: Memory inject (`on` / `off`), Memory scope (`local` = this folder's
   own database at `<folder>/.cucode/memory.db`, the default; `global` = the shared
   store), Memory chars (injection budget),
-  Records (`manage…` opens the memory manager popup, see docs/memory.md)
+  Records (`manage…` opens the memory manager popup, see docs/memory.md);
+  plugin-owned `Chat memory` (`prompts` / `both` / `off`, persona-chat only)
+  appears here while that plugin is active
+- **Tools**: one switch row per built-in tool (`read_file`, `write_file`,
+  `edit_file`, `glob`, `grep`, `shell`, `remember`, `recall`,
+  `skill`, `ask_user`); `Space` or a click switches a tool off for every tab, see
+  [Built-in tool switches](#built-in-tool-switches)
 - **Skills**: Skills index (`on` / `off`), the two scan folders (read-only),
   and one row per installed skill cycling `enabled` / `dormant` / `disabled`
   (see docs/skills.md)
@@ -48,17 +49,31 @@ single-line rows. Submenus and their fields:
   JSON, `d` delete, `r` reconnect, `t` list its tools with a switch each.
   Enter saves, Esc discards. `/mcp` does the same from the prompt; see
   [MCP tool servers](mcp.md)
+- **Plugins**: one `on` / `off` switch per built-in or discovered plugin plus
+  read-only diagnostic rows when a plugin folder is malformed or failed to load.
+  `Space` or a click toggles a plugin; `Enter` saves `pluginStates` and reloads
+  the registry, removing the plugin's commands, tools, surfaces, hooks, prompt
+  sections, status segments, config fields and compaction service (see
+  [Plugins](plugins.md))
 - **Debug**: Debug log (`on` / `off`), Debug chans (comma-separated list)
 - **Agent**: Max steps, Max tool calls, Max repeat, Ctx reserve,
   Tool chars (max tool output), API retries, Top-k (`0` = omit, engine
   default applies), Min-p (`0` = omit), Show thinking
-  (`show` / `hide`), Show thinking in chat (`show` / `hide`, the persona's own
-  switch, hidden by default), Thinking level (`auto` / `none` / detected levels),
+  (`show` / `hide`), Thinking level (`auto` / `none` / detected levels),
   Outside ws (files outside the workspace, `on` / `off`).
   Max steps and Max tool calls additionally offer **`unlimited`**: Space
   toggles the number against the word `unlimited` (saved as 0 = no cap at
   all), typing a digit sets a limit again; `/maxsteps unlimited` and
   `/maxtoolcalls unlimited` do the same from the command line.
+- **About**: read-only Version, Build, GitHub and Updates rows.
+- **Compaction**: plugin-owned submenu appended after the core tabs (only while
+  `context-compaction` is active): Compact trigger percentage, Compact keep
+  tokens, Compact instructions, Show summary (`on` / `off`, puts the generated
+  recap in the chat as a collapsible box after every compaction).
+
+Plugin-owned config rows are appended to an existing core submenu when their
+group matches one (persona-chat's rows land in Context and Memory); groups no
+core tab owns, like Compaction, get a new submenu appended after About.
 
 **Max context is detected from the provider.** At startup, and again
 whenever the provider URL changes (`/url` or a saved menu edit), cucode
@@ -264,6 +279,7 @@ with `↑`/`↓` or `1`/`2`, apply with `Enter` (or click the option), dismiss w
 | `extendedSessionView` | true (second Chat/Stats/shell-tab bar) |
 | `mcpServers` | `[]` (see [MCP tool servers](mcp.md)) |
 | `mcpToolStates` | `{}` (every MCP tool on; `mcp_<server>_<tool>` mapped to `false` switches that one off) |
+| `pluginStates` | `{}` (every plugin starts enabled when no entry exists; an id mapped to `false` switches it off, see [Plugins](plugins.md)) |
 | `toolStates` | `{}` (every built-in tool on; a name mapped to `false` switches it off, see [Built-in tool switches](#built-in-tool-switches)) |
 | `settingsScope` | `global` (see [Global and project settings](#global-and-project-settings)) |
 | `topK` / `minP` | 0 (omitted from the request; the engine default or its boot flags then apply) |
@@ -451,6 +467,12 @@ kill into three cases:
   smoke-test window below one - runs without asking, even though the target is
   itself a cucode process.
 - **anybody else's process** - runs without asking.
+
+A kill whose target cannot be resolved (a window-title filter, a bare
+`pkill`) confirms, as does a name sweep that would reach a user-started
+window: `taskkill /IM bun.exe` asks, the same command after the windows it
+would hit are all cucode's own leftovers does not.
+asking.
 
 A kill whose target cannot be resolved (a window-title filter, a bare
 `pkill`) confirms, as does a name sweep that would reach a user-started

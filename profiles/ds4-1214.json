@@ -17,6 +17,7 @@
   "notes": [
     "Served with a raw template: DSML drafts land in the text channel and must be scraped off the wire. The 1214 checkpoint also leaks plain <DSML>/<invoke>/to=functions.* spellings and <think>/[analysis] markers.",
     "maxReasoningChars 0: measured - 1214-Maya reasons past 24,000 chars on ORDINARY turns; the generic cap aborted every turn and double-capped for ~16 min per action on engines whose template ignores thinking kwargs. Keep the repetition sentinel, drop the length cap.",
-    "compactTriggerTokens 0: no absolute pin - compaction follows the configured compactTriggerPercent rule."
+    "compactTriggerTokens 0: no absolute pin - compaction follows the configured compactTriggerPercent rule.",
+    "reasoningInContext false: DS4 detection disables reasoning replay automatically; the profile stores the setting so it is saved with the model profile."
   ]
 }

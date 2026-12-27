@@ -75,7 +75,9 @@ const server = Bun.serve({
       );
     }
     requestCount += 1;
-    chatBodies.push(body);
+    // Capacity probes are one-message requests; keep them out of the wire
+    // capture so a probe arriving after a chat request cannot masquerade as it.
+    if ((body.messages ?? []).length > 1) chatBodies.push(body);
     if (process.env.SHOW_OUT) {
       console.log(
         `REQ ${requestCount} ` +
@@ -160,6 +162,32 @@ const wire = () =>
     ? String((chatBodies[chatBodies.length - 1].messages ?? []).map((m: any) => m.content).join("\n"))
     : "";
 const seen = (text: string) => MARKERS.filter((m) => text.includes(`MARKER-${m}`)).length;
+const entriesText = (record: any): string =>
+  (record?.entries ?? []).map((e: any) => String(e.text ?? "")).join("\n");
+const msgsText = (record: any): string =>
+  (record?.messages ?? []).map((m: any) => String(m.content ?? "")).join("\n");
+
+async function waitUntil(fn: () => boolean, timeoutMs = 8000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await wait(150);
+  }
+  return fn();
+}
+
+/** Wait for a prompt's turn to finish and its session record to be saved. */
+async function waitTurnEnd(home: string, needle: string, timeoutMs = 8000): Promise<void> {
+  await waitUntil(() => {
+    const rec = newestRecord(home);
+    const msgs = rec?.messages ?? [];
+    const idx = msgs.findIndex((m: any) => String(m.content ?? "").includes(needle));
+    return (
+      idx >= 0 &&
+      msgs.slice(idx + 1).some((m: any) => m.role === "assistant" && String(m.content ?? "").startsWith("reply-"))
+    );
+  }, timeoutMs);
+}
 
 function teardown(h: Homes): void {
   for (const dir of [h.home, h.wsA, h.wsB]) rmSync(dir, { recursive: true, force: true });
@@ -176,16 +204,18 @@ const homesA = freshHomes("fallback");
   await wait(1500);
   for (const marker of MARKERS) {
     run.proc.terminal!.write(`${promptFor(marker)}\r`);
-    await wait(1100);
+    await waitTurnEnd(homesA.home, `MARKER-${marker}`);
   }
   const clean = stripAnsi(run.output);
+  if (process.env.SHOW_OUT) console.log("PHASE A CLEAN TAIL:", clean.slice(-2500));
   run.proc.terminal!.write("/quit\r");
   await run.proc.exited;
 
   const record = newestRecord(homesA.home);
-  const recordText = (record?.messages ?? []).map((m: any) => String(m.content ?? "")).join("\n");
+  const recordText = msgsText(record);
+  const recordEntries = entriesText(record);
 
-  check("phase A: compaction fired", clean.includes("Context compaction"), `(notes: ${(clean.match(/Context compaction/g) ?? []).length})`);
+  check("phase A: compaction fired", recordEntries.includes("Context compaction"), `(notes: ${(recordEntries.match(/Context compaction/g) ?? []).length})`);
   check(
     "phase A: the dead summarizer is asked once per turn, not once per step",
     summaryReqs <= MARKERS.length,
@@ -214,8 +244,8 @@ const homesA = freshHomes("fallback");
   // The chat note tells the user about both measurements and the failure.
   check(
     "phase A: the report labels its numbers and names the failure",
-    /request tokens -> ~[\d,]+ estimated tokens kept/.test(clean) &&
-      clean.includes("summary failed"),
+    /request tokens -> ~[\d,]+ estimated tokens kept/.test(recordEntries) &&
+      recordEntries.includes("summary failed"),
   );
 }
 
@@ -228,34 +258,35 @@ const homesA = freshHomes("fallback");
   await wait(1500);
   for (const marker of ["ONE", "TWO", "THREE", "FOUR"]) {
     run.proc.terminal!.write(`${promptFor(marker, 60)}\r`);
-    await wait(1200);
+    await waitTurnEnd(homesA.home, `MARKER-${marker}`);
   }
   chatBodies = [];
   run.proc.terminal!.write("/compact\r");
-  await wait(2500);
+  await waitUntil(() => entriesText(newestRecord(homesA.home)).includes("Compaction complete"));
   run.proc.terminal!.write("still all there?\r");
-  await wait(1600);
+  await waitTurnEnd(homesA.home, "still all there?");
   const afterManual = wire();
   check(
     "phase B: a failed summary does not delete turns that still fit",
     afterManual.includes("MARKER-ONE") && afterManual.includes("MARKER-FOUR"),
     `(turns in the request: ${seen(afterManual)}/4)`,
   );
+  const manualEntries = entriesText(newestRecord(homesA.home));
   check(
     "phase B: the failed summary is still reported in chat",
-    stripAnsi(run.output).includes("summary failed"),
-    `(mentions: compaction=${stripAnsi(run.output).includes("Compaction complete")} ` +
-      `busy=${stripAnsi(run.output).includes("Wait for the current reply")})`,
+    manualEntries.includes("summary failed"),
+    `(mentions: compaction=${manualEntries.includes("Compaction complete")} ` +
+      `busy=${manualEntries.includes("Wait for the current reply")})`,
   );
 
   // Push the window genuinely over budget: now the cut happens, with a note.
   for (const marker of ["FIVE", "SIX", "SEVEN", "EIGHT", "NINE"]) {
     run.proc.terminal!.write(`${promptFor(marker, 90)}\r`);
-    await wait(1800);
+    await waitTurnEnd(homesA.home, `MARKER-${marker}`);
   }
   chatBodies = [];
   run.proc.terminal!.write("and now?\r");
-  await wait(1600);
+  await waitTurnEnd(homesA.home, "and now?");
   const afterCut = wire();
   check(
     "phase B: an over-budget window still gets cut",
@@ -269,11 +300,12 @@ const homesA = freshHomes("fallback");
   // would blur a wire-level assertion. The snapshot is the window as it stood
   // when the cut happened, so the honest claim is "more turns came back, and
   // the earliest one is among them".
-  const msgsText = (record: any): string =>
-    (record?.messages ?? []).map((m: any) => String(m.content ?? "")).join("\n");
   const beforeRestore = seen(msgsText(newestRecord(homesA.home)));
   run.proc.terminal!.write("/compact restore\r");
-  await wait(1200);
+  await waitUntil(() => {
+    const rec = newestRecord(homesA.home);
+    return entriesText(rec).includes("restored from the pre-compaction snapshot") && msgsText(rec).includes("MARKER-ONE");
+  });
   const restoredRecord = newestRecord(homesA.home);
   const restoredText = msgsText(restoredRecord);
   check(
@@ -283,8 +315,9 @@ const homesA = freshHomes("fallback");
   );
   check(
     "phase B: the restore is reported in chat",
-    stripAnsi(run.output).includes("restored from the pre-compaction snapshot"),
+    entriesText(restoredRecord).includes("restored from the pre-compaction snapshot"),
   );
+  if (process.env.SHOW_OUT) console.log("PHASE B KEY LINES:", stripAnsi(run.output).split("\n").filter((l) => /restored|Cannot restore|Queued|Compaction|summary failed|and now|Context compaction/.test(l)).join("\n"));
   run.proc.terminal!.write("/quit\r");
   await run.proc.exited;
 }
@@ -300,9 +333,8 @@ const homesC = freshHomes("summarized");
   await wait(1500);
   for (const marker of MARKERS) {
     run.proc.terminal!.write(`${promptFor(marker)}\r`);
-    await wait(1100);
+    await waitTurnEnd(homesC.home, `MARKER-${marker}`);
   }
-  const clean = stripAnsi(run.output);
   check(
     "phase C: a working summarizer is still sent a bounded transcript",
     summaryReqs > 0 && summaryTranscriptChars.every((n) => n <= 4_300),
@@ -312,7 +344,7 @@ const homesC = freshHomes("summarized");
   await run.proc.exited;
 
   const record = newestRecord(homesC.home);
-  const recordText = (record?.messages ?? []).map((m: any) => String(m.content ?? "")).join("\n");
+  const recordText = msgsText(record);
   check(
     "phase C: notes replace the older turns instead of a loss note",
     recordText.includes("Earlier conversation summary") && !recordText.includes("Context compaction note:"),
@@ -322,11 +354,10 @@ const homesC = freshHomes("summarized");
   // `--resume last` in a folder that has no tab layout of its own.
   chatBodies = [];
   const resumed = spawn(homesC.wsB, homesC.home, ["--resume", "last"]);
-  await wait(2200);
-  const resumeClean = stripAnsi(resumed.output);
-  check("phase C: resume last finds the session", resumeClean.includes("Resumed session"));
+  await waitUntil(() => stripAnsi(resumed.output).includes("Resumed session"));
+  check("phase C: resume last finds the session", stripAnsi(resumed.output).includes("Resumed session"));
   resumed.proc.terminal!.write("what did we do so far\r");
-  await wait(1600);
+  await waitTurnEnd(homesC.home, "what did we do so far");
   check(
     "phase C: the resumed session still gets its handoff notes",
     wire().includes("Earlier conversation summary"),

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./api";
-import type { AgentMode, CucodeMode } from "./mode";
+import { normalizeCucodeMode, type AgentMode, type CucodeMode } from "./mode";
 import type { Entry, SuggestionItem, SuggestionPopupState } from "./ui";
 
 export type { Entry };
@@ -279,7 +279,7 @@ function parseSessionRecord(parsed: Partial<SessionRecord>): SessionRecord | nul
     queue: Array.isArray(parsed.queue) ? parsed.queue : [],
     titleState: readTitleState(parsed.titleState),
     mode: parsed.mode === "plan" ? "plan" : "build",
-    cucodeMode: parsed.cucodeMode === "chat" ? "chat" : "code",
+    cucodeMode: normalizeCucodeMode(parsed.cucodeMode),
     persona: typeof parsed.persona === "string" ? parsed.persona : null,
     suggestions: readSuggestions(parsed.suggestions),
   };
@@ -339,7 +339,7 @@ function readSuggestions(raw: unknown): SuggestionPopupState | null | undefined 
  * split carry no mode and read as code.
  */
 export function sessionsForMode(records: SessionRecord[], mode: CucodeMode): SessionRecord[] {
-  return records.filter((record) => (record.cucodeMode === "chat" ? "chat" : "code") === mode);
+  return records.filter((record) => (record.cucodeMode ?? "code") === mode);
 }
 
 export function findSessions(query: string, sessions: SessionRecord[]): SessionRecord[] {
@@ -376,7 +376,7 @@ const TABS_FILE = join(process.env.CUCODE_HOME || homedir(), ".cucode", "tabs.js
 export function tabLayoutKey(cwd: string, mode: CucodeMode = "code"): string {
   const resolved = resolve(cwd);
   const folded = process.platform === "win32" ? resolved.toLowerCase() : resolved;
-  return mode === "chat" ? `${folded}|chat` : folded;
+  return mode === "code" ? folded : `${folded}|${mode}`;
 }
 
 function readAllTabLayouts(): Record<string, TabLayout> {

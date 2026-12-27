@@ -17,6 +17,7 @@ import { config } from "./config";
 import { activeStore, folderStore, globalStore, personaStore, setActiveStore, type MemoryStore } from "./memory";
 import type { CucodeMode } from "./mode";
 import type { PersonaProfile } from "./personas";
+import { surfaceFor } from "./surfaces";
 
 export type { MemoryStore, MemoryStoreScope } from "./memory";
 
@@ -41,7 +42,10 @@ export function applyMemoryStore(
   persona: PersonaProfile | null,
   cwd = process.cwd(),
 ): MemoryStore {
-  const store = mode === "chat" ? chatMemoryStore(persona, cwd) : codeMemoryStore(cwd);
+  const surface = surfaceFor(mode);
+  const store = surface?.memoryStore
+    ? surface.memoryStore(persona, cwd)
+    : codeMemoryStore(cwd);
   setActiveStore(store);
   return store;
 }

@@ -1,5 +1,5 @@
 import { recoverQueuedMessage } from "./dispatch";
-import { applySavedSettingsPrompt, applySystemPrompt, memorySavedThisSession, state, syncMemoryStore, tabs } from "./sessions";
+import { applySavedSettingsPrompt, applySystemPrompt, memorySavedThisSession, precomputePromptBlocks, state, syncMemoryStore, tabs } from "./sessions";
 import { selection } from "./input";
 // (phase 7) moved to input.ts:
 // The ESC config menu: editable field tables (agents, MCP servers, skills,
@@ -32,13 +32,15 @@ import { DEBUG_CHANNEL_HINTS } from "./helptext";
 import { Key } from "./keys";
 import { McpConnection, McpServerConfig, McpTool, closeMcpConnection, connectMcpServer, mcpEndpoint, mcpToolDefinitions } from "./mcp";
 import { MEMORY_KINDS, MemoryRow, addMemory, deleteMemory, listMemories, setPinned, updateMemory } from "./memory";
-import { cols, drawNow, rows } from "./render";
+import { cols, drawNow, requestRender, rows } from "./render";
 import { discoverSkills, skillRoots } from "./skills";
 import { startDeferredStartupDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
 import { normalizeProviderProfiles, selectProviderProfile, type ProviderProfile, type ProviderServerProfile } from "./providerProfiles";
 import { setAmbiguousWide, stripControls } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
-import type { AgentMode, CucodeMode } from "./mode";
+import { normalizeCucodeMode, type AgentMode, type CucodeMode } from "./mode";
+import { pluginConfigFields, pluginToolDefinitions, surfaceFor } from "./surfaces";
+import { pluginMenuFields, reloadPlugins } from "./plugins";
 import { MemoryManagerState, MenuField, McpFormState, McpFormValues, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
@@ -73,10 +75,10 @@ export function allToolDefinitions(
   mode: AgentMode = "build",
   cucodeMode: CucodeMode = "code",
 ): ToolDefinition[] {
-  // Chat mode is deliberately tool-free, including MCP tools. The model gets
-  // only its persona prompt and the persona-scoped memory block.
-  if (cucodeMode === "chat") return [];
-  return [...enabledToolDefinitions(config, mode), ...mcpToolDefs()];
+  const surface = surfaceFor(cucodeMode);
+  if (surface?.toolPolicy === "none") return [];
+  const base = surface?.tools ? surface.tools(config) : enabledToolDefinitions(config, mode);
+  return [...base, ...pluginToolDefinitions(cucodeMode), ...mcpToolDefs()];
 }
 
 /**
@@ -934,6 +936,32 @@ export function skillMenuFields(): MenuField[] {
   }
   return fields;
 }
+/** A plugin's static menu row keeps the value it captured at activation; read
+ *  the live config value when the menu opens, so a reload or env override is
+ *  what the row shows (and what Enter saves back). */
+function refreshPluginConfigField(field: MenuField): MenuField {
+  const value = (key: MenuField["key"]): string | undefined => {
+    switch (key) {
+      case "compactTriggerPercent":
+        return String(config.compactTriggerPercent);
+      case "compactKeepTokens":
+        return String(config.compactKeepTokens);
+      case "compactInstructions":
+        return config.compactInstructions;
+      case "compactShowSummary":
+        return config.compactShowSummary ? "on" : "off";
+      case "chatMemoryPolicy":
+        return config.chatMemoryPolicy;
+      case "chatShowReasoning":
+        return config.chatShowReasoning ? "show" : "hide";
+      default:
+        return undefined;
+    }
+  };
+  const live = value(field.key);
+  return live === undefined ? field : { ...field, value: live };
+}
+
 export function openMenu(): void {
   if (updateCheck.status === "failed") startUpdateCheck();
   // The MCP tab always starts on the server list, wherever it was left.
@@ -1100,41 +1128,6 @@ export function openMenu(): void {
         ],
       },
       {
-        name: "Compaction",
-        fields: [
-          {
-            key: "compactTriggerPercent",
-            label: "Compact trigger",
-            value: String(config.compactTriggerPercent),
-            numeric: { min: 1, max: 100 },
-            hint:
-              "When compaction summarizes older turns away: it fires at exactly this " +
-              "percent of the context window, at any window size (1-100). Only a reply " +
-              "reserve too tight for the percent moves the edge.",
-          },
-          {
-            key: "compactKeepTokens",
-            label: "Compact keep",
-            value: String(config.compactKeepTokens),
-            numeric: { min: 256, max: 1_000_000, step: 256 },
-            hint: "How many tokens of the newest conversation are kept verbatim when a compaction runs. Everything older becomes the summary.",
-          },
-          {
-            key: "compactInstructions",
-            label: "Compact instr",
-            value: config.compactInstructions,
-            hint: "Guidance for the summarizer: what the compacted recap must preserve (task direction, decisions, paths, commands, facts).",
-          },
-          {
-            key: "compactShowSummary",
-            label: "Show summary",
-            value: config.compactShowSummary ? "on" : "off",
-            cycle: ["on", "off"],
-            hint: "on: after a compaction the generated summary itself lands in the chat as a collapsible box, so you can audit what the model now remembers. The model receives the summary either way; off shows only the token-count notice.",
-          },
-        ],
-      },
-      {
         name: "Memory",
         fields: [
           {
@@ -1159,13 +1152,6 @@ export function openMenu(): void {
             hint: "Character budget for the injected memory block. Oldest unpinned memories are dropped first when it overflows.",
           },
           {
-            key: "chatMemoryPolicy",
-            label: "Chat memory",
-            value: config.chatMemoryPolicy,
-            cycle: ["prompts", "both", "off"],
-            hint: "What chat mode auto-saves into the persona's namespace: prompts saves substantive user prompts only; both also saves substantive assistant replies; off saves neither.",
-          },
-          {
             key: "memoryManage",
             label: "Records",
             value: "manage…",
@@ -1185,6 +1171,10 @@ export function openMenu(): void {
       {
         name: "MCP",
         fields: mcpMenuFields(),
+      },
+      {
+        name: "Plugins",
+        fields: pluginMenuFields(process.cwd()),
       },
       {
         name: "Debug",
@@ -1304,13 +1294,6 @@ export function openMenu(): void {
             hint: "show: the model's thinking appears as collapsible blocks in the transcript. hide: only the answer is shown.",
           },
           {
-            key: "chatShowReasoning",
-            label: "Show thinking in chat",
-            value: config.chatShowReasoning ? "show" : "hide",
-            cycle: ["show", "hide"],
-            hint: "Chat mode's own knob, and it starts hidden: a persona answers as a person, so a thinking block above the reply hands the AI mask straight back. The row above only ever moves the coding agent's transcript.",
-          },
-          {
             key: "thinkingLevel",
             label: "Thinking level",
             value: config.thinkingLevel,
@@ -1368,6 +1351,12 @@ export function openMenu(): void {
     index: 0,
     notice: "",
   };
+  for (const record of pluginConfigFields()) {
+    const field = refreshPluginConfigField(record.field);
+    const group = state.menu.groups.find((g) => g.name === record.group);
+    if (group) group.fields.push(field);
+    else state.menu.groups.push({ name: record.group, fields: [field] });
+  }
   drawNow();
 }
 export function currentField(): MenuField | undefined {
@@ -1825,9 +1814,21 @@ export function saveMenu(): void {
     }
   }
   const maxContext = Number(get("maxContext").trim());
-  const compactTrigger = Number(get("compactTriggerPercent").trim());
-  const compactKeep = Number(get("compactKeepTokens").trim());
-  const compactInstructions = get("compactInstructions").trim();
+  const hasCompactFields = allFields.some((field) => field.key === "compactTriggerPercent");
+  const compactTrigger = hasCompactFields
+    ? Number(get("compactTriggerPercent").trim())
+    : config.compactTriggerPercent;
+  const compactKeep = hasCompactFields
+    ? Number(get("compactKeepTokens").trim())
+    : config.compactKeepTokens;
+  const compactInstructions = hasCompactFields
+    ? get("compactInstructions").trim()
+    : config.compactInstructions;
+  const showSummaryValue = hasCompactFields
+    ? get("compactShowSummary").trim().toLowerCase()
+    : config.compactShowSummary
+      ? "on"
+      : "off";
 
   if (!providerUrl) {
     menu.notice = "Provider URL is required.";
@@ -1871,26 +1872,27 @@ export function saveMenu(): void {
   }
   // Same normalization as /nick: single-spaced, empty means the default label.
   const userNick = get("userNick").replace(/\s+/g, " ").trim();
-  if (!Number.isInteger(compactTrigger) || compactTrigger < 1 || compactTrigger > 100) {
-    menu.notice = "Compact trigger must be an integer from 1 to 100.";
-    drawNow();
-    return;
-  }
-  if (!Number.isInteger(compactKeep) || compactKeep < 1) {
-    menu.notice = "Compact keep must be a positive integer.";
-    drawNow();
-    return;
-  }
-  if (!compactInstructions) {
-    menu.notice = "Compact instructions are required.";
-    drawNow();
-    return;
-  }
-  const showSummaryValue = get("compactShowSummary").trim().toLowerCase();
-  if (showSummaryValue !== "on" && showSummaryValue !== "off") {
-    menu.notice = "Show summary must be 'on' or 'off'.";
-    drawNow();
-    return;
+  if (hasCompactFields) {
+    if (!Number.isInteger(compactTrigger) || compactTrigger < 1 || compactTrigger > 100) {
+      menu.notice = "Compact trigger must be an integer from 1 to 100.";
+      drawNow();
+      return;
+    }
+    if (!Number.isInteger(compactKeep) || compactKeep < 1) {
+      menu.notice = "Compact keep must be a positive integer.";
+      drawNow();
+      return;
+    }
+    if (!compactInstructions) {
+      menu.notice = "Compact instructions are required.";
+      drawNow();
+      return;
+    }
+    if (showSummaryValue !== "on" && showSummaryValue !== "off") {
+      menu.notice = "Show summary must be 'on' or 'off'.";
+      drawNow();
+      return;
+    }
   }
   const memoryValue = get("memoryEnabled").trim().toLowerCase();
   const memoryScopeValue = get("memoryScope").trim().toLowerCase();
@@ -1912,8 +1914,12 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
-  const chatMemoryPolicyValue = get("chatMemoryPolicy").trim().toLowerCase();
+  const hasChatMemoryField = allFields.some((field) => field.key === "chatMemoryPolicy");
+  const chatMemoryPolicyValue = hasChatMemoryField
+    ? get("chatMemoryPolicy").trim().toLowerCase()
+    : config.chatMemoryPolicy;
   if (
+    hasChatMemoryField &&
     chatMemoryPolicyValue !== "prompts" &&
     chatMemoryPolicyValue !== "both" &&
     chatMemoryPolicyValue !== "off"
@@ -2050,8 +2056,13 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
-  const chatThinkValue = get("chatShowReasoning").trim().toLowerCase();
-  if (chatThinkValue !== "show" && chatThinkValue !== "hide") {
+  const hasChatThinkField = allFields.some((field) => field.key === "chatShowReasoning");
+  const chatThinkValue = hasChatThinkField
+    ? get("chatShowReasoning").trim().toLowerCase()
+    : config.chatShowReasoning
+      ? "show"
+      : "hide";
+  if (hasChatThinkField && chatThinkValue !== "show" && chatThinkValue !== "hide") {
     menu.notice = "Show thinking in chat must be 'show' or 'hide'.";
     drawNow();
     return;
@@ -2110,6 +2121,20 @@ export function saveMenu(): void {
     if (value === "off") toolStates[field.label] = false;
     else if (config.toolStates[field.label] === false) toolStates[field.label] = true;
   }
+  // Plugin rows share the pluginState key; `payload` carries the plugin id
+  // while the label stays a readable plugin name. Rebuild the whole map so a
+  // plugin folder removed from disk falls out instead of lingering disabled.
+  const pluginStates: Record<string, boolean> = {};
+  for (const field of allFields) {
+    if (field.key !== "pluginState" || field.readonly || !field.payload) continue;
+    const value = field.value.trim().toLowerCase();
+    if (value !== "on" && value !== "off") {
+      menu.notice = `Plugin "${field.label}" must be on or off.`;
+      drawNow();
+      return;
+    }
+    pluginStates[field.payload] = value === "on";
+  }
   const scopeValue = get("settingsScope").trim().toLowerCase();
   if (scopeValue !== "global" && scopeValue !== "local") {
     menu.notice = "Save location must be 'global' or 'local'.";
@@ -2165,10 +2190,12 @@ export function saveMenu(): void {
   config.shell = shellValue;
   config.systemPrompt = systemPrompt;
   config.userNick = userNick;
-  config.compactTriggerPercent = compactTrigger;
-  config.compactKeepTokens = compactKeep;
-  config.compactInstructions = compactInstructions;
-  config.compactShowSummary = showSummaryValue === "on";
+  if (hasCompactFields) {
+    config.compactTriggerPercent = compactTrigger;
+    config.compactKeepTokens = compactKeep;
+    config.compactInstructions = compactInstructions;
+    config.compactShowSummary = showSummaryValue === "on";
+  }
   config.memoryEnabled = memoryValue === "on";
   config.memoryScope = memoryScopeValue === "global" ? "global" : "local";
   config.memoryMaxChars = memoryMaxChars;
@@ -2205,6 +2232,7 @@ export function saveMenu(): void {
   config.skillStates = skillStates;
   const toolsWereOff = disabledToolNames(config);
   config.toolStates = toolStates;
+  config.pluginStates = pluginStates;
   config.settingsScope = scopeValue as ConfigScope;
   const savedTo = saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
@@ -2238,6 +2266,21 @@ export function saveMenu(): void {
     else closeMcpOne(entry.name);
   }
   if (mcpToggles.size) saveConfig(config);
+  // Plugin switches can add or remove surfaces, commands, tools, hooks and
+  // prompt sections: reload the registry, then rebuild prompts and normalize
+  // mode ids that pointed at a surface this save just removed.
+  void reloadPlugins(process.cwd())
+    .then(() => {
+      const blocks = precomputePromptBlocks();
+      for (const tab of tabs) {
+        tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
+        applySystemPrompt(tab, true, blocks);
+        tab.tokensUsed = estimateContextTokens(tab.messages);
+      }
+      state.cucodeMode = normalizeCucodeMode(state.cucodeMode);
+      requestRender();
+    })
+    .catch((error) => info(`Plugin reload failed: ${(error as Error).message}`));
 }
 export function handleMenuKey(key: Key): void {
   const menu = state.menu;

@@ -13,7 +13,10 @@ import {
   previewScale,
 } from "./graphics";
 import type { Config, DiffMode } from "./config";
+import type { AppState } from "./main";
 import { modeIndicator, reasoningVisibleFor, type AgentMode, type CucodeMode } from "./mode";
+import { pluginStatusSegmentTexts, startScreenSurfaces, surfaceFor } from "./surfaces";
+import "./plugins";
 import { ARCHETYPES, archetypeById, type PersonaPickState, type PersonaWizardState } from "./personas";
 import type { DiffRow } from "./diff";
 
@@ -167,6 +170,7 @@ export type MenuFieldKey =
   | "skillsDir"
   | "skillState"
   | "toolState"
+  | "pluginState"
   | "settingsScope"
   | "settingsFile"
   | "about";
@@ -503,8 +507,14 @@ export interface TranscriptView {
 
 /** The view for a screen state, shared by the TUI, the shell smoke and tests. */
 export function transcriptViewFor(state: ScreenState): TranscriptView {
+  const mode = state.cucodeMode ?? "code";
+  const surface = surfaceFor(mode);
+  if (surface?.transcript) {
+    const view = surface.transcript(state as unknown as AppState, state.config);
+    return { assistantName: view.assistantName || "cucode", showReasoning: view.showReasoning };
+  }
   return transcriptView(
-    state.cucodeMode ?? "code",
+    mode,
     state.persona ?? null,
     state.config.showReasoning,
     state.config.chatShowReasoning === true,
@@ -518,7 +528,8 @@ export function transcriptView(
   showReasoning: boolean,
   chatShowReasoning: boolean,
 ): TranscriptView {
-  const name = mode === "chat" ? (persona ?? "").trim() : "";
+  const surface = surfaceFor(mode);
+  const name = surface?.chatMode ? (persona ?? "").trim() : "";
   return {
     assistantName: name || "cucode",
     showReasoning: reasoningVisibleFor(mode, showReasoning, chatShowReasoning),
@@ -1975,16 +1986,15 @@ export function statusSegments(state: ScreenState): {
   shell: string;
   mode: string;
 } {
-  const chat = state.cucodeMode === "chat";
+  const surface = surfaceFor(state.cucodeMode ?? "code");
+  const custom = surface?.status?.(state as unknown as AppState, state.config);
+  const chat = surface?.chatMode ?? false;
   return {
     speed: speedSegmentText(state),
     ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
-    // A persona's thinking is not a channel the user is talking to, so chat
-    // mode drops the readout rather than advertising "think high" above an
-    // answer that was never meant to look machine-made.
-    thinking: chat ? "" : `think ${state.config.thinkingLevel}`,
-    shell: chat ? "no tools" : state.config.shell === "bash" ? "bash (git)" : "pwsh",
-    mode: chat ? `CHAT ${state.persona || "persona"}` : modeIndicator(state.mode ?? "build"),
+    thinking: custom?.thinking ?? (chat ? "" : `think ${state.config.thinkingLevel}`),
+    shell: custom?.shell ?? (chat ? "no tools" : state.config.shell === "bash" ? "bash (git)" : "pwsh"),
+    mode: custom?.mode ?? (chat ? `CHAT ${state.persona || "persona"}` : modeIndicator(state.mode ?? "build")),
   };
 }
 
@@ -2225,12 +2235,12 @@ function renderStatus(
 ): string {
   const { speed, ctx, thinking, shell, mode: modeText } = segs ?? statusSegments(state);
   const agentMode = state.mode ?? "build";
-  const chat = state.cucodeMode === "chat";
+  const surface = surfaceFor(state.cucodeMode ?? "code");
   // Distinct indicator per mode: cyan bold for plan (read-only), green bold
-  // for build (read-write), and magenta for persona chat. The trailing 90m
-  // keeps the separators dim after the colored text resets.
-  const modeStyled = chat
-    ? `\x1b[35;1m${modeText}${RESET}\x1b[90m`
+  // for build (read-write), and the surface's own colour when a plugin owns
+  // the mode segment. The trailing 90m keeps separators dim after reset.
+  const modeStyled = surface?.modeColor
+    ? `${surface.modeColor}${modeText}${RESET}\x1b[90m`
     : agentMode === "plan"
       ? `\x1b[36;1m${modeText}${RESET}\x1b[90m`
       : `\x1b[32;1m${modeText}${RESET}\x1b[90m`;
@@ -2252,10 +2262,11 @@ function renderStatus(
   // readout) leaves the row alone rather than printing a bare " · ". The think
   // segment wears its level colour (auto is bright white) and restores the dim
   // gray after its reset so the separators that follow stay quiet.
-  const plainParts = [speed, ctx, thinking, shell, modeText, activity].filter((part) => part !== "");
+  const pluginParts = pluginStatusSegmentTexts(state as unknown as AppState, state.config);
+  const plainParts = [speed, ctx, thinking, shell, modeText, ...pluginParts, activity].filter((part) => part !== "");
   const thinkingStyled =
     thinking !== "" ? `${thinkingLevelColor(state.config.thinkingLevel)}${thinking}${RESET}\x1b[90m` : "";
-  const styledParts = [speed, ctx, thinkingStyled, shell, modeStyled, activityStyled].filter(
+  const styledParts = [speed, ctx, thinkingStyled, shell, modeStyled, ...pluginParts, activityStyled].filter(
     (part) => part !== "",
   );
   const base = `${plainParts.join("  ·  ")}${scroll}${queue}`;
@@ -3712,17 +3723,19 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
     hints = [panelRow("↑↓ select · Enter confirm · Esc back to modes", "\x1b[38;5;251m")];
     compactPanel = [title, ...choiceRows.slice(0, 6), hints[0]];
   } else {
+    const surfaces = startScreenSurfaces();
     title = panelRow("choose a mode", START_TITLE);
-    descriptions = [
-      panelRow("Code mode · files, shell, and tools"),
-      panelRow("Chat mode · tool-free persona conversation"),
-    ];
-    choiceRows = [
-      optionRow(0, "Code mode", "", selected === 0),
-      optionRow(1, "Chat mode", "", selected === 1),
-    ];
+    descriptions = surfaces.map((surface) =>
+      panelRow(`${surface.label} · ${surface.description}`),
+    );
+    choiceRows = surfaces.map((surface, index) =>
+      optionRow(index, surface.label, "", selected === index),
+    );
     hints = [
-      panelRow("↑↓ select · 1/2 choose · Enter confirm", "\x1b[38;5;251m"),
+      panelRow(
+        `↑↓ select · ${surfaces.length > 2 ? "1-9" : "1/2"} choose · Enter confirm`,
+        "\x1b[38;5;251m",
+      ),
       panelRow("Type a message and Enter to enter code mode", "\x1b[38;5;251m"),
     ];
     compactPanel = [title, ...choiceRows, hints[0]];
@@ -4354,16 +4367,16 @@ export function renderScreen(state: ScreenState): {
       entryIndex: -1,
       shellPick: true,
     });
-    // The mode indicator is a button. In code it flips plan/build; in chat the
-    // plan/build distinction does not exist, so the same click opens the
-    // persona chooser, drawn in the start window's own style.
+    // The mode indicator is a button. A surface that owns the segment says what
+    // clicking it does: flip plan/build, or open the persona chooser.
+    const surface = surfaceFor(state.cucodeMode ?? "code");
     clickRegions.push({
       start: row,
       end: row,
       xStart: modeSpan.start,
       xEnd: modeSpan.start + modeSpan.width,
       entryIndex: -1,
-      ...(state.cucodeMode === "chat" ? { personaToggle: true } : { modeToggle: true }),
+      ...(surface?.statusClick === "persona" ? { personaToggle: true } : { modeToggle: true }),
     });
   }
 

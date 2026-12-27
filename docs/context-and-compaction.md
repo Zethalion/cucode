@@ -43,6 +43,10 @@ hidden because a persona's answer is meant to read like a person's.
 ## Automatic compaction
 
 Automatic compaction fires once the estimated context passes the **trigger**.
+
+Compaction is owned by the built-in `context-compaction` plugin: its service,
+`/compact`, `/compactcfg` and the config menu's Compaction rows all vanish when
+the plugin is disabled (see [Plugins](plugins.md)).
 With the shipped defaults the trigger is exactly `compactTriggerPercent`% (80)
 of `maxContext`, at any window size: a 524k window compacts at 419,430 tokens
 and really does leave the configured 20% of headroom over. The one thing that
@@ -50,7 +54,10 @@ can move the edge is `contextReserve` — the reply budget is always held back,
 so on a window where the percent would leave less than that, the reserve sets
 the edge instead. An absolute `compactTriggerTokens` pin (> 0, e.g. a model
 profile pinning a measured quantization wall) replaces the percent rule
-entirely. When the fire point is passed, cucode summarizes the older turns
+entirely. The gate is checked before each provider request and again at turn
+end, so a final answer that pushes the context past the trigger is compacted
+immediately instead of waiting for the next prompt. When the fire point is
+passed, cucode summarizes the older turns
 and keeps the most recent `compactKeepTokens` tokens. The transcript the
 summarizer is sent is capped so that request fits the very window being
 compacted for (the trigger in tokens, at roughly four characters each): its
@@ -87,6 +94,13 @@ Before a compaction cuts, the session is copied to
 reads back, because the transcript log keeps the visible rows of a compacted
 conversation while the model's own history is gone, and a resume would
 otherwise write the shrunken window as the permanent session.
+
+The summarizer request is bounded in shape, not in wall-clock time: thinking is
+disabled for it and its reasoning channel is capped, but there is no timeout
+aborting a slow summarizer. A manual abort or provider refusal lands in the
+no-summary fallback cut below, so compaction still shrinks the context below
+the trigger instead of leaving the session stuck at the fire point with no
+compaction report.
 
 If the summarization call fails, compaction no longer deletes on its own
 authority. The cut is bounded by the larger of the trigger and

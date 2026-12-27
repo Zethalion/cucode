@@ -3,9 +3,9 @@
 // from main.ts in phase 9 of the main-split refactor, verbatim; every
 // write lands on AppState or moves with the zone, so there are no seams.
 
-import { compactMessages, compactionReport, compactionTriggerTokens, contextTokensGuard } from "./compact";
 import { isShellNotice, parseFileReferences } from "./dispatch";
 import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
+import { invokePluginHook, pluginCompaction, surfaceFor } from "./surfaces";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import type { ToolCall } from "./api";
 import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
@@ -139,29 +139,7 @@ export function submitPrompt(text: string, st: AppState = state): void {
   const userMessage: ChatMessage = { role: "user", content };
   st.messages.push(userMessage);
   const attachmentPaths = refs.map((ref) => ref.path);
-  if (
-    st.cucodeMode === "chat" &&
-    st.persona &&
-    config.chatMemoryPolicy !== "off" &&
-    chatPromptShouldBeRemembered(text, attachmentPaths.length)
-  ) {
-    // Chat has no remember tool, so the internal memory is written directly
-    // into this persona's namespace. It is injected on a later session, not
-    // added to the already-frozen prompt of the turn currently running.
-    const scope = personaMemoryScope(st.persona);
-    try {
-      const saved = addMemory({
-        content: chatMemoryContent(text, attachmentPaths),
-        kind: "note",
-        title: "chat",
-        source: scope,
-        persona: scope,
-      });
-      memorySavedThisSession(st, saved, false);
-    } catch {
-      // A memory write must never prevent the conversation from continuing.
-    }
-  }
+  invokePluginHook("promptSubmit", { state: st, text, attachmentPaths });
   drawNow();
   scheduleSaveCurrentSession(st);
   if (attachedImages.length && config.imageVision) {
@@ -737,6 +715,58 @@ export async function runTurn(st: AppState = state): Promise<void> {
     drawNow();
   };
 
+  /** Automatic compaction gate: fires when the guarded context passes the
+   * trigger, once per turn (a failed summarizer is not retried per step).
+   * Used before each provider request and again at turn end, because a final
+   * answer can push the context past the trigger with no request following it. */
+  const autoCompact = async (signal?: AbortSignal): Promise<void> => {
+    const compaction = pluginCompaction();
+    if (!compaction || st.compactFailedAt || st.compacting) return;
+    const triggerTokens = compaction.triggerTokens(config);
+    if (compaction.contextTokensGuard(st) <= triggerTokens) return;
+    const before = compaction.contextTokensGuard(st);
+    saveCompactSnapshot(st);
+    const surface = surfaceFor(st.cucodeMode);
+    st.compacting = true;
+    try {
+      const outcome = await compaction.compactMessages(
+        st.messages,
+        config,
+        surface?.chatMode ?? false,
+        st.persona ?? undefined,
+        surface?.compaction?.(st, config),
+        signal,
+      );
+      st.messages = outcome.messages;
+      st.enginePrompt = undefined;
+      if (outcome.failure) st.compactFailedAt = Date.now();
+      memoryReinjectAfterCompact(st);
+      st.tokensUsed = estimateContextTokens(st.messages);
+      logAction("compact_triggered", {
+        before,
+        after: st.tokensUsed,
+        triggerTokens,
+        dropped: outcome.dropped,
+        failure: outcome.failure || undefined,
+      });
+      debugCall(config, "compaction", "triggered", {
+        before,
+        after: st.tokensUsed,
+        triggerTokens,
+        dropped: outcome.dropped,
+      });
+      showCompactionSummary(st, outcome.summary);
+      invokePluginHook("compaction", { state: st, outcome });
+      chatNote(compaction.report(before, st.tokensUsed, outcome));
+    } catch (error) {
+      const message = (error as Error)?.message || String(error);
+      logAction("compact_error", { message });
+      debugCall(config, "compaction", "error", { message });
+    } finally {
+      st.compacting = false;
+    }
+  };
+
   st.streaming = true;
   // Deferred startup detection runs only at the very start of the conversation,
   // in front of the first message sent to the provider. It is not run at turn
@@ -765,6 +795,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
     messages: st.messages.length,
     tokens: estimateContextTokens(st.messages),
   });
+  invokePluginHook("turnStart", { state: st, mode: st.mode, cucodeMode: st.cucodeMode });
 
   const controller = new AbortController();
   st.abort = controller;
@@ -779,37 +810,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
     // maxSteps 0 means unlimited: the loop only ends when the model stops
     // calling tools, the context guardrails bite, or the user interrupts.
     while (config.maxSteps <= 0 || steps < config.maxSteps) {
-      const triggerTokens = compactionTriggerTokens(config);
-      if (contextTokensGuard(st) > triggerTokens && !st.compactFailedAt) {
-        const before = contextTokensGuard(st);
-        saveCompactSnapshot(st);
-        const outcome = await compactMessages(
-          st.messages,
-          config,
-          st.cucodeMode === "chat",
-          st.persona ?? undefined,
-        );
-        st.messages = outcome.messages;
-        st.enginePrompt = undefined;
-        if (outcome.failure) st.compactFailedAt = Date.now();
-        memoryReinjectAfterCompact(st);
-        st.tokensUsed = estimateContextTokens(st.messages);
-        logAction("compact_triggered", {
-          before,
-          after: st.tokensUsed,
-          triggerTokens,
-          dropped: outcome.dropped,
-          failure: outcome.failure || undefined,
-        });
-        debugCall(config, "compaction", "triggered", {
-          before,
-          after: st.tokensUsed,
-          triggerTokens,
-          dropped: outcome.dropped,
-        });
-        showCompactionSummary(st, outcome.summary);
-        chatNote(compactionReport(before, st.tokensUsed, outcome));
-      }
+      await autoCompact(controller.signal);
 
       const reasoningEntry: Entry = { kind: "reasoning", text: "", t: Date.now() };
       const assistantEntry: Entry = { kind: "assistant", text: "", t: Date.now() };
@@ -911,7 +912,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
         config,
         messages: st.messages,
         tools: allToolDefinitions(st.mode, st.cucodeMode),
-        chatMode: st.cucodeMode === "chat",
+        chatMode: surfaceFor(st.cucodeMode)?.chatMode ?? false,
         signal: controller.signal,
         onNotice: (message) => info(message),
         onContent: (chunk) => {
@@ -1036,26 +1037,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
               ? sanitizeWireToolCalls(result.toolCalls)
               : undefined,
         });
-        if (
-          st.cucodeMode === "chat" &&
-          st.persona &&
-          config.chatMemoryPolicy === "both" &&
-          chatPromptShouldBeRemembered(result.content)
-        ) {
-          const scope = personaMemoryScope(st.persona);
-          try {
-            const saved = addMemory({
-              content: chatMemoryContent(result.content, []),
-              kind: "note",
-              title: "chat-reply",
-              source: scope,
-              persona: scope,
-            });
-            memorySavedThisSession(st, saved, false);
-          } catch {
-            // A memory write must never prevent the conversation from continuing.
-          }
-        }
+        invokePluginHook("assistantReply", { state: st, content: result.content });
       }
 
       if (result.abortedByUser) {
@@ -1424,6 +1406,11 @@ export async function runTurn(st: AppState = state): Promise<void> {
   clearSpeedTargetIfOwned(st);
     stopSpeedWorker();
     drawNow();
+    // A final answer can push the context past the trigger with no request
+    // following it; compact at turn end so the session does not sit over the
+    // trigger until the next prompt.
+    await autoCompact();
+    invokePluginHook("turnEnd", { state: st, stopReason, steps });
     scheduleSaveCurrentSession(st);
     logAction("session_saved", {
       id: st.session.id,

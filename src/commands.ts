@@ -3,10 +3,12 @@
 // main.ts in the main-split refactor, verbatim; setConfig is the single
 // seam (the /reload handler writes main's live config binding).
 
-import { compactNow, compactionTriggerTokens } from "./compact";
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchInstanceMode, switchMode, switchPersona, syncMemoryStore, systemPromptText } from "./sessions";
-import { CHAT_SLASH_COMMANDS } from "./helptext";
+import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchInstanceMode, switchMode, switchPersona, syncMemoryStore, systemPromptText, tabs } from "./sessions";
+import { invokePluginHook, pluginCommandsFor, pluginCompaction, surfaceFor } from "./surfaces";
+import { pluginInfos, pluginListText, reloadPlugins } from "./plugins";
+import { normalizeCucodeMode } from "./mode";
+import { CHAT_SLASH_COMMANDS, SLASH_COMMANDS } from "./helptext";
 import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaMemoryScope, normalizePersonaName, personaMemoryScope, setPersonaMemoryScope, updatePersonaSoul, type PersonaMemoryScope } from "./personas";
 import { estimateContextTokens } from "./api";
 import { existsSync } from "node:fs";
@@ -114,7 +116,8 @@ function runSkillCommand(name: string): void {
 }
 
 function currentMemoryPersona(): string {
-  return state.cucodeMode === "chat" && state.persona ? personaMemoryScope(state.persona) : "";
+  const surface = surfaceFor(state.cucodeMode);
+  return surface?.memoryPersona?.(state) ?? "";
 }
 
 /** Start the guided creation flow for a name that has no profile yet. */
@@ -275,118 +278,136 @@ export function handlePersonaNick(nameValue: string): void {
   else startPersonaWizard(name);
 }
 
+/** Rebuild prompts and normalize mode ids after plugins are activated/removed. */
+function reconcileSurfacesAfterPluginReload(): void {
+  for (const tab of tabs) {
+    tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
+    applySystemPrompt(tab, true);
+    tab.tokensUsed = estimateContextTokens(tab.messages);
+  }
+  state.cucodeMode = normalizeCucodeMode(state.cucodeMode);
+  drawNow();
+}
+
+const PLUGIN_USAGE =
+  "Usage: /plugins [list] · /plugins reload · /plugins enable <id> · /plugins disable <id>\n" +
+  "Plugins are managed by id from the config menu's Plugins tab too.";
+
 export function handleSlash(line: string): void {
   const body = line.slice(1);
-  const nickMatch = /^nick:([\s\S]*)$/i.exec(body);
-  if (nickMatch) {
-    handlePersonaNick(nickMatch[1].trim());
-    return;
-  }
-  const skillMatch = /^skill(?::|\s|$)([\s\S]*)$/i.exec(body);
-  if (skillMatch && state.cucodeMode === "code") {
-    runSkillCommand(skillMatch[1].trim());
-    return;
-  }
   const command = body.split(/\s+/)[0] ?? "";
   const rest = body.slice(command.length).trim();
-  if (
-    state.cucodeMode === "chat" &&
-    !(CHAT_SLASH_COMMANDS as readonly string[]).includes(command.toLowerCase())
-  ) {
-    info(`Command "/${command}" is not available in chat mode. Use /help for the chat command subset.`);
+  const surface = surfaceFor(state.cucodeMode);
+  const pluginCommands = pluginCommandsFor(state.cucodeMode);
+  const allowed = new Set([
+    ...(surface?.commands ?? SLASH_COMMANDS),
+    ...pluginCommands.map((command) => command.name),
+  ]);
+  const colon = /^([a-z0-9_-]+):([\s\S]*)$/i.exec(body);
+  if (colon) {
+    const name = colon[1].toLowerCase();
+    const pluginCommand = pluginCommands.find((candidate) => candidate.name.toLowerCase() === name);
+    if (pluginCommand) {
+      const handled = pluginCommand.handler(":" + colon[2], state);
+      if (handled) return;
+    }
+    if (name === "nick") {
+      handlePersonaNick(colon[2].trim());
+      return;
+    }
+    if (name === "skill" && state.cucodeMode === "code") {
+      runSkillCommand(colon[2].trim());
+      return;
+    }
+  }
+  const lower = command.toLowerCase();
+  const pluginCommand = pluginCommands.find((candidate) => candidate.name.toLowerCase() === lower);
+  if (pluginCommand) {
+    const handled = pluginCommand.handler(rest, state);
+    if (handled) return;
+  }
+  if (!allowed.has(lower)) {
+    info(`Command "/${command}" is not available on ${surface?.label ?? state.cucodeMode}. Use /help.`);
     return;
   }
 
   switch (command) {
     case "help":
-      if (state.cucodeMode === "chat") {
-        info(
-          [
-            "Chat mode commands:",
-            "  /help              show this help",
-            "  /quit, /exit       leave cucode",
-            "  /clear             reset this persona conversation",
-            "  /nick:<name>       talk as that persona, or create a new one",
-            "  /nick:             open the persona chooser",
-            "  /persona           open the persona chooser",
-            "  /persona list      list personas with their archetype and folder",
-            "  /persona new <name>  create one: an archetype, then its SOUL.md",
-            "  /soul <text>       replace the active persona's SOUL.md prompt",
-            "  /system <text>     same as /soul in chat mode",
-            "  /think show|hide   show the persona's thinking (hidden by default)",
-            "  /memory [command]  persona-scoped internal memory",
-            "  /new, /resume      open or resume a session tab",
-            "  /code              return to the full coding agent",
-            "  /chat              enter tool-free chat mode",
-            "",
-            "Chat mode has no tools, and a persona answers as itself: its name on",
-            "the channel, its thinking kept to itself. Tab completes /nick:<name>.",
-          ].join("\n"),
-        );
+      if (surface?.helpText) {
+        info(surface.helpText);
         return;
       }
-      info(
-        [
-          "Commands:",
-          "  /help              show this help",
-          "  /quit, /exit       leave cucode",
-          "  /clear             reset the conversation",
-          "  /config            open the config menu (same as ESC)",
-          "  /reload            reload config and settings from disk/environment",
-          "  /model [name]      pick a saved provider/model, or set a model directly",
-          "  /profile [args]    list the model-family profile files, apply one by id ('none'/'auto'/'reload')",
-          "  /provider [args]   manage saved provider profiles, servers and models",
-          "  /models            list the models the provider exposes",
-          "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
-          "  /url <url>         set the provider base URL",
-          "  /key <key|clear>   set or clear the API key",
-          "  /shell <bash|pwsh> set the tool shell",
-          "  /maxctx <n>        set the maximum context size",
-          "  /stats             session stats popup (speed, cache hits)",
-          "  /reasoning include|exclude  include or exclude reasoning in context",
-          "  /think show|hide    show or hide reasoning in the transcript",
-          "  /thinking [level]  show or set provider thinking level (auto, none, detected levels)",
-          "  /nick <name|reset>  label for your messages in the chat",
-          "  /shellmode auto|confirm  shell confirmation mode",
-          "  /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default)",
-          "  /maxsteps <n|unlimited>  max assistant steps per turn (unlimited = no cap)",
-          "  /maxtoolcalls <n|unlimited>  max tool calls per turn (unlimited = no cap)",
-          "  /maxrepeat <n>     max repeated identical tool calls before a nudge",
-          "  /reserve <n>       context reserve tokens",
-          "  /toolchars <n>     max tool output characters",
-          "  /outside [status|strict|allow|forget]",
-          "                    writes outside the workspace ask; show or change that",
-          "  /retries <n>       provider retry count",
-          "  /compact           compact the conversation now",
-          "  /compact restore   put back the history the last compaction cut",
-          "  /compactcfg [show|trigger <percent>|keep <tokens>|instr <text>]",
-          "                    show or set compaction settings directly",
-          "  /undo [n]        no n: pick a point to rewind to (f forks there); n: roll back n turns",
-          "  /jump            pick a user message and jump to it in the transcript",
-          "  /queue [recover|clear]  show, recover, or clear queued messages",
-          "  /sessions           list saved sessions",
-          "  /resume [id|name|last]  resume a session in a tab; no arg opens a picker, or launch: cucode --resume [id] / -r",
-          "  /new [name]         open a new session tab (others stay open)",
-          "  /save               save the current session",
-          "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
-          "  /actions [show|path|clear]  show, locate, or clear the action log",
-          "  /memory [list|show|add|note|set|pin|unpin|del|search|stats|path|export|on|off|limit]",
-          "                    cross-session memory (sqlite + generated MEMORY.md)",
-          "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
-          "  /guard             show guard settings",
-          "  /system <text>     set the system prompt",
-          "  /status            show current settings",
-          "  /tools             list tools",
-          "  /skill:<name>      load a skill into this conversation (Tab completes names)",
-          "",
-          "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
-          "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
-          "Tab completes the current / command; repeated Tabs cycle matches; after /skill: it cycles skill names.",
-          "Tabs: the header lists open sessions and shell subtasks (labelled by task); click a session tab to switch, click a subtask tab to read its output pane (Esc or a session tab closes it), click × to close (kills a running subtask).",
-          "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
-          "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
-        ].join("\n"),
+      const coreHelp = [
+        "Commands:",
+        "  /help              show this help",
+        "  /quit, /exit       leave cucode",
+        "  /clear             reset the conversation",
+        "  /config            open the config menu (same as ESC)",
+        "  /reload            reload config and settings from disk/environment",
+        "  /model [name]      pick a saved provider/model, or set a model directly",
+        "  /profile [args]    list the model-family profile files, apply one by id ('none'/'auto'/'reload')",
+        "  /provider [args]   manage saved provider profiles, servers and models",
+        "  /models            list the models the provider exposes",
+        "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
+        "  /plugins [list|reload|enable <id>|disable <id>]  list or toggle installed plugins",
+        "  /url <url>         set the provider base URL",
+        "  /key <key|clear>   set or clear the API key",
+        "  /shell <bash|pwsh> set the tool shell",
+        "  /maxctx <n>        set the maximum context size",
+        "  /stats             session stats popup (speed, cache hits)",
+        "  /reasoning include|exclude  include or exclude reasoning in context",
+        "  /think show|hide    show or hide reasoning in the transcript",
+        "  /thinking [level]  show or set provider thinking level (auto, none, detected levels)",
+        "  /nick <name|reset>  label for your messages in the chat",
+        "  /shellmode auto|confirm  shell confirmation mode",
+        "  /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default)",
+        "  /maxsteps <n|unlimited>  max assistant steps per turn (unlimited = no cap)",
+        "  /maxtoolcalls <n|unlimited>  max tool calls per turn (unlimited = no cap)",
+        "  /maxrepeat <n>     max repeated identical tool calls before a nudge",
+        "  /reserve <n>       context reserve tokens",
+        "  /toolchars <n>     max tool output characters",
+        "  /outside [status|strict|allow|forget]",
+        "                    writes outside the workspace ask; show or change that",
+        "  /retries <n>       provider retry count",
+        "  /undo [n]        no n: pick a point to rewind to (f forks there); n: roll back n turns",
+        "  /jump            pick a user message and jump to it in the transcript",
+        "  /queue [recover|clear]  show, recover, or clear queued messages",
+        "  /sessions           list saved sessions",
+        "  /resume [id|name|last]  resume a session in a tab; no arg opens a picker, or launch: cucode --resume [id] / -r",
+        "  /new [name]         open a new session tab (others stay open)",
+        "  /save               save the current session",
+        "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
+        "  /actions [show|path|clear]  show, locate, or clear the action log",
+        "  /memory [list|show|add|note|set|pin|unpin|del|search|stats|path|export|on|off|limit]",
+        "                    cross-session memory (sqlite + generated MEMORY.md)",
+        "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
+        "  /guard             show guard settings",
+        "  /system <text>     set the system prompt",
+        "  /status            show current settings",
+        "  /tools             list tools",
+        "  /skill:<name>      load a skill into this conversation (Tab completes names)",
+        "",
+        "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
+        "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
+        "Tab completes the current / command; repeated Tabs cycle matches; after /skill: it cycles skill names.",
+        "Tabs: the header lists open sessions and shell subtasks (labelled by task); click a session tab to switch, click a subtask tab to read its output pane (Esc or a session tab closes it), click × to close (kills a running subtask).",
+        "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
+        "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
+      ];
+      const mentioned = new Set(
+        coreHelp
+          .map((line) => /^\s*\/([a-z0-9_-]+)/.exec(line)?.[1]?.toLowerCase())
+          .filter((name): name is string => Boolean(name)),
       );
+      const pluginHelp = pluginCommandsFor(state.cucodeMode)
+        .filter((command) => !mentioned.has(command.name.toLowerCase()))
+        .map((command) => `  /${command.name}  ${command.description}`);
+      const footerAt = coreHelp.indexOf("");
+      info([
+        ...coreHelp.slice(0, footerAt),
+        ...pluginHelp,
+        ...coreHelp.slice(footerAt),
+      ].join("\n"));
       return;
 
     case "quit":
@@ -486,8 +507,6 @@ export function handleSlash(line: string): void {
       setConfig(loadConfig());
       setAmbiguousWide(config.ambiguousWide);
       applyMouseCapture();
-      applySystemPrompt(state, true);
-      void startDeferredStartupDetection(true);
       state.tokensUsed = estimateContextTokens(state.messages);
       state.menu = null;
       state.filePopup = null;
@@ -498,7 +517,58 @@ export function handleSlash(line: string): void {
       setFileIndex(null);
       saveCurrentSession();
       logAction("config_reload", { configFile: CONFIG_FILE, source: "reload-command" });
-      info("Reloaded config and settings from disk/environment. Session kept alive.");
+      void reloadPlugins(process.cwd())
+        .then(() => {
+          reconcileSurfacesAfterPluginReload();
+          void startDeferredStartupDetection(true);
+          invokePluginHook("configReload", { state, configFile: CONFIG_FILE });
+          info("Reloaded config and settings from disk/environment. Session kept alive.");
+        })
+        .catch((error) => info(`Reload failed: ${(error as Error).message}`));
+      return;
+    }
+
+    case "plugins": {
+      const parts = rest.split(/\s+/).filter(Boolean);
+      const sub = (parts[0] ?? "").toLowerCase();
+      const arg = parts.slice(1).join(" ").trim();
+      if (!sub || sub === "list") {
+        info(pluginListText(process.cwd()));
+        return;
+      }
+      if (sub === "reload") {
+        void reloadPlugins(process.cwd())
+          .then(() => {
+            reconcileSurfacesAfterPluginReload();
+            invokePluginHook("configReload", { state, configFile: CONFIG_FILE });
+            info(`Plugins reloaded.\n${pluginListText(process.cwd())}`);
+          })
+          .catch((error) => info(`Plugins reload failed: ${(error as Error).message}`));
+        return;
+      }
+      if (sub === "enable" || sub === "disable") {
+        if (!arg) {
+          info(PLUGIN_USAGE);
+          return;
+        }
+        const wanted = arg.toLowerCase();
+        const plugin = pluginInfos(process.cwd()).find((entry) => entry.id.toLowerCase() === wanted);
+        if (!plugin) {
+          info(`Unknown plugin "${arg}". Installed ids: ${pluginInfos(process.cwd()).map((entry) => entry.id).join(", ") || "(none)"}`);
+          return;
+        }
+        config.pluginStates[plugin.id] = sub === "enable";
+        saveConfig(config);
+        void reloadPlugins(process.cwd())
+          .then(() => {
+            reconcileSurfacesAfterPluginReload();
+            invokePluginHook("configReload", { state, configFile: CONFIG_FILE });
+            info(`Plugin ${plugin.id} ${sub === "enable" ? "enabled" : "disabled"}.\n${pluginListText(process.cwd())}`);
+          })
+          .catch((error) => info(`Plugin reload failed: ${(error as Error).message}`));
+        return;
+      }
+      info(PLUGIN_USAGE);
       return;
     }
 
@@ -945,15 +1015,17 @@ export function handleSlash(line: string): void {
       // Each surface owns its own thinking knob. Showing the agent's reasoning
       // while debugging a serve must not also expose a persona's monologue,
       // and hiding a persona's does not blindfold the coding agent.
-      const chat = state.cucodeMode === "chat";
-      const visible = chat ? config.chatShowReasoning : config.showReasoning;
+      const surface = surfaceFor(state.cucodeMode);
+      const knob = surface?.reasoningKnob ?? "showReasoning";
+      const label = surface?.reasoningLabel ?? state.cucodeMode;
+      const visible = knob === "chatShowReasoning" ? config.chatShowReasoning : config.showReasoning;
       if (!rest) {
-        info(`Reasoning display (${chat ? "chat" : "code"}): ${visible ? "show" : "hide"}`);
+        info(`Reasoning display (${label}): ${visible ? "show" : "hide"}`);
       } else if (rest === "show" || rest === "hide") {
-        if (chat) config.chatShowReasoning = rest === "show";
+        if (knob === "chatShowReasoning") config.chatShowReasoning = rest === "show";
         else config.showReasoning = rest === "show";
         saveConfig(config);
-        info(`Reasoning is now ${rest} in the ${chat ? "chat" : "code"} transcript.`);
+        info(`Reasoning is now ${rest} in the ${label} transcript.`);
         drawNow();
       } else {
         info("Usage: /think show | hide");
@@ -1063,7 +1135,7 @@ export function handleSlash(line: string): void {
     }
 
     case "nick": {
-      if (state.cucodeMode === "chat") {
+      if (surfaceFor(state.cucodeMode)?.chatMode) {
         info(`Active persona: ${state.persona ?? "(none)"}. Use /nick:<name> to select or create a persona.`);
         return;
       }
@@ -1241,119 +1313,7 @@ export function handleSlash(line: string): void {
       }
       return;
 
-    case "compact": {
-      // `/compact restore` puts the wire history back from the copy taken
-      // just before the last compaction cut it: a compaction whose summarizer
-      // failed used to delete turns with nothing written down, and the cut
-      // became the saved session (the transcript log keeps the visible rows,
-      // the model context did not).
-      if (rest.trim() === "restore") {
-        if (state.streaming || state.compacting) {
-          info("Cannot restore the conversation mid-turn; press Esc first.");
-        } else if (restoreCompactSnapshot()) {
-          info("Conversation restored from the pre-compaction snapshot.");
-          drawNow();
-        } else {
-          info(
-            "No pre-compaction snapshot for this session: no compaction has " +
-              "cut it yet.",
-          );
-        }
-        return;
-      }
-      void compactNow();
-      return;
-    }
 
-    case "compactcfg": {
-      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
-      const arg = rest.slice(sub.length).trim();
-
-      if (!sub || sub === "show") {
-        // A profile can pin an absolute trigger; saying "90% of the window"
-        // then is a lie, so name the pin and the rule it shadows.
-        const pin = config.compactTriggerTokens > 0;
-        const triggerLine = pin
-          ? `compaction trigger:  ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens ` +
-            `(absolute pin; the ${config.compactTriggerPercent}% window rule is shadowed)`
-          : `compaction trigger:  ${config.compactTriggerPercent}% of the window ` +
-            `(fires at ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens)`;
-        info(
-          [
-            triggerLine,
-            `keep tokens:        ${config.compactKeepTokens}`,
-            `summary box:        ${config.compactShowSummary ? "on" : "off"}`,
-            `instructions:      ${config.compactInstructions}`,
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "trigger") {
-        if (!arg) {
-          const pinNote =
-            config.compactTriggerTokens > 0
-              ? ` (shadowed by an absolute pin of ${config.compactTriggerTokens.toLocaleString("en-US")} tokens)`
-              : "";
-          info(`Current compaction trigger: ${config.compactTriggerPercent}%${pinNote}`);
-        } else {
-          const n = parsePositiveInt(arg);
-          if (n === null || n > 100) {
-            info("Compaction trigger must be an integer from 1 to 100.");
-          } else {
-            config.compactTriggerPercent = n;
-            saveConfig(config);
-            info(`Compaction trigger set to ${n}%.`);
-          }
-        }
-        return;
-      }
-
-      if (sub === "keep") {
-        if (!arg) {
-          info(`Current keep tokens: ${config.compactKeepTokens}`);
-        } else {
-          const n = parsePositiveInt(arg);
-          if (n === null) {
-            info("Keep tokens must be a positive integer.");
-          } else {
-            config.compactKeepTokens = n;
-            saveConfig(config);
-            info(`Keep tokens set to ${n}.`);
-          }
-        }
-        return;
-      }
-
-      if (sub === "instr" || sub === "instructions") {
-        if (!arg) {
-          info(`Current compaction instructions: ${config.compactInstructions}`);
-        } else {
-          config.compactInstructions = arg;
-          saveConfig(config);
-          info("Compaction instructions updated.");
-        }
-        return;
-      }
-
-      if (sub === "summary") {
-        if (!arg) {
-          info(`Compaction summary display: ${config.compactShowSummary ? "on" : "off"}`);
-        } else if (arg !== "on" && arg !== "off") {
-          info("Usage: /compactcfg summary on|off");
-        } else {
-          config.compactShowSummary = arg === "on";
-          saveConfig(config);
-          info(`Compaction summary display ${arg}.`);
-        }
-        return;
-      }
-
-      info(
-        "Usage: /compactcfg [show | trigger <percent> | keep <tokens> | instr <text> | summary on|off]",
-      );
-      return;
-    }
 
     case "queue":
       if (!rest) {
@@ -1627,10 +1587,11 @@ export function handleSlash(line: string): void {
         ].join("\n");
 
       if (sub === "local" || sub === "global") {
-        // Code mode's switch. A chat persona's memory belongs to the persona,
-        // so /memory does not silently re-point someone else's brain.
-        if (state.cucodeMode === "chat") {
-          info(`Chat mode keeps memory with the persona: /persona memory ${sub}.`);
+        // Surfaces that own their memory namespace refuse this switch; the
+        // hint says where the store is actually chosen.
+        const surface = surfaceFor(state.cucodeMode);
+        if (surface?.memoryScopeSwitch === false) {
+          info(surface.memoryScopeHint?.(sub) ?? `${surface.label} keeps memory with its own namespace.`);
           return;
         }
         config.memoryScope = sub;
@@ -1718,7 +1679,7 @@ export function handleSlash(line: string): void {
       if (sub === "index") {
         // What the prompt actually pays for memory, in the same terms the
         // setting is written in: lines, characters, and what did not fit.
-        const chat = state.cucodeMode === "chat";
+        const chat = surfaceFor(state.cucodeMode)?.chatMode ?? false;
         const report = memoryIndexReport(config.memoryMaxChars, memoryPersona, chat);
         info(
           [
@@ -2011,7 +1972,8 @@ export function handleSlash(line: string): void {
       return;
     }
 
-    case "guard":
+    case "guard": {
+      const compaction = pluginCompaction();
       info(
         [
           `max steps:           ${config.maxSteps > 0 ? config.maxSteps : "unlimited"}`,
@@ -2020,9 +1982,13 @@ export function handleSlash(line: string): void {
           `context reserve:     ${config.contextReserve}`,
           `max tool chars:      ${config.maxToolOutputChars}`,
           `provider retries:    ${config.maxRetries}`,
-          `compact trigger:     ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens`,
-          `compact keep:        ${config.compactKeepTokens} tokens`,
-          `compact instructions: ${config.compactInstructions}`,
+          ...(compaction
+            ? [
+                `compact trigger:     ${compaction.triggerTokens(config).toLocaleString("en-US")} tokens`,
+                `compact keep:        ${config.compactKeepTokens} tokens`,
+                `compact instructions: ${config.compactInstructions}`,
+              ]
+            : []),
           `reasoning context:   ${config.reasoningInContext ? "include" : "exclude"}`,
           `reasoning display:   ${config.showReasoning ? "show" : "hide"}`,
           `shell mode:          ${config.shellMode}`,
@@ -2030,6 +1996,7 @@ export function handleSlash(line: string): void {
         ].join("\n"),
       );
       return;
+    }
 
     case "visionprompt": {
       // The instruction appended to image reads when vision is on. Unlike
@@ -2049,27 +2016,16 @@ export function handleSlash(line: string): void {
     }
 
     case "soul":
-      if (state.cucodeMode !== "chat") {
-        info("Usage: /soul <text>  (chat mode only)");
+      if (surface?.editPrompt) {
+        surface.editPrompt(state, rest, "soul");
         return;
       }
-    // Fall through: /system edits the active persona's SOUL.md in chat mode.
+      info("Usage: /soul <text>  (chat mode only)");
+      return;
+
     case "system":
-      if (state.cucodeMode === "chat") {
-        const profile = state.persona ? getPersona(state.persona) : null;
-        if (!profile) {
-          info("No active persona. Use /nick:<name> first.");
-          return;
-        }
-        if (!rest) {
-          info(`SOUL.md for ${profile.name}: ${profile.path}\n${profile.soul || "(empty)"}`);
-        } else {
-          updatePersonaSoul(profile.name, rest);
-          state.memoryBlockIds = null;
-          applySystemPrompt(state, true);
-          saveCurrentSession(state);
-          info(`SOUL.md updated for persona "${profile.name}".`);
-        }
+      if (surface?.editPrompt) {
+        surface.editPrompt(state, rest, "system");
         return;
       }
       if (!rest) {
@@ -2087,7 +2043,8 @@ export function handleSlash(line: string): void {
       drawNow();
       return;
 
-    case "status":
+    case "status": {
+      const compaction = pluginCompaction();
       info(
         [
           `model:      ${config.model}`,
@@ -2109,8 +2066,12 @@ export function handleSlash(line: string): void {
           `reserve: ${config.contextReserve}`,
           `tool chars: ${config.maxToolOutputChars}`,
           `retries: ${config.maxRetries}`,
-          `compact trigger: ${compactionTriggerTokens(config).toLocaleString("en-US")} tokens`,
-          `compact keep: ${config.compactKeepTokens}`,
+          ...(compaction
+            ? [
+                `compact trigger: ${compaction.triggerTokens(config).toLocaleString("en-US")} tokens`,
+                `compact keep: ${config.compactKeepTokens}`,
+              ]
+            : []),
           `workspace: ${config.allowOutsideWorkspace ? "allow" : "strict"}`,
           `memory: ${config.memoryEnabled ? "on" : "off"} (${countMemories()} entries, ${config.memoryMaxChars} chars)`,
           `tools off: ${BUILTIN_TOOL_NAMES.filter((name) => !toolEnabled(config, name)).join(", ") || "none"}`,
@@ -2120,6 +2081,7 @@ export function handleSlash(line: string): void {
         ].join("\n"),
       );
       return;
+    }
 
     case "tools":
       info(allToolDefinitions(state.mode).map((tool) => `  ${tool.function.name} — ${tool.function.description}`).join("\n"));

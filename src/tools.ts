@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { toolEnabled, type Config, type ShellChoice } from "./config";
 import { AgentMode, CucodeMode, isWriteTool, modeAllowsTool, modeDisabledMessage } from "./mode";
+import { pluginToolByName, runPluginTool, surfaceFor } from "./surfaces";
 import { startShell, type ShellJob } from "./shell";
 import { MAX_PARALLEL_TASKS } from "./taskpool";
 import {
@@ -515,8 +516,12 @@ export async function runTool(
   askUser?: (question: string, options: string[]) => Promise<string | null>,
   cucodeMode: CucodeMode = "code",
 ): Promise<string> {
-  if (cucodeMode === "chat") {
-    throw new Error(`Tool "${name}" is unavailable in chat mode; chat mode has no tools.`);
+  const surface = surfaceFor(cucodeMode);
+  if (surface?.toolPolicy === "none") {
+    throw new Error(
+      surface.toolUnavailableMessage?.(name) ??
+        `Tool "${name}" is unavailable on ${surface.label}; ${surface.label} offers no tools.`,
+    );
   }
   // The settings' tool switches apply here too, not just to the tool list: a
   // model that calls a switched-off tool anyway gets words it can act on
@@ -532,6 +537,12 @@ export async function runTool(
   }
   const args = parseArguments(rawArguments);
   const outputLimit = Math.max(200, config.maxToolOutputChars);
+  // Plugin tools run before the built-in switch: a plugin registers its tool
+  // definition and executor together, and only surfaces that offer it reach here.
+  const pluginTool = pluginToolByName(name, cucodeMode);
+  if (pluginTool) {
+    return await runPluginTool(name, args, { config, cwd, mode, cucodeMode });
+  }
 
   switch (name) {
     case "read_file": {

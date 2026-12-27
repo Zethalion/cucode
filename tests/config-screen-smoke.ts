@@ -56,17 +56,22 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 proc.terminal!.write("\x1b"); // open config menu
 await wait(200);
 
-// Switch to the Compaction submenu (two groups right); compact trigger is its first field.
-for (let i = 0; i < 2; i += 1) {
+// Switch to the Compaction submenu; plugin-owned config groups (Compaction)
+// are appended after the core tabs, so it sits eleven groups to the right.
+// compact trigger is its first field.
+for (let i = 0; i < 11; i += 1) {
   proc.terminal!.write("\x1b[C");
-  await wait(50);
+  await wait(30);
 }
 
-// Replace "80" with "75".
+// Replace "80" with "75": Enter commits the edited numeric row, a second Enter
+// saves the menu (the numeric edit keeps the menu open after committing).
 proc.terminal!.write("\x7f\x7f");
 await wait(100);
 proc.terminal!.write("75\r");
-await wait(300);
+await wait(350);
+proc.terminal!.write("\r");
+await wait(700);
 proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();

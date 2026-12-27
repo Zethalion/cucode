@@ -19,6 +19,7 @@ import { applyMemoryStore, type MemoryStore } from "./memoryscope";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
 import { allToolDefinitions } from "./menu";
+import { invokePluginHook, pluginPromptText, surfaceFor } from "./surfaces";
 import { killShellJob, shellJobs } from "./turn";
 import { TabInfo, shellJobLabel, tabWindow } from "./ui";
 import type { AppState } from "./main";
@@ -203,28 +204,11 @@ export function precomputePromptBlocks(): PromptBlocks {
 }
 
 export function systemPromptText(st: AppState, precomputed?: PromptBlocks): string {
-  if (st.cucodeMode === "chat") {
-    // Chat has its own prompt: the active persona's SOUL.md plus the shared
-    // human-persona instruction, with no coding prompt, skills index,
-    // model-profile addendum, or tool availability text.
-    // Memory is namespaced by persona, so one personality never inherits
-    // another personality's facts.
-    const profile = st.persona ? getPersona(st.persona) : ensureDefaultPersona();
-    if (profile && st.persona !== profile.name) st.persona = profile.name;
-    const scope = personaMemoryScope(profile?.name ?? "");
-    let chatText = profile ? personaSystemPrompt(profile) : "";
-    if (config.memoryEnabled) {
-      const all = activeMemories(scope);
-      if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
-      const armed = new Set(st.memoryBlockIds);
-      const block = renderMemoryBlock(
-        config.memoryMaxChars,
-        all.filter((row) => armed.has(row.id)),
-        true,
-      );
-      if (block) chatText = `${chatText}\n\n${block}`;
-    }
-    return chatText;
+  const surface = surfaceFor(st.cucodeMode);
+  if (surface?.systemPrompt) {
+    const built = surface.systemPrompt(st, config, precomputed);
+    const pluginText = pluginPromptText(st.cucodeMode, st, config);
+    return pluginText ? `${built}\n\n${pluginText}` : built;
   }
 
   let text = config.systemPrompt;
@@ -252,6 +236,8 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
     ? precomputed.profileAddendum ?? ""
     : profileById(config.modelProfileId)?.addendum ?? "";
   if (profileAddendum) text = `${text}\n\n${profileAddendum}`;
+  const pluginText = pluginPromptText(st.cucodeMode, st, config);
+  if (pluginText) text = `${text}\n\n${pluginText}`;
   return text;
 }
 
@@ -333,9 +319,10 @@ export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
     if (headMoved) applySystemPrompt(st, true);
     return;
   }
-  // Chat mode is tool-free: tool-state changes need no tail note, and the chat
-  // head carries no tool availability line to diff against.
-  if (st.cucodeMode === "chat") return;
+  // Tool-free surfaces carry no tool availability line, so tool-state changes
+  // need no tail note.
+  const surface = surfaceFor(st.cucodeMode);
+  if (surface?.toolSwitches === false) return;
   const parts: string[] = [];
   if (enabled.length) parts.push(`now available: ${enabled.join(", ")}`);
   if (disabled.length)
@@ -359,7 +346,8 @@ export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
  * replaces the tail note instead of stacking another).
  */
 export function ensureModeNote(st: AppState = state): void {
-  if (st.cucodeMode === "chat") return;
+  const surface = surfaceFor(st.cucodeMode);
+  if (surface?.agentModes === false) return;
   if (ensureModeNoteMessages(st.messages, st.mode)) {
     st.tokensUsed = estimateContextTokens(st.messages);
   }
@@ -390,7 +378,7 @@ export function switchMode(st: AppState = state, mode: AgentMode): void {
 }
 
 /** Start a clean conversation without discarding the previous saved session. */
-function resetConversationForMode(st: AppState): void {
+export function resetConversationForMode(st: AppState): void {
   st.session = createSession();
   st.entries = [];
   st.messages = [{ role: "system", content: "" }];
@@ -435,41 +423,33 @@ export function switchCucodeMode(st: AppState = state, mode: CucodeMode): void {
     return;
   }
   if ((!wasStartScreen || resumeStartScreen) && !tabIsEmpty(st)) saveCurrentSession(st);
-  st.cucodeMode = mode;
-  if (mode === "chat") {
-    const existing = st.persona ? getPersona(st.persona) : null;
-    st.persona = (existing ?? ensureDefaultPersona()).name;
-  } else {
-    st.persona = null;
-  }
+  const nextMode = normalizeCucodeMode(mode);
+  st.cucodeMode = nextMode;
+  const surface = surfaceFor(nextMode);
+  surface?.onEnter?.(st);
   syncMemoryStore(st);
   resetConversationForMode(st);
   applySystemPrompt(st, true);
   saveCurrentSession(st);
-  logAction("cucode_mode_switch", { mode, persona: st.persona });
-  info(mode === "chat"
-    ? `Chat mode active as ${st.persona}. No tools; use /nick:<name> to change persona.`
-    : "Code mode active — the full cucode coding agent.");
+  logAction("cucode_mode_switch", { mode: nextMode, persona: st.persona });
+  info(surface?.enterMessage?.(st) ?? `${surface?.label ?? nextMode} active.`);
+  invokePluginHook("modeSwitch", { state: st, mode: nextMode });
   drawNow();
 }
 
 /** Activate a persona in a fresh chat conversation. */
 export function switchPersona(st: AppState = state, name: string): boolean {
+  const surface = surfaceFor(st.cucodeMode) ?? surfaceFor("chat");
+  if (surface?.activatePersona) return surface.activatePersona(st, name);
   const profile = getPersona(name);
   if (!profile) {
     info(`No persona named "${name}". Use /nick:${name} to create it.`);
     return false;
   }
   if (st.cucodeMode !== "chat") {
-    // The persona belongs to a chat instance, so the whole instance moves
-    // there first; the swap may land on a different tab than the one we were
-    // handed, and that is the tab the persona belongs to now.
     switchInstanceMode("chat");
     st = state;
   }
-  // The chooser (or the wizard behind it) has been answered, so the start
-  // window steps aside. Without this, a persona created from the chooser left
-  // the window up: already in chat mode, nothing else dismissed it.
   st.startScreen = false;
   st.startScreenResume = false;
   st.personaPick = null;
@@ -480,8 +460,6 @@ export function switchPersona(st: AppState = state, name: string): boolean {
   }
   if (!tabIsEmpty(st)) saveCurrentSession(st);
   st.persona = profile.name;
-  // The persona decides whose brain this conversation reads and writes, so the
-  // store moves with the persona, before the prompt is rebuilt.
   syncMemoryStore(st);
   resetConversationForMode(st);
   applySystemPrompt(st, true);
@@ -656,7 +634,8 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
 
   st.mode = normalizeMode(record.mode);
   st.cucodeMode = normalizeCucodeMode(record.cucodeMode);
-  st.persona = st.cucodeMode === "chat" ? record.persona ?? null : null;
+  const surface = surfaceFor(st.cucodeMode);
+  st.persona = surface?.restorePersona?.(record) ?? null;
   // Before the system message is rebuilt: the prompt's memory block must come
   // from the store this session speaks with, not from whichever tab was live.
   syncMemoryStore(st);
@@ -671,7 +650,7 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
     : [{ role: "system", content: config.systemPrompt }];
   // The saved system message is a snapshot; memory may have moved on since it was written.
   st.messages[0] = { role: "system", content: systemPromptText(st) };
-  if (st.cucodeMode === "code") ensureModeNote(st);
+  if (surface?.agentModes !== false) ensureModeNote(st);
   if (st === state) setMemorySource(record.name);
   st.entries = record.entries;
   st.pagedBase = record.pagedBase ?? 0;
@@ -718,6 +697,7 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.compacting = false;
   // An unnamed session with history: name it now, from its last exchanges.
   if (st.titleState === "heuristic") refineSessionTitle(st);
+  invokePluginHook("sessionStart", { state: st, sessionId: st.session.id, resumed: true });
 }
 
 /**
@@ -751,12 +731,11 @@ export function refineSessionTitle(st: AppState = state): void {
   // continues the conversation and reads only that small tail.
   const live = st.messages.slice();
   const tools = allToolDefinitions(st.mode, st.cucodeMode);
-  const chatMode = st.cucodeMode === "chat";
-  const titleInstruction = chatMode
-    ? "You title persona chat sessions. The conversation above is this session. " +
-      "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation."
-    : "You title coding-agent sessions. The conversation above is this session. " +
-      "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation.";
+  const surface = surfaceFor(st.cucodeMode);
+  const chatMode = surface?.chatMode ?? false;
+  const titleInstruction = surface?.titleInstruction?.(st) ??
+    "You title coding-agent sessions. The conversation above is this session. " +
+    "Reply with ONLY a short title: 2-6 words, lowercase, no quotes, no trailing punctuation.";
   void (async () => {
     try {
       const result = await streamChat({
@@ -961,7 +940,8 @@ export function closeTab(i: number): void {
 export function startNewSession(name?: string): void {
   const st = createState(name);
   st.cucodeMode = state.cucodeMode;
-  st.persona = state.cucodeMode === "chat" ? state.persona : null;
+  const surface = surfaceFor(state.cucodeMode);
+  st.persona = surface?.carryPersona ? state.persona : null;
   // The new tab's persona decides its store; sync before building its head so
   // the memory block reads the right database, not the previous tab's.
   syncMemoryStore(st);
@@ -971,6 +951,7 @@ export function startNewSession(name?: string): void {
   openTab(st);
   saveCurrentSession(st);
   logAction("session_start", { id: st.session.id, name: st.session.name });
+  invokePluginHook("sessionStart", { state: st, sessionId: st.session.id, resumed: false });
   info(`New session ${st.session.name} (${st.session.id}) in a new tab.`);
   drawNow();
 }
@@ -1063,10 +1044,11 @@ export function switchInstanceMode(mode: CucodeMode): void {
   // Only a strip that actually holds a conversation is worth saving. A fresh
   // startup placeholder carries nothing, so saving it would wipe the layout the
   // folder left behind for the surface being crossed out of.
-  if (state.cucodeMode !== mode && stripHasContent()) saveTabLayout();
+  const nextMode = normalizeCucodeMode(mode);
+  if (state.cucodeMode !== nextMode && stripHasContent()) saveTabLayout();
   retireInstanceStrip();
   const fresh = createState(undefined, false);
-  fresh.cucodeMode = mode;
+  fresh.cucodeMode = nextMode;
   fresh.persona = null;
   tabs.push(fresh);
   activeTab = 0;
@@ -1074,12 +1056,13 @@ export function switchInstanceMode(mode: CucodeMode): void {
   // The other surface's saved strip takes over if this folder has one; the
   // restored records carry their own mode, which is by construction the one
   // this instance just became.
-  restoreTabLayout(mode, false);
-  if (state.cucodeMode !== mode) state.cucodeMode = mode;
+  restoreTabLayout(nextMode, false);
+  if (state.cucodeMode !== nextMode) state.cucodeMode = nextMode;
   syncMemoryStore(state);
   applySystemPrompt(state, true);
   saveCurrentSession(state);
-  logAction("instance_mode_switch", { mode, tabs: tabs.length });
+  logAction("instance_mode_switch", { mode: nextMode, tabs: tabs.length });
+  invokePluginHook("modeSwitch", { state, mode: nextMode });
   drawNow();
 }
 

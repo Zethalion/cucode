@@ -99,7 +99,12 @@ const compactionRequests = requests.filter((body) =>
 // the log, and it never carries the summary system message.
 const isTitler = (body: any) =>
   body.messages.some((m: any) => String(m.content ?? "").includes("title coding-agent sessions"));
-const lastBody = [...requests].reverse().find((body) => !isTitler(body));
+// Turn-end compaction is a summarizer request, not a chat request, and it is
+// often the newest non-titler entry after the last reply; skip it too when
+// looking for the next chat request that should carry the summary.
+const isCompaction = (body: any) =>
+  body.messages.some((m: any) => String(m.content ?? "").includes("Conversation to compact"));
+const lastBody = [...requests].reverse().find((body) => !isTitler(body) && !isCompaction(body));
 const hasSummarySystem = (lastBody?.messages ?? []).some(
   (m: any) => m.role === "system" && String(m.content).includes("Earlier conversation summary"),
 );
