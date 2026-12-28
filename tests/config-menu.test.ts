@@ -277,4 +277,30 @@ describe("system prompt editor", () => {
     const row = screen.lines.find((l) => strip(l).includes("no selection here"))!;
     expect(row).not.toContain("\x1b[7m");
   });
+
+  test("compaction instructions editor carries its own title", () => {
+    const screen = renderScreen({
+      ...menuWith([
+        {
+          name: "Compaction",
+          fields: [
+            { key: "compactInstructions", label: "Compact instr", value: "old guidance" },
+          ],
+        },
+      ]),
+      promptEdit: {
+        text: "new guidance",
+        caret: 12,
+        anchor: 0,
+        scroll: 0,
+        purpose: "compactInstructions",
+        title: "compaction instructions",
+      },
+    });
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("compaction instructions");
+    expect(text).toContain("new guidance");
+    // The menu underneath is hidden while the editor owns the screen.
+    expect(text).not.toContain("Compact instr");
+  });
 });

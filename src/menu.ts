@@ -1429,16 +1429,20 @@ export function bumpMenuField(field: MenuField, dir: number): void {
  * starts selected, so the window opens ready to copy (Ctrl-C / right-click)
  * or to be replaced by a paste.
  */
-export function openPromptEditor(): void {
+export type PromptEditorPurpose = "systemPrompt" | "compactInstructions";
+
+export function openPromptEditor(purpose: PromptEditorPurpose = "systemPrompt"): void {
   const field = state.menu?.groups
     .flatMap((g) => g.fields)
-    .find((f) => f.key === "systemPrompt");
+    .find((f) => f.key === purpose);
   if (!field) return;
   state.promptEdit = {
     text: field.value,
     caret: field.value.length,
     anchor: 0,
     scroll: 0,
+    purpose,
+    title: purpose === "systemPrompt" ? "system prompt" : "compaction instructions",
   };
   drawNow();
 }
@@ -1480,12 +1484,14 @@ export function editorOffsetAt(ed: PromptEditorState, x: number, y: number): num
 export function applyPromptEditor(): void {
   const ed = state.promptEdit;
   if (!ed) return;
+  const purpose = ed.purpose ?? "systemPrompt";
   const field = state.menu?.groups
     .flatMap((g) => g.fields)
-    .find((f) => f.key === "systemPrompt");
+    .find((f) => f.key === purpose);
   if (field) field.value = ed.text;
   state.promptEdit = null;
-  info("System prompt applied to the menu row. Enter there saves it.");
+  const label = purpose === "compactInstructions" ? "Compaction instructions" : "System prompt";
+  info(`${label} applied to the menu row. Enter there saves it.`);
   drawNow();
 }
 // ---------------------------------------------------------------- memory manager
@@ -2403,14 +2409,14 @@ export function handleMenuKey(key: Key): void {
     return;
   }
 
-  // The system prompt is a wall of text: its row opens the full edit window
-  // (pre-selected for copy/paste) instead of editing inline in the row.
-  if (field.key === "systemPrompt") {
-    if (key.kind === "char" && key.ch === " ") openPromptEditor();
+  // Wall-of-text rows (system prompt and compaction instructions) open the full
+  // edit window (pre-selected for copy/paste) instead of editing inline.
+  if (field.key === "systemPrompt" || field.key === "compactInstructions") {
+    if (key.kind === "char" && key.ch === " ") openPromptEditor(field.key);
     else if (key.kind === "paste") {
       // The editor opens with the old value selected, so paste replaces it
       // just like typing or a bracketed paste inside the editor itself.
-      openPromptEditor();
+      openPromptEditor(field.key);
       const ed = state.promptEdit;
       if (ed) {
         ed.text = stripControls(key.text.replace(/\r\n?/g, "\n"));

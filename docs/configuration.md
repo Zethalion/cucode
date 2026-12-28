@@ -68,7 +68,8 @@ single-line rows. Submenus and their fields:
 - **About**: read-only Version, Build, GitHub and Updates rows.
 - **Compaction**: plugin-owned submenu appended after the core tabs (only while
   `context-compaction` is active): Compact trigger percentage, Compact keep
-  tokens, Compact instructions, Show summary (`on` / `off`, puts the generated
+  tokens, Compact instructions (Space or a click opens the full edit window
+  described below), Show summary (`on` / `off`, puts the generated
   recap in the chat as a collapsible box after every compaction).
 
 Plugin-owned config rows are appended to an existing core submenu when their
@@ -119,21 +120,21 @@ of up to 2 sequences"); without it, one decoder and four parked caches measured
 as one slot shared in turn, so subagents stayed off. The Glimmer serve declares
 neither number. See [Subagents](subagents.md).
 
-**The System prompt row opens an edit window.** The prompt is a wall of
-text, so its menu row is not edited inline: Space or a click on the row
-opens a full-screen editor over the menu, with the **whole text
-pre-selected** so the first thing you can do is copy it (`Ctrl-C` or a
-right-click) or paste a replacement over it. Inside the window: typing,
-Backspace and Delete edit at the caret (replacing the selection first if
-one is active), arrows / Home / End / Ctrl-Home / Ctrl-End / PgUp / PgDn
-move, `Ctrl-A` selects everything, a mouse drag selects (a plain click
-places the caret), `Ctrl-C` or a right-click copies the selection (or the
-whole text when nothing is selected), bracketed `Ctrl-V` pastes, `Enter`
-or `Ctrl-S` applies the text back to the menu row, and `Esc` discards the
-window. The row keeps the applied text until `Enter` in the menu saves it
-into `config.json`.
+**Wall-of-text rows open an edit window.** The System prompt and Compaction
+instructions rows are not edited inline: Space or a click on the row opens a
+full-screen editor over the menu (titled `system prompt` or `compaction
+instructions`), with the **whole text pre-selected** so the first thing you
+can do is copy it (`Ctrl-C` or a right-click) or paste a replacement over it.
+Inside the window: typing, Backspace and Delete edit at the caret (replacing
+the selection first if one is active), arrows / Home / End / Ctrl-Home /
+Ctrl-End / PgUp / PgDn move, `Ctrl-A` selects everything, a mouse drag selects
+(a plain click places the caret), `Ctrl-C` or a right-click copies the
+selection (or the whole text when nothing is selected), bracketed `Ctrl-V`
+pastes, `Enter` or `Ctrl-S` applies the text back to the menu row, and `Esc`
+discards the window. The row keeps the applied text until `Enter` in the
+menu saves it into `config.json`.
 
-The last submenu, **About**, is read-only (no selection marker, typing does
+The core submenu **About** is read-only (no selection marker, typing does
 nothing): it shows the package version, the git commit the source was
 launched from, the project page (https://github.com/Zethalion/cucode), and
 the release check, cucode asks GitHub for the latest release once at

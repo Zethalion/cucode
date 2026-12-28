@@ -2360,10 +2360,11 @@ export interface PromptEditorState {
   /** First visible wrapped row. */
   scroll: number;
   /**
-   * What this window edits: the system prompt, the only wall of text the
-   * menu edits in a full window (MCP servers got their own form rows).
+   * Which menu row this window edits. Wall-of-text rows (the system prompt
+   * and compaction instructions) open this full window; MCP servers have
+   * their own form rows.
    */
-  purpose?: "systemPrompt";
+  purpose?: "systemPrompt" | "compactInstructions";
   /** The box title without the surrounding spaces; defaults to "system prompt". */
   title?: string;
 }

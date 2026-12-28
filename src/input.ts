@@ -341,7 +341,9 @@ export function handleMouse(key: {
       ) {
         openMcpManage(clicked.payload ?? clicked.label);
       }
-      else if (clicked?.key === "systemPrompt") openPromptEditor();
+      else if (clicked?.key === "systemPrompt" || clicked?.key === "compactInstructions") {
+        openPromptEditor(clicked.key);
+      }
       else menu.notice = "";
     } else {
       if (menu.groupIndex === region.menuGroup) return;

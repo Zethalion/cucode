@@ -724,7 +724,7 @@ const compactionFields: MenuField[] = [
     key: "compactInstructions",
     label: "Compact instr",
     value: config.compactInstructions,
-    hint: "Guidance for the summarizer: what the compacted recap must preserve (task direction, decisions, paths, commands, facts).",
+    hint: "Guidance for the summarizer: what the compacted recap must preserve (task direction, decisions, paths, commands, facts). Space or a click opens a full edit window with the whole text selected, ready to copy/paste; Enter there applies it back to this row, Enter in the menu saves.",
   },
   {
     key: "compactShowSummary",
