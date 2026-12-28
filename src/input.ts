@@ -13,7 +13,7 @@ import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
 import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveModelPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
-import { ScreenSelection, SelectionBox, extractSelectedText } from "./ui";
+import { ScreenSelection, SelectionBox, collapsedBoxScrollMax, extractSelectedText } from "./ui";
 import { config, info, start } from "./main";
 import { thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 
@@ -452,8 +452,33 @@ export function handleMouse(key: {
       drawNow();
       return;
     }
-    selection = null;
     const step = Math.min(20, Math.max(1, Math.floor(config.wheelScrollLines) || 3));
+    // A wheel notch inside a collapsed tool box scrolls its capped subwindow
+    // only while the box is still streaming/generating; a finished collapsed
+    // box leaves the notch to the transcript.
+    if (state.jobView === null && state.sessionView === "chat") {
+      const boxRegion = clickRegions.find(
+        (candidate) =>
+          candidate.entryIndex >= 0 &&
+          key.y >= candidate.start &&
+          key.y <= candidate.end,
+      );
+      const entry = boxRegion ? state.entries[boxRegion.entryIndex] : undefined;
+      if (entry?.streaming === true && entry.fileRead && entry.collapsed !== false && !entry.imagePath) {
+        const max = collapsedBoxScrollMax(entry, cols(), config);
+        if (max > 0) {
+          const current = Math.min(max, Math.max(0, entry.boxScroll ?? 0));
+          const delta = key.button === 64 ? -step : step;
+          const next = Math.min(max, Math.max(0, current + delta));
+          // Landing on the newest row resumes auto-follow as more chunks arrive.
+          entry.boxScroll = next >= max ? Number.MAX_SAFE_INTEGER : next;
+          bumpTranscript();
+          drawNow();
+          return;
+        }
+      }
+    }
+    selection = null;
     if (key.button === 64) {
       scrollUp(step);
     } else {
@@ -779,6 +804,11 @@ export function handleTranscriptClick(x: number, y: number): void {
   if (!entry?.fileRead) return;
 
   entry.collapsed = !(entry.collapsed ?? true);
+  // Collapsing a streaming box resumes following its newest rows; collapsing a
+  // finished box starts at the top of its static preview.
+  if (entry.collapsed) {
+    entry.boxScroll = entry.streaming === true ? Number.MAX_SAFE_INTEGER : 0;
+  }
   bumpTranscript();
   logAction("tool_output_toggle", {
     entryIndex: region.entryIndex,

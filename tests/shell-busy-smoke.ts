@@ -47,7 +47,7 @@ const server = Bun.serve({
     if (requestCount === 1) {
       // Ask for a slow command: backgrounds after the 1s grace, finishes ~2s.
       return sse([
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"shell","arguments":"{\\"command\\":\\"sleep 2; echo late-output\\"}"}}]}}]}',
+        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"shell","arguments":"{\\"command\\":\\"sleep 2; echo late-output; echo line3; echo line4; echo line5; echo line6; echo line7; echo line8; echo line9; echo line10; echo line11; echo line12; echo line13; echo line14; echo line15; echo line16; echo line17; echo line18; echo line19; echo line20\\"}"}}]}}]}',
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
         "data: [DONE]",
       ]);
@@ -97,7 +97,10 @@ try {
   proc.terminal!.write("run the slow thing\r");
   await wait(2600); // shell finished (~2s) while request 2 is still streaming
   const midClean = clean(output);
-  check("shell finished mid-turn", midClean.includes("moved to the background"));
+  check(
+    "shell finished mid-turn as a capped box",
+    midClean.includes("shell ·") && midClean.includes("echo line3"),
+  );
   check("queue counter never ticked for tool result", !/·\s*queue \d/.test(midClean));
 
   proc.terminal!.write("\x1b[1;2A"); // Shift+Up: must fall through to history, not "recover" a tool result
@@ -107,6 +110,10 @@ try {
   await wait(2500); // turn ends, boundary drain, third request answers
   const finalClean = clean(output);
   check("shell result injected at boundary", finalClean.includes("late-output"));
+  check(
+    "busy-path shell result collapses into a capped box while turn streams",
+    finalClean.includes("shell ·") && finalClean.includes("LMB expand ·"),
+  );
   check("model saw the injected result", finalClean.includes("saw=late"));
 } finally {
   // Shift+Up above filled the input box with the previous prompt, so "/quit"

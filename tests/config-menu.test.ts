@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
 import { renderScreen, wrapPromptLines, type MenuState } from "../src/ui";
 
-const config = loadConfig();
+// A test fixture: pin the default so the developer's saved global config
+// (which may have turned a switch on) cannot change what this suite checks.
+const config = { ...loadConfig(), showMemoryOps: false };
 
 const menuWith = (
   groups: MenuState["groups"],
@@ -92,6 +94,28 @@ describe("config menu popup", () => {
     const text = screen.lines.map(strip).join("\n");
     expect(text).toContain("● on");
     expect(text).toContain("○ off");
+  });
+
+  test("memory operations switch is hidden by default", () => {
+    expect(config.showMemoryOps).toBe(false);
+    const screen = renderScreen(
+      menuWith([
+        {
+          name: "Memory",
+          fields: [
+            {
+              key: "showMemoryOps",
+              label: "Memory ops",
+              value: config.showMemoryOps ? "show" : "hide",
+              cycle: ["show", "hide"],
+            },
+          ],
+        },
+      ]),
+    );
+    const text = screen.lines.map(strip).join("\n");
+    expect(text).toContain("Memory ops");
+    expect(text).toContain("○ hide");
   });
 
   test("read-only rows show the selection marker but no text caret", () => {

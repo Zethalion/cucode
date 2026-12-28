@@ -89,7 +89,9 @@ retries inside the workspace.
 
 The memory tools are exempt from the boundary either way: `remember` and
 `recall` address the sqlite store in `~/.cucode`, not a workspace path, and
-cucode's own session, settings and log files move with it.
+cucode's own session, settings and log files move with it. Their calls and
+results stay out of the transcript by default; turn them visible with the
+config menu's **Memory → Memory ops** switch (or `CUCODE_SHOW_MEMORY_OPS=on`).
 
 ## Agent modes
 
@@ -221,8 +223,22 @@ partial path. Keep typing to narrow the list.
 The file list is a workspace index built on first use and cached; `/reload`
 rebuilds it.
 
-## Collapsed file reads
+## Collapsed tool boxes
 
-`read_file` results and `@` attachment contents collapse into a box of up to 8
-file lines. Click the box with the **left mouse button** to expand it, click
-again to collapse. The collapsed footer reports how many lines are hidden.
+Tool-call argument blobs, tool results, `read_file` results and `@` attachment
+contents collapse into a **box capped at 10 rows high**: a header, at most eight
+output rows and a footer hint. While the model is still writing a tool call,
+the partial arguments already render in this collapsed box, so streamed JSON
+never floods the chat. Only **while that stream is still generating**, an
+overflowing box scrolls inside itself with an inline scrollbar on its right
+edge (`█` thumb, `│` track): it auto-follows the newest rows, and a **mouse
+wheel** notch over the box moves its visible window instead of scrolling the
+transcript. Once the box is finished, it shows static first rows, draws no
+inline scrollbar, and a wheel notch over it scrolls the transcript as usual.
+Background shell results (`[shell N finished: …]`) also collapse into this
+box when they land in the chat, including when injected at a step boundary
+while the turn is still streaming/generating.
+Click the box with the **left mouse button** to expand it, click again to
+collapse. Expanded output is uncapped and wraps in full; the collapsed footer
+reports `wheel scroll` (streaming only), `LMB expand`, and how many lines are
+hidden.

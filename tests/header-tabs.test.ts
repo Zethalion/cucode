@@ -94,6 +94,25 @@ describe("header tab strip", () => {
     expect(line.replace(/\x1b\[[0-9;]*m/g, "").length).toBeLessThanOrEqual(80);
   });
 
+  test("overflow: ▶ is pinned to the rightmost screen columns, left of +", () => {
+    const many = Array.from({ length: 8 }, (_, i) => session(`session number ${i}`, i));
+    const cols = 80;
+    const { line, regions } = renderHeaderTabs(many, cols);
+    const plain = line.replace(/\x1b\[[0-9;]*m/g, "");
+    // The whole row, including the arrow button, exactly fills the screen.
+    expect(plain.length).toBe(cols);
+    // The 3-column ▶ button occupies the final three columns.
+    const right = regions.find((r) => r.action === "right")!;
+    expect(right.xStart).toBe(cols - 2);
+    expect(right.xEnd).toBe(cols);
+    expect(plain.endsWith(" ▶ ")).toBe(true);
+    // "+" comes before the pinned arrow, so ▶ is the rightmost button.
+    expect(plain.indexOf("◀")).toBeGreaterThan(-1);
+    expect(plain.indexOf("+")).toBeGreaterThan(plain.indexOf("session"));
+    expect(plain.indexOf("+")).toBeLessThan(plain.indexOf("▶"));
+    expect(plain.indexOf("▶")).toBeGreaterThan(plain.indexOf("session"));
+  });
+
   test("scrolling shifts the window and swaps the dimmed arrow", () => {
     const many = Array.from({ length: 8 }, (_, i) => session(`session number ${i}`, i));
     const at0 = renderHeaderTabs(many, 80, 0);

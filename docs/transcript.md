@@ -7,6 +7,14 @@ top or bottom with `Home` / `End`, and scrolled with the mouse wheel. `/jump`
 opens a picker of user messages and scrolls directly to the selected one. The
 status row shows the scroll offset when the view is not at the bottom.
 
+Collapsed tool boxes are capped at ten rows high. While a box is still
+streaming/generating, overflowing output lives in a scrolling subwindow inside
+the chat with its own inline scrollbar and auto-follows the newest rows; a
+mouse wheel notch over it scrolls the box's window only and leaves the
+surrounding transcript where it was. A finished collapsed box shows static
+first rows, has no inner scroll, and a wheel notch over it scrolls the
+transcript as usual.
+
 ## The scrollbar
 
 When the transcript overflows the visible area, a scrollbar is drawn on the

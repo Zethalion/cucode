@@ -8,6 +8,35 @@ import type { Entry, SuggestionItem, SuggestionPopupState } from "./ui";
 
 export type { Entry };
 
+const SHELL_NOTICE_PREFIX = /^\[shell \d+ finished: /;
+const MEMORY_TOOL_NAMES = new Set(["remember", "recall"]);
+const MEMORY_CALL_PREFIX = /^(?:remember|recall)\s*\(/;
+
+function isMemoryOpEntry(entry: Entry): boolean {
+  if (entry.kind !== "tool") return false;
+  if (entry.toolName !== undefined && MEMORY_TOOL_NAMES.has(entry.toolName)) return true;
+  return MEMORY_CALL_PREFIX.test(entry.text.trimStart());
+}
+
+/**
+ * Normalize entries read back from history. Background shell notices logged
+ * before collapsed boxes stay plain `tool` prose and become collapsed boxes;
+ * memory tool entries logged under the old always-hidden rule gain `memoryOp`
+ * so config.showMemoryOps can reveal them instead of permanently hiding them.
+ */
+export function normalizeEntry(entry: Entry): Entry {
+  if (entry.kind === "tool" && !entry.fileRead && SHELL_NOTICE_PREFIX.test(entry.text)) {
+    entry.fileRead = true;
+    entry.collapsed = true;
+    entry.toolName = entry.toolName ?? "shell";
+  }
+  if (entry.hidden && isMemoryOpEntry(entry)) {
+    entry.memoryOp = true;
+    delete entry.hidden;
+  }
+  return entry;
+}
+
 export interface SessionMeta {
   id: string;
   name: string;
@@ -114,7 +143,7 @@ export function readSessionEntries(id: string): Entry[] {
       const parsed = JSON.parse(line) as Entry;
       if (parsed && typeof parsed === "object" && typeof parsed.text === "string" &&
         typeof parsed.kind === "string") {
-        out.push(parsed);
+        out.push(normalizeEntry(parsed));
       }
     } catch {
       // Skip corrupt lines (e.g. a write interrupted mid-line).

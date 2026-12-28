@@ -74,23 +74,52 @@ const proc = Bun.spawn(["bun", main], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Replay cursor-position escapes and wraps to find the screen row of `needle`. */
+function screenRow(stream: string, needle: string, cols = 100): number {
+  const at = stream.lastIndexOf(needle);
+  if (at < 0) return -1;
+  let row = 1;
+  let col = 1;
+  for (let i = 0; i < at; ) {
+    if (stream.startsWith("\x1b", i)) {
+      const move = /^\x1b\[(\d+)?(?:;(\d+)?)?H/.exec(stream.slice(i));
+      if (move) {
+        row = move[1] ? Number(move[1]) : 1;
+        col = move[2] ? Number(move[2]) : 1;
+        i += move[0].length;
+        continue;
+      }
+      const skip = /^\x1b(\[[0-9;?]*[A-Za-z~])/.exec(stream.slice(i));
+      i += skip ? skip[0].length : 1;
+      continue;
+    }
+    const ch = stream[i];
+    if (ch === "\n") { row += 1; col = 1; i += 1; continue; }
+    if (ch === "\r") { col = 1; i += 1; continue; }
+    col += 1;
+    if (col > cols) { row += 1; col = 1; }
+    i += 1;
+  }
+  return row;
+}
 
 proc.terminal!.write("read big.txt\r");
 await wait(2500);
 
-const topY = 6;
 const cleanScreen = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
 const collapsedShown = cleanScreen.includes("LMB expand");
 const baseline = output.length;
+const collapsedHintRow = screenRow(output, "LMB expand");
 
-proc.terminal!.write(`\x1b[<0;5;${topY}M\x1b[<0;5;${topY}m`);
+proc.terminal!.write(`\x1b[<0;5;${collapsedHintRow}M\x1b[<0;5;${collapsedHintRow}m`);
 await wait(300);
 const afterExpand = output.slice(baseline);
 const expandedShown = afterExpand.includes("LMB collapse");
 
 const baseline2 = output.length;
-proc.terminal!.write(`\x1b[<0;5;${topY}M\x1b[<0;5;${topY}m`);
+const expandedHintRow = screenRow(output, "LMB collapse");
+proc.terminal!.write(`\x1b[<0;5;${expandedHintRow}M\x1b[<0;5;${expandedHintRow}m`);
 await wait(300);
 const afterCollapse = output.slice(baseline2);
 const collapsedAgain = afterCollapse.includes("LMB expand");

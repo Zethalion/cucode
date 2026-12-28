@@ -11,7 +11,7 @@ import { setPendingClick, setSelection } from "./input";
 import { MemoryRow, activeMemories, getMemory, renderMemoryBlock, setMemorySource } from "./memory";
 import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
-import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
+import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, normalizeEntry, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
 import { AgentMode, CucodeMode, ensureModeNoteMessages, normalizeCucodeMode, normalizeMode } from "./mode";
 import { ensureDefaultPersona, getPersona, personaMemoryScope, personaSystemPrompt } from "./personas";
@@ -652,12 +652,13 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.messages[0] = { role: "system", content: systemPromptText(st) };
   if (surface?.agentModes !== false) ensureModeNote(st);
   if (st === state) setMemorySource(record.name);
-  st.entries = record.entries;
+  const restoredEntries = record.entries.map(normalizeEntry);
+  st.entries = restoredEntries;
   st.pagedBase = record.pagedBase ?? 0;
-  if (st.pagedBase === 0 && record.entries.length) {
+  if (st.pagedBase === 0 && restoredEntries.length) {
     // Pre-windowing session: the record holds the full history, so seed the
     // append-only log from it; eviction can then page everything back.
-    seedSessionEntries(record.id, record.entries);
+    seedSessionEntries(record.id, restoredEntries);
   }
   bumpTranscript(st);
   st.history = record.history;

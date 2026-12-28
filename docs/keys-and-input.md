@@ -12,7 +12,7 @@
 | `PageUp` / `PageDown` | scroll the transcript back / forward |
 | `Home` / `End` | jump the input caret to the start / end of the input box |
 | `Ctrl-Home` / `Ctrl-End` | jump to the top / bottom of the chat transcript |
-| Mouse wheel | scroll the transcript up / down |
+| Mouse wheel | scroll the transcript up / down; over a collapsed box still streaming/generating it scrolls that box's capped subwindow instead |
 | Scrollbar click | jump the transcript view to the clicked position |
 | `Ctrl-R` | recover the last queued message into the input line |
 | `Ctrl-C` | interrupt a streaming reply; quit when idle |
@@ -25,7 +25,7 @@
 | `↑` / `↓` | in the `@` popup: choose a file; otherwise recall prompt history |
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter` | save the config menu |
-| Left mouse click | expand or collapse a collapsed file-read box |
+| Left mouse click | expand or collapse a collapsed tool/file-read box |
 | Header tab click | switch to that session tab; a shell-subtask tab opens its output pane |
 | Header `×` click | close a session tab, or kill a running shell subtask |
 | `Esc` in a shell output pane | close the pane, back to the conversation |

@@ -169,7 +169,9 @@ stripped, the launcher and a generic verb (`bun`, `run`, `x`) drop out in
 favour of the program behind them, and a file argument contributes its bare
 name, `cd /x && bun test tests/speed.test.ts 2>&1 | tail -5` becomes
 `test speed.test`. When a strip cannot fit every tab, 3-column `◀`/`▶`
-arrows scroll it. Click a session tab body to switch to it; click its `×` to
+arrows scroll it; `▶` is pinned to the rightmost three screen columns (the
+`+` new-session button sits before it) so it stays at the far right edge at
+every scroll position. Click a session tab body to switch to it; click its `×` to
 close it (a subtask's `×` kills the process instead). Closing a session tab
 saves its snapshot and leaves it resumable; it never kills anything. A tab
 whose turn is streaming shows the spinner as its mark; a tab waiting on a
@@ -196,8 +198,8 @@ its `cd` boilerplate). Only the **three newest** jobs get lines, a long
 session accumulates dozens of finished ones, and the oldest are the least
 interesting, with the rest counted on a summary row above:
 `… +31 earlier jobs`. The strip refreshes as a job prints; a finished job's
-result lands in the chat (or at the next step boundary if a turn is still
-running). A job still waiting behind the 16-task parallel budget shows
+result lands in the chat as a collapsed shell box (or at the next step
+boundary if a turn is still running). A job still waiting behind the 16-task parallel budget shows
 `queued` instead of an elapsed time (dimmed, no output yet) and starts on
 its own as soon as a slot frees.
 

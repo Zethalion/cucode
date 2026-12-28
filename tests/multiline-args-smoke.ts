@@ -98,16 +98,19 @@ await wait(2500);
 const cleanScreen = stripAnsi(output);
 
 // The long call must render as a collapsed box labelled with the tool name.
-// The border's line count is computed from the entry text's real newlines, so
+// The box's line count is computed from the entry text's real newlines, so
 // "11 lines" proves the arguments broke across rows (a literal-\n blob would
-// report a single line).
+// report a single line). The header carries the stamped clock between the
+// tool name and the count.
 const callBoxShown =
-  cleanScreen.includes("write_file · 11 lines") && cleanScreen.includes("LMB expand");
+  cleanScreen.includes("write_file ·") &&
+  cleanScreen.includes("11 lines") &&
+  cleanScreen.includes("LMB expand");
 
 // Arguments must break across real rows, never keep the literal \n escape.
 // Scoped to the call box span: the result box legitimately shows the absolute
 // Windows path (...\note.txt), whose "\n" is a path separator, not an escape.
-const callBoxStart = cleanScreen.indexOf("write_file · 11 lines");
+const callBoxStart = cleanScreen.indexOf("write_file ·");
 // The band's last line is the hint; text boxes no longer draw a └ border.
 const callBoxEnd = cleanScreen.indexOf("LMB expand", callBoxStart);
 const callBoxSpan = callBoxStart >= 0 && callBoxEnd > callBoxStart

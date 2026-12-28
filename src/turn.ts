@@ -54,6 +54,21 @@ function chatMemoryContent(text: string, attachmentPaths: string[]): string {
 }
 
 
+/**
+ * A background shell notice is a tool result, so it collapses into the same
+ * capped box as other tool outputs instead of flooding the transcript as
+ * plain prose while the turn is streaming/generating.
+ */
+function shellNoticeEntry(text: string): Entry {
+  return {
+    kind: "tool",
+    text,
+    fileRead: true,
+    collapsed: true,
+    toolName: "shell",
+  };
+}
+
 export function submitPrompt(text: string, st: AppState = state): void {
   st.resumePending = false;
   st.resumeAfterTurn = false;
@@ -72,7 +87,7 @@ export function submitPrompt(text: string, st: AppState = state): void {
   const attachedImages: string[] = [];
 
   logAction("prompt", { text: redactSecrets(text, config) });
-  addEntry({ kind: shellNotice ? "tool" : "user", text }, st);
+  addEntry(shellNotice ? shellNoticeEntry(text) : { kind: "user", text }, st);
   st.suggestions = null;
 
   for (const ref of refs) {
@@ -178,7 +193,7 @@ export function drainQueueIntoContext(st: AppState = state, shellOnly = false): 
   // for, not the user's next instruction, and they arrived before anything
   // currently in the user queue.
   for (const message of st.pendingShell.splice(0, st.pendingShell.length)) {
-    addEntry({ kind: "tool", text: message }, st);
+    addEntry(shellNoticeEntry(message), st);
     st.messages.push({ role: "user", content: message });
     logAction("queue_injected", { message: redactSecrets(message, config), source: "shell" });
     debugCall(config, "queue", "inject", {
@@ -189,7 +204,7 @@ export function drainQueueIntoContext(st: AppState = state, shellOnly = false): 
   }
   if (!shellOnly) {
     for (const message of st.queue.splice(0, st.queue.length)) {
-      addEntry({ kind: isShellNotice(message) ? "tool" : "user", text: message }, st);
+      addEntry(isShellNotice(message) ? shellNoticeEntry(message) : { kind: "user", text: message }, st);
       st.messages.push({ role: "user", content: message });
       logAction("queue_injected", { message: redactSecrets(message, config) });
       debugCall(config, "queue", "inject", {
@@ -697,6 +712,9 @@ export async function runTurn(st: AppState = state): Promise<void> {
   // step log all target THIS tab, even after the user switches away.
   const pendingStepEntries: Entry[] = [];
   const flushStepEntries = (): void => {
+    // Flushed entries are final: a partial tool box stays collapsed but stops
+    // being treated as still streaming/generating.
+    for (const entry of pendingStepEntries) delete entry.streaming;
     appendSessionEntries(st.session.id, pendingStepEntries);
     pendingStepEntries.length = 0;
     st.evictFloor = 0;
@@ -835,7 +853,19 @@ export async function runTurn(st: AppState = state): Promise<void> {
       let liveDraftEntry: Entry | null = null;
       let liveDraftText = "";
       const makeLiveToolEntry = (): Entry => {
-        const entry: Entry = { kind: "tool", text: "", t: Date.now() };
+        // Partial call output renders as a collapsed scrolling box just like a
+        // completed call box, so streamed arguments stay capped at ten rows
+        // instead of flooding the transcript while the model writes them.
+        const entry: Entry = {
+          kind: "tool",
+          text: "",
+          t: Date.now(),
+          fileRead: true,
+          collapsed: true,
+          toolName: "tool",
+          streaming: true,
+          boxScroll: Number.MAX_SAFE_INTEGER,
+        };
         st.entries.push(entry);
         pendingStepEntries.push(entry);
         return entry;
@@ -848,11 +878,13 @@ export async function runTurn(st: AppState = state): Promise<void> {
           liveToolEntries.set(key, entry);
           const name = call.function.name || "tool";
           const args = call.function.arguments || "";
+          entry.toolName = name;
           entry.text = `${formatToolCall(name, redactSecrets(args, config))}…`;
-          entry.hidden = MEMORY_TOOLS.has(name) || undefined;
+          entry.memoryOp = MEMORY_TOOLS.has(name) || undefined;
         } else {
           if (!liveDraftEntry) liveDraftEntry = makeLiveToolEntry();
           liveDraftText += chunk;
+          liveDraftEntry.toolName = "tool";
           liveDraftEntry.text = `tool call\n${liveDraftText}`;
           entry = liveDraftEntry;
         }
@@ -1204,7 +1236,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
           imagePath: resultImage,
           diff: diffSplit ? diffSplit.rows : undefined,
           collapsed: true,
-          hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
+          memoryOp: MEMORY_TOOLS.has(call.function.name) || undefined,
         });
         // Image vision (default on): hand the picture itself to the model's
         // vision tower as an image_url part, scaled + JPEG-encoded and cached
@@ -1279,7 +1311,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
           collapsed: callAsBox || undefined,
           toolName: callAsBox ? call.function.name : undefined,
           filePath: callFilePath,
-          hidden: MEMORY_TOOLS.has(call.function.name) || undefined,
+          memoryOp: MEMORY_TOOLS.has(call.function.name) || undefined,
         });
         logAction("tool_call", {
           name: call.function.name,

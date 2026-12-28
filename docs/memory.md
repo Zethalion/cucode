@@ -209,7 +209,10 @@ The model gets the same store through two tools:
 - `recall`, search older entries
 
 Both read and write the same database as `/memory`. See
-[Tools and files](tools-and-files.md).
+[Tools and files](tools-and-files.md). The config menu's **Memory → Memory ops**
+switch controls whether these operations appear in the transcript: **hide** is
+the default (the tools stay internal machinery); **show** renders their calls
+and results as collapsed tool boxes like any other tool result.
 
 ## Outside the TUI
 

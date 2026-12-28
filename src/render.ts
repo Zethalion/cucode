@@ -176,7 +176,7 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
   // entry (the confirmation is a status line), so entriesRev holds still and
   // the chat keeps drawing the old layout, looking unsaved.
   const knobs =
-    `${config.showReasoning ? 1 : 0}${config.chatShowReasoning ? 1 : 0}${config.ambiguousWide ? 1 : 0}${config.extendedSessionView ? 1 : 0}|${config.userNick}|${config.diffMode}|${state.cucodeMode}|${state.persona ?? ""}`;
+    `${config.showReasoning ? 1 : 0}${config.chatShowReasoning ? 1 : 0}${config.showMemoryOps ? 1 : 0}${config.ambiguousWide ? 1 : 0}${config.extendedSessionView ? 1 : 0}|${config.userNick}|${config.diffMode}|${state.cucodeMode}|${state.persona ?? ""}`;
   // Who is speaking, and whether thinking is on, belong to the surface rather
   // than to the entries: the same entry log renders as "cucode" in code mode and
   // as the persona's name in chat.

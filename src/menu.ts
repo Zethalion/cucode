@@ -1158,6 +1158,13 @@ export function openMenu(): void {
             action: "memory",
             hint: "Open the memory manager: browse, view, create, edit and delete the records that get injected into the prompt. Space or a click opens it; Esc returns here.",
           },
+          {
+            key: "showMemoryOps",
+            label: "Memory ops",
+            value: config.showMemoryOps ? "show" : "hide",
+            cycle: ["show", "hide"],
+            hint: "show: remember and recall tool calls, their boxes and results appear in the transcript like any other tool operation. hide (the default): memory operations stay internal and invisible.",
+          },
         ],
       },
       {
@@ -1903,6 +1910,17 @@ export function saveMenu(): void {
   const memoryValue = get("memoryEnabled").trim().toLowerCase();
   const memoryScopeValue = get("memoryScope").trim().toLowerCase();
   const memoryMaxChars = Number(get("memoryMaxChars").trim());
+  const hasMemoryOpsField = allFields.some((field) => field.key === "showMemoryOps");
+  const showMemoryOpsValue = hasMemoryOpsField
+    ? get("showMemoryOps").trim().toLowerCase()
+    : config.showMemoryOps
+      ? "show"
+      : "hide";
+  if (hasMemoryOpsField && showMemoryOpsValue !== "show" && showMemoryOpsValue !== "hide") {
+    menu.notice = "Memory ops must be 'show' or 'hide'.";
+    drawNow();
+    return;
+  }
 
   if (memoryScopeValue !== "local" && memoryScopeValue !== "global") {
     menu.notice = "Memory scope must be 'local' or 'global'.";
@@ -2205,6 +2223,7 @@ export function saveMenu(): void {
   config.memoryEnabled = memoryValue === "on";
   config.memoryScope = memoryScopeValue === "global" ? "global" : "local";
   config.memoryMaxChars = memoryMaxChars;
+  config.showMemoryOps = showMemoryOpsValue === "show";
   config.chatMemoryPolicy = chatMemoryPolicyValue as "prompts" | "both" | "off";
   config.debugEnabled = debugValue === "on";
   config.debugChannels = debugChannels;

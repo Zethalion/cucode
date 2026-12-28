@@ -150,6 +150,12 @@ export interface Config {
   debugChannels: string[];
   memoryEnabled: boolean;
   /**
+   * Show memory tool operations (`remember`, `recall`, their call boxes and
+   * results) in the transcript. Hidden by default: these tools are internal
+   * machinery the model runs silently.
+   */
+  showMemoryOps: boolean;
+  /**
    * Which store a coding session writes to. "local" (the default) is this
    * folder's own database at `<cwd>/.cucode/memory.db`: what cucode learns
    * about a repository stays with the repository, and a new folder starts with
@@ -190,7 +196,7 @@ export interface Config {
   mouseCapture: boolean;
   /** Show the second, per-session bar with Chat, Stats and shell tabs. */
   extendedSessionView: boolean;
-  /** Transcript lines one mouse-wheel notch scrolls, up or down (1-20). */
+  /** Transcript lines (or a streaming collapsed tool box's rows) one mouse-wheel notch scrolls, up or down (1-20). */
   wheelScrollLines: number;
   /** When true, reading an image file also attaches the picture itself to
    * the tool result (OpenAI image_url part) so the model's vision tower can
@@ -405,6 +411,7 @@ const DEFAULTS: Config = {
   debugEnabled: false,
   debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn", "session"],
   memoryEnabled: true,
+  showMemoryOps: false,
   memoryScope: "local",
   memoryMaxChars: 4_000,
   chatMemoryPolicy: "prompts",
@@ -593,6 +600,7 @@ function applyConfigFile(config: Config, file: string): void {
     );
   }
   if (typeof saved.memoryEnabled === "boolean") config.memoryEnabled = saved.memoryEnabled;
+  if (typeof saved.showMemoryOps === "boolean") config.showMemoryOps = saved.showMemoryOps;
   if (saved.memoryScope === "global" || saved.memoryScope === "local") config.memoryScope = saved.memoryScope;
   if (typeof saved.ambiguousWide === "boolean") config.ambiguousWide = saved.ambiguousWide;
   if (saved.diffMode === "merged" || saved.diffMode === "side-by-side") {
@@ -833,6 +841,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   }
   if (process.env.CUCODE_MEMORY !== undefined) {
     config.memoryEnabled = envBool("CUCODE_MEMORY", config.memoryEnabled);
+  }
+  if (process.env.CUCODE_SHOW_MEMORY_OPS !== undefined) {
+    config.showMemoryOps = envBool("CUCODE_SHOW_MEMORY_OPS", config.showMemoryOps);
   }
   if (process.env.CUCODE_MEMORY_SCOPE !== undefined) {
     const scope = process.env.CUCODE_MEMORY_SCOPE.trim().toLowerCase();

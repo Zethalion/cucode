@@ -114,13 +114,21 @@ proc.terminal!.write("go\r");
 const ctxSeen: string[] = [];
 const speedSeen: string[] = [];
 let liveToolSeen = false;
+let liveBoxHeaderSeen = false;
+let liveBoxHintSeen = false;
+let liveBoxBandSeen = false;
 let mark = output.length;
 for (let s = 0; s < 8; s += 1) {
   await wait(400);
   const chunk = output.slice(mark);
   mark = output.length;
   const plainChunk = chunk.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  // Row-diff frames only repaint changed rows, so header, content and hint can
+  // arrive in different samples; collect them across the streaming window.
   if (plainChunk.includes("shell(") && plainChunk.includes("…")) liveToolSeen = true;
+  if (plainChunk.includes("shell ·")) liveBoxHeaderSeen = true;
+  if (plainChunk.includes("LMB expand")) liveBoxHintSeen = true;
+  if (chunk.includes("48;5;17")) liveBoxBandSeen = true;
   for (const m of chunk.matchAll(/ctx ([\d,]+)\/4,096/g)) ctxSeen.push(m[1]);
   for (const m of chunk.matchAll(/(\d+\.\d) tok\/s/g)) speedSeen.push(m[1]);
 }
@@ -129,9 +137,13 @@ const distinctCtx = new Set(ctxSeen);
 check("ctx readout grows while the tool call streams", distinctCtx.size >= 3);
 check("tok/s updates while the tool call streams", new Set(speedSeen).size >= 3);
 check("tool call streams to console", liveToolSeen);
+check(
+  "streamed tool call stays in collapsed box",
+  liveBoxHeaderSeen && liveBoxHintSeen && liveBoxBandSeen,
+);
 
 // The tool ran and the answer arrived: the turn completed normally.
-await wait(2000);
+await wait(4000);
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 check("tool result box shown", clean.includes("echo"));
 check("follow-up answer rendered", clean.includes("word10"));

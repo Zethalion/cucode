@@ -50,6 +50,11 @@ describe("project settings layer", () => {
     expect(config.maxContext).toBe(baseline.maxContext);
   });
 
+  test("showMemoryOps defaults hidden and the project layer can turn it on", () => {
+    expect(loadConfig(workspace({ showMemoryOps: false })).showMemoryOps).toBe(false);
+    expect(loadConfig(workspace({ showMemoryOps: true })).showMemoryOps).toBe(true);
+  });
+
   test("a malformed project layer is ignored rather than fatal to the load", () => {
     const dir = workspace({ model: "project-model" });
     writeFileSync(join(dir, ".cucode", "config.json"), "{ nope", "utf8");

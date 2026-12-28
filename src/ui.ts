@@ -42,8 +42,30 @@ export interface Entry {
   imagePath?: string;
   /** Structured line diff of a write/edit result, drawn per config.diffMode. */
   diff?: DiffRow[];
-  /** Internal-only entries (memory tools) never reach the transcript. */
+  /**
+   * Internal entries that stay out of the transcript (empty assistant replies,
+   * etc.). Memory operations use `memoryOp` instead so config.showMemoryOps can
+   * reveal them.
+   */
   hidden?: boolean;
+  /**
+   * Memory tool operation (`remember` / `recall`): its call and result entries.
+   * Hidden by default; shown when config.showMemoryOps is on.
+   */
+  memoryOp?: boolean;
+  /**
+   * First visible row of a collapsed tool box's scrolling subwindow. Only a
+   * streaming/generating box honors it; expanding ignores this offset and
+   * shows the full wrapped output.
+   */
+  boxScroll?: number;
+  /**
+   * True while the box is still being filled by the stream (partial tool-call
+   * arguments). Streaming boxes auto-follow their newest rows and accept a
+   * mouse-wheel scroll inside the box; finished boxes show static top rows
+   * and leave the wheel to the transcript.
+   */
+  streaming?: boolean;
 }
 
 export interface ClickRegion {
@@ -128,6 +150,7 @@ export type MenuFieldKey =
   | "compactInstructions"
   | "compactShowSummary"
   | "memoryEnabled"
+  | "showMemoryOps"
   | "memoryScope"
   | "memoryMaxChars"
   | "chatMemoryPolicy"
@@ -929,6 +952,9 @@ export function extractSelectedText(
 }
 
 const FILE_BOX_BORDER = "\x1b[90m";
+// Collapsed tool boxes show at most eight output rows plus a header and a
+// footer hint: the whole subwindow stays capped at ten rows high. Overflow
+// scrolls inside the box with an inline scrollbar rather than flooding chat.
 const FILE_BOX_MAX_LINES = 8;
 
 // Text tool task boxes (read/write/edit/shell output) sit on a dark blue
@@ -956,15 +982,45 @@ function toolBoxAccent(toolName: string): string {
   return `${TOOL_ACCENTS[toolName] ?? "\x1b[90m"}▍\x1b[39m`;
 }
 
+/** Clip styled text to width, marking clipped content with a trailing ellipsis. */
+function clipBandText(text: string, width: number): string {
+  const w = Math.max(1, width);
+  if (visibleLength(text) <= w) return fitVisible(text, w);
+  // fitVisible already pads to w-1; the ellipsis occupies the last cell so
+  // the row still fills the band width and a clipped line never looks cleanly
+  // ended.
+  return `${fitVisible(text, Math.max(1, w - 1))}${RESET}…`;
+}
+
 /** One band line: accent bar + configurable background, no borders. */
 function toolBoxLine(text: string, width: number, accent = "", background = TOOL_BOX_BG): string {
   const inner = Math.max(1, width - 2 - (accent ? 1 : 0));
-  const clipped = fitVisible(text, inner);
+  const clipped = clipBandText(text, inner);
   const pad = Math.max(0, inner - visibleLength(clipped));
   // Highlighting ends with a full reset; re-arm the background after it so
   // the band survives inner escape codes.
   const body = clipped.replace(/\x1b\[0m/g, `\x1b[0m${background}`);
   return `${accent}${background} ${body}${" ".repeat(pad)} ${RESET}`;
+}
+
+/**
+ * One content row of a collapsed scrolling box: the usual band line plus an
+ * inline scrollbar column on its right edge (`█` thumb, `│` track).
+ */
+function toolBoxScrollLine(
+  text: string,
+  width: number,
+  accent: string,
+  thumb: boolean,
+  background = TOOL_BOX_BG,
+): string {
+  // accent(1) + left space(1) + content + bar(1) + right space(1) = width.
+  const inner = Math.max(1, width - 3 - (accent ? 1 : 0));
+  const clipped = clipBandText(text, inner);
+  const pad = Math.max(0, inner - visibleLength(clipped));
+  const body = clipped.replace(/\x1b\[0m/g, `\x1b[0m${background}`);
+  const bar = thumb ? `\x1b[97m█${background}` : `\x1b[90m│${background}`;
+  return `${accent}${background} ${body}${" ".repeat(pad)}${bar} ${RESET}`;
 }
 
 function fileBoxTopBorder(label: string, width: number): string {
@@ -1002,6 +1058,38 @@ function dsmlRenderText(text: string, config: Config): string {
 }
 
 /**
+ * Collapsed-box body rows: raw text rows plus diff rows rendered for the
+ * configured layout. This mirrors renderFileReadEntry's body construction, so
+ * the scroll range and the "more" count agree with what the box shows.
+ */
+function collapsedBoxParts(entry: Entry, width: number, config: Config): {
+  rawLines: string[];
+  diffRows: DiffRow[];
+  renderedDiff: string[];
+} {
+  const cleaned = stripControls(redactSecrets(dsmlRenderText(entry.text, config), config));
+  const rawLines = cleaned.split(/\r?\n/);
+  const diffRows = entry.diff ?? [];
+  const renderedDiff = diffRows.length
+    ? renderDiffRows(diffRows, config.diffMode, Math.max(20, width) - 3)
+    : [];
+  return { rawLines, diffRows, renderedDiff };
+}
+
+/**
+ * Largest starting row a streaming collapsed box's subwindow can show. Zero
+ * means the box is finished, the output fits in the eight-row viewport, or it
+ * does not scroll internally.
+ */
+export function collapsedBoxScrollMax(entry: Entry, width: number, config: Config): number {
+  if (entry.streaming !== true || !entry.fileRead || entry.imagePath || entry.collapsed === false) {
+    return 0;
+  }
+  const { rawLines, renderedDiff } = collapsedBoxParts(entry, width, config);
+  return Math.max(0, rawLines.length + renderedDiff.length - FILE_BOX_MAX_LINES);
+}
+
+/**
  * Whether a tool box has anything the collapsed view does not show: lines
  * beyond the preview, or lines too wide for the box (clipped collapsed,
  * wrapped when expanded). Images always open a preview, and an expanded box
@@ -1009,10 +1097,9 @@ function dsmlRenderText(text: string, config: Config): string {
  */
 export function boxHasMoreToSee(entry: Entry, width: number, config: Config): boolean {
   if (entry.imagePath || entry.collapsed === false) return true;
-  const cleaned = stripControls(redactSecrets(dsmlRenderText(entry.text, config), config));
-  const rawLines = cleaned.split(/\r?\n/);
-  const diffRows = entry.diff ?? [];
-  if (rawLines.length + diffRows.length > FILE_BOX_MAX_LINES) return true;
+  if (!entry.fileRead) return false;
+  const { rawLines, diffRows, renderedDiff } = collapsedBoxParts(entry, width, config);
+  if (rawLines.length + renderedDiff.length > FILE_BOX_MAX_LINES) return true;
   // Band content is clipped at width - 3 (accent + one space each side).
   const limit = Math.max(20, width) - 3;
   if (rawLines.some((l) => displayWidth(l) > limit)) return true;
@@ -1208,20 +1295,56 @@ function renderFileReadEntry(entry: Entry, width: number, config: Config): strin
     : `${body.length} lines`;
 
   if (collapsed) {
-    const shown = body.slice(0, FILE_BOX_MAX_LINES);
-    const hidden = Math.max(0, body.length - shown.length);
+    const visibleRows = FILE_BOX_MAX_LINES;
+    const totalRows = body.length;
+    const scrollable = totalRows > visibleRows;
+    const streaming = entry.streaming === true;
+    const maxStart = Math.max(0, totalRows - visibleRows);
+    // Only a box still streaming/generating scrolls inside itself: it follows
+    // the newest rows unless the user wheeled it up. A finished collapsed box
+    // always shows its first rows and leaves wheel scrolling to the transcript.
+    const start = streaming
+      ? Math.min(maxStart, Math.max(0, entry.boxScroll ?? Number.MAX_SAFE_INTEGER))
+      : 0;
+    const shownCount = Math.min(visibleRows, totalRows);
+    const shown = body.slice(start, start + shownCount);
+    const hidden = Math.max(0, totalRows - visibleRows);
     // Collapsed lines are clipped to the box; expanded ones wrap. So even
     // with no hidden lines there is more to see when a line is too wide.
+    const limit = boxWidth - 3;
     const clipped =
-      rawLines.some((l) => displayWidth(l) > boxWidth - 2) ||
+      rawLines.some((l) => displayWidth(l) > limit) ||
       (config.diffMode === "merged" &&
-        diffRows.some((r) => displayWidth(stripControls(r.text)) + 2 > boxWidth - 2));
+        diffRows.some((r) => displayWidth(stripControls(r.text)) + 2 > limit));
     lines.push(toolBoxLine(`${TOOL_BOX_HEAD}${name}${boxClock(entry)} · ${countLabel}\x1b[0m`, boxWidth, accent));
-    for (const line of shown) {
-      lines.push(toolBoxLine(line, boxWidth, accent));
+    if (scrollable && streaming) {
+      // While the stream is still generating, the collapsed output lives in a
+      // capped scrolling subwindow: the inline scrollbar and wheel over the box
+      // move the window instead of scrolling the transcript or letting the box
+      // grow past ten rows.
+      const thumbLen = Math.max(1, Math.round((shownCount / totalRows) * shownCount));
+      const thumbTop =
+        maxStart > 0 ? Math.round((start / maxStart) * (shownCount - thumbLen)) : 0;
+      for (let row = 0; row < shownCount; row += 1) {
+        lines.push(
+          toolBoxScrollLine(
+            shown[row],
+            boxWidth,
+            accent,
+            row >= thumbTop && row < thumbTop + thumbLen,
+          ),
+        );
+      }
+    } else {
+      for (const line of shown) lines.push(toolBoxLine(line, boxWidth, accent));
     }
-    const hint =
-      hidden > 0 ? `LMB expand · ${hidden} more` : clipped ? "LMB expand" : "";
+    const hintParts: string[] = [];
+    // A finished box does not scroll inside; only a streaming box takes wheel
+    // notches away from the transcript.
+    if (scrollable && streaming) hintParts.push("wheel scroll");
+    if (hidden > 0) hintParts.push(`LMB expand · ${hidden} more`);
+    else if (clipped) hintParts.push("LMB expand");
+    const hint = hintParts.join(" · ");
     if (hint) lines.push(toolBoxLine(`${TOOL_BOX_HINT}${hint}\x1b[0m`, boxWidth, accent));
     return lines;
   }
@@ -1516,6 +1639,8 @@ interface EntryRenderCache {
   imagePath: string | undefined;
   fileRead: boolean | undefined;
   t: number | undefined;
+  boxScroll: number | undefined;
+  streaming: boolean | undefined;
   lines: string[];
   hasMoreToSee: boolean;
 }
@@ -1569,7 +1694,9 @@ function entryCacheFresh(cache: EntryRenderCache, entry: Entry): boolean {
     entry.toolName === cache.toolName &&
     entry.imagePath === cache.imagePath &&
     entry.fileRead === cache.fileRead &&
-    entry.t === cache.t
+    entry.t === cache.t &&
+    entry.boxScroll === cache.boxScroll &&
+    entry.streaming === cache.streaming
   );
 }
 
@@ -1591,10 +1718,12 @@ export function renderTranscriptDetailed(
   const regions: ClickRegion[] = [];
   const ranges: EntryRange[] = [];
   const showReasoning = view ? view.showReasoning : config.showReasoning;
+  const showMemoryOps = config.showMemoryOps === true;
 
   for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
     const entry = entries[entryIndex];
     if (entry.hidden) continue;
+    if (entry.memoryOp === true && !showMemoryOps) continue;
     if (entry.kind === "reasoning" && !showReasoning) continue;
 
     // Per-entry memo: on a hit the lines array is reused as-is (callers only
@@ -1630,6 +1759,8 @@ export function renderTranscriptDetailed(
         imagePath: entry.imagePath,
         fileRead: entry.fileRead,
         t: entry.t,
+        boxScroll: entry.boxScroll,
+        streaming: entry.streaming,
         lines: rendered,
         hasMoreToSee: hasMore,
       });
@@ -1942,10 +2073,24 @@ export function renderHeaderTabs(
     regions.push({ xStart: x + lw + 3, xEnd: x + lw + 3, tab: t, close: true });
     x += lw + 5;
   }
-  if (overflow) arrow("▶", canRight, "right");
   if (showNew) {
     line += `\x1b[1m +${RESET}`;
     regions.push({ xStart: x, xEnd: x + 1, close: false, action: "new" });
+    x += 2;
+  }
+  if (overflow) {
+    // The right-scroll arrow is a 3-column button pinned to the last three
+    // screen columns, so it stays at the far right edge regardless of which
+    // tabs are visible. Pad/clip the preceding strip to leave exactly those
+    // three columns free, keeping the arrow itself on screen.
+    line = fitVisible(line, Math.max(0, cols - 3));
+    const glyph = canRight ? INPUT_FG : "\x1b[38;5;244m";
+    line += `${INPUT_BG}${glyph} ▶ ${RESET}`;
+    regions.push({ xStart: cols - 2, xEnd: cols, close: false, action: "right" });
+  } else {
+    // A strip that fits stays inside the terminal width; on a narrow screen
+    // an oversized first tab is clipped rather than overflowing the header.
+    line = fitVisible(line, cols);
   }
   return { line, regions };
 }
