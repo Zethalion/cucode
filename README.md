@@ -119,3 +119,7 @@ ke.ts`) needs the local provider running.
 
 cucode is a personal, evolving project. Bug reports, ideas, and side-by-side
 comparisons are welcome at [GitHub issues](https://github.com/Zethalion/cucode/issues).
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE).
