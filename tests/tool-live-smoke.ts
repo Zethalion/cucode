@@ -17,6 +17,18 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"tool live"}}]}\ndata: [DONE]\n\n'),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     const hasToolResult = body.messages?.some((message: any) => message.role === "tool");
     const isPrompt = body.messages?.some(
       (message: any) => message.role === "user" && message.content === "go",
@@ -108,6 +120,8 @@ const check = (name: string, pass: boolean) => {
 };
 
 await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("go\r");
 
 // Watch the raw PTY stream across the tool-call streaming window (~3s).
@@ -144,7 +158,7 @@ check(
 
 // The tool ran and the answer arrived: the turn completed normally.
 await wait(4000);
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 check("tool result box shown", clean.includes("echo"));
 check("follow-up answer rendered", clean.includes("word10"));
 

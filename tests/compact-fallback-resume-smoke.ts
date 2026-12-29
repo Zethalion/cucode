@@ -56,6 +56,12 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     const text = JSON.stringify(body);
     if (text.includes("title coding-agent sessions")) return sse("mock title");
     if (text.includes("Conversation to compact")) {
@@ -142,6 +148,17 @@ function spawn(cwd: string, home: string, args: string[] = [], triggerPercent = 
     },
     terminal: { cols: 100, rows: 30, data(_t, d) { output += d.toString(); } },
   });
+  // Dismiss the startup chooser. A resumed process can finish its one turn and
+  // exit before this timer fires; writing to a closed terminal then raises
+  // EPIPE after the checks have already passed.
+  setTimeout(() => {
+    if (proc.exitCode !== null) return;
+    try {
+      proc.terminal!.write("\r");
+    } catch {
+      // Child already exited; the chooser dismiss is moot.
+    }
+  }, 1200);
   return { proc, get output() { return output; } };
 }
 

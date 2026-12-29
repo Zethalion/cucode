@@ -21,18 +21,23 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
-    // The session titler side-call must not masquerade as the prompt request.
-    if (!String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    // Session titler and startup capacity probe are side calls; neither is a
+    // prompt request.
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (
+      !tail.startsWith("You title coding-agent sessions") &&
+      !tail.startsWith("Reply with the single character ok")
+    ) {
       lastBody = body;
     }
   const lastUser = (body.messages ?? [])
     .filter((m: any) => m.role === "user")
     .pop();
-  // The first answer ends with numbered choices: they become the
-  // next-steps popup, which the resume below must bring back live.
+  // The first answer offers numbered choices: the offer-framed list becomes
+  // the next-steps popup, which the resume below must bring back live.
   const content =
     String(lastUser?.content ?? "") === "hello session"
-      ? "session reply\n1. Keep going - inspect the result\n2. Commit - the fix is tested"
+      ? "session reply\n\nWant me to continue?\n1. Keep going - inspect the result\n2. Commit - the fix is tested"
       : "session reply";
     return sse([
       `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}`,

@@ -18,15 +18,25 @@ describe("parseSuggestions", () => {
     expect(parsed.stripped).toBe(text);
   });
 
-  test("an offered list becomes clickable choices and leaves the prose", () => {
+  test("a bare next-steps label does not turn user tasks into choices", () => {
     const text =
       "The fix is in. Next steps:\n" +
+      "1. Restart cucode\n" +
+      "2. Run the tests\n";
+    const parsed = parseSuggestions(text);
+    expect(parsed.items).toHaveLength(0);
+    expect(parsed.stripped).toBe(text);
+  });
+
+  test("an offered list becomes clickable choices and leaves the prose", () => {
+    const text =
+      "The fix is in. Which should I do next?\n" +
       "1. Run the full suite — bun test, about 35 s\n" +
       "2. Commit — conventional message\n";
     const parsed = parseSuggestions(text);
     expect(parsed.items.map((item) => item.title)).toEqual(["Run the full suite", "Commit"]);
     expect(parsed.items[0].detail).toBe("bun test, about 35 s");
-    expect(parsed.stripped).toBe("The fix is in. Next steps:");
+    expect(parsed.stripped).toBe("The fix is in. Which should I do next?");
   });
 
   test("a question frames the list even without a keyword", () => {
@@ -47,9 +57,11 @@ describe("parseSuggestions", () => {
     const lone = parseSuggestions("Next steps:\n1. Only one thing\n");
     expect(lone.items).toHaveLength(0);
     expect(lone.stripped).toBe("Next steps:\n1. Only one thing\n");
-    const many = parseSuggestions("Options:\n" + "1. step\n".repeat(6));
+    const bareOptions = parseSuggestions("Options:\n1. one\n2. two\n");
+    expect(bareOptions.items).toHaveLength(0);
+    const many = parseSuggestions("Options: choose one\n" + "1. step\n".repeat(6));
     expect(many.items).toHaveLength(4);
-    expect(many.stripped).toBe("Options:\n1. step\n1. step");
+    expect(many.stripped).toBe("Options: choose one\n1. step\n1. step");
   });
 
   test("a prose list mid-reply does not block a real offer later", () => {

@@ -174,6 +174,66 @@ describe("subagents", () => {
     }
   });
 
+  test("an aborted waiter does not consume the next worker slot", async () => {
+    const fake = scripted(43297, [
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return answer("first report");
+      },
+      () => answer("next report"),
+    ]);
+    const deps = {
+      config: mockConfig(43297, 2),
+      cwd: "/tmp",
+      tools: [],
+      runTool: async () => "out",
+    };
+    const controller = new AbortController();
+    try {
+      const first = runSubagent({ task: "first" }, deps);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const cancelled = runSubagent({ task: "cancelled" }, { ...deps, signal: controller.signal });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      controller.abort();
+      await expect(cancelled).rejects.toThrow("subagent cancelled");
+      const next = runSubagent({ task: "next" }, deps);
+      const results = await Promise.all([first, next]);
+      expect(results.map((result) => result.report)).toEqual(["first report", "next report"]);
+      expect(subagentLoad()).toEqual({ inUse: 0, waiting: 0 });
+    } finally {
+      fake.server.stop();
+    }
+  });
+
+  test("runTool forwards its abort signal to the worker", async () => {
+    const fake = scripted(43298, [
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return answer("too late");
+      },
+    ]);
+    const controller = new AbortController();
+    try {
+      const pending = runTool(
+        "subagent",
+        JSON.stringify({ task: "read something" }),
+        mockConfig(43298, 2),
+        "/tmp",
+        undefined,
+        undefined,
+        "build",
+        undefined,
+        "code",
+        controller.signal,
+      );
+      setTimeout(() => controller.abort(), 20);
+      await expect(pending).rejects.toThrow();
+      expect(subagentLoad()).toEqual({ inUse: 0, waiting: 0 });
+    } finally {
+      fake.server.stop();
+    }
+  });
+
   test("three slots offer two workers, and the tool appears with them", async () => {
     expect(subagentBudget(mockConfig(1, 4))).toBe(3);
     const names = (parallel: number) =>

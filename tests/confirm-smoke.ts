@@ -35,6 +35,15 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"confirm test"}}]}', "data: [DONE]\n"]);
+    }
     const hasTool = (body.messages ?? []).some((m: any) => m.role === "tool");
     if (!hasTool) {
       return sse([
@@ -74,15 +83,27 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
-proc.terminal!.write("Run the confirm test.\r");
+const waitFor = async (fn: () => boolean, ms = 6000): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return fn();
+};
 await new Promise((resolve) => setTimeout(resolve, 1200));
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await new Promise((resolve) => setTimeout(resolve, 300));
+proc.terminal!.write("Run the confirm test.\r");
+await waitFor(() => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").includes("Run shell command?"), 5000);
 proc.terminal!.write("y\r");
-await new Promise((resolve) => setTimeout(resolve, 1500));
+await waitFor(() => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").includes("hello from confirm"), 5000);
+await waitFor(() => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").includes("Command finished."), 6000);
 proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 console.log(clean.split("\n").slice(-30).join("\n"));
 console.log("--- checks ---");
 console.log("confirmation shown:", clean.includes("Run shell command?"));

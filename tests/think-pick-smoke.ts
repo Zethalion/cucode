@@ -28,7 +28,7 @@ const proc = Bun.spawn(["bun", join(process.cwd(), "src", "main.ts")], {
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const clean = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const results: string[] = [];
 const check = (name: string, pass: boolean) => {
   results.push(`${pass ? "✓" : "✗"} ${name}`);
@@ -77,7 +77,7 @@ check("choice 5 saves high to config", saved.thinkingLevel === "high");
 check("info line confirms", clean(output).includes("Thinking level set to high."));
 // The info line trails the status row until its notice expires; wait for the
 // plain readout to return before sampling it.
-await wait(6500);
+await wait(4300); // note expires after 4s; readout returns before sampling
 check("status row follows", (await screenNow()).includes("think high"));
 check("status row paints high in orange", output.includes("\x1b[38;2;255;165;0mthink high"));
 
@@ -96,7 +96,7 @@ await wait(350);
 const maxSaved = JSON.parse(readFileSync(join(profile, ".cucode", "config.json"), "utf8"));
 check("wheel moves to max and Enter applies", maxSaved.thinkingLevel === "max");
 // The max info line trails the status row; wait for the plain readout.
-await wait(6500);
+await wait(4300); // note expires after 4s; readout returns before sampling
 
 // And flip back to auto with digit 1.
 await clickThinkSegment();
@@ -104,7 +104,7 @@ proc.terminal!.write("1");
 await wait(350);
 const autoSaved = JSON.parse(readFileSync(join(profile, ".cucode", "config.json"), "utf8"));
 check("digit 1 flips back to auto", autoSaved.thinkingLevel === "auto");
-await wait(6500);
+await wait(4300); // note expires after 4s; readout returns before sampling
 check("status row follows auto", (await screenNow()).includes("think auto"));
 check("status row paints auto bright white", output.includes("\x1b[97mthink auto"));
 

@@ -23,8 +23,22 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        encoder.encode(
+          'data: {"choices":[{"index":0,"delta":{"content":"shell tabs"}}]}\ndata: [DONE]\n\n',
+        ),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     requests += 1;
-    await req.json();
     const lines =
       requests === 1
         ? [
@@ -101,6 +115,8 @@ const clickTab = async (label: string): Promise<boolean> => {
 };
 
 await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("go\r");
 await wait(1500);
 

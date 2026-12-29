@@ -311,6 +311,7 @@ async function executeTurn(prompt: string): Promise<void> {
             normalizeMode(st.mode),
             undefined,
             st.cucodeMode === "chat" ? "chat" : "code",
+            turn?.controller.signal,
           );
         } catch (error) {
           output = `tool error: ${(error as Error).message}`;

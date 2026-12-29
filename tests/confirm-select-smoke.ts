@@ -40,6 +40,15 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"confirm select"}}]}', "data: [DONE]"]);
+    }
     const hasTool = (body.messages ?? []).some((m: any) => m.role === "tool");
     if (!hasTool) {
       return sse([
@@ -76,7 +85,7 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 let mark = 0;
 const drawnSince = () => {
   const text = stripAnsi(output.slice(mark));
@@ -89,6 +98,12 @@ const drawnSince = () => {
 // separated by erase-to-EOL + CRLF).
 function confirmRow(): number {
   const needle = "Run shell command?";
+  const latestAt = output.lastIndexOf(needle);
+  if (latestAt >= 0) {
+    const before = output.slice(0, latestAt);
+    const moves = [...before.matchAll(/\x1b\[(\d+);1H/g)];
+    if (moves.length) return Number(moves[moves.length - 1][1]);
+  }
   let row = 0;
   const parts = output.split(/\x1b\[(\d+);1H\x1b\[K/);
   for (let i = 1; i + 1 < parts.length; i += 2) {
@@ -103,6 +118,9 @@ function confirmRow(): number {
   return 1 + (block.match(/\x1b\[K\r?\n/g) ?? []).length;
 }
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("run it\r");
 await wait(1200); // confirm prompt painted
 const shown = stripAnsi(output).includes("Run shell command?");

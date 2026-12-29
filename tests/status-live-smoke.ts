@@ -14,7 +14,19 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    await req.json();
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"status live"}}]}\ndata: [DONE]\n\n'),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     const stream = new ReadableStream({
       async start(c) {
         for (let i = 1; i <= 40; i += 1) {
@@ -63,6 +75,8 @@ const check = (name: string, pass: boolean) => {
 };
 
 await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("go\r");
 
 // Watch the raw PTY stream for the duration of the turn.
@@ -87,7 +101,7 @@ proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 check("final ctx lands at the usage total", clean.includes("ctx 500/4,096"));
 
 for (const line of results) console.log(line);

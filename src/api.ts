@@ -543,6 +543,22 @@ function toolSignature(call: ToolCall): string {
   return `${call.function.name}\u0000${call.function.arguments}`;
 }
 
+function hasValidToolArguments(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
+
+/** A complete text-channel call can recover a native fragment cut off mid-JSON. */
+function preferRecoveredTextCalls(providerCalls: ToolCall[], textCalls: ToolCall[]): ToolCall[] {
+  if (!textCalls.length) return providerCalls;
+  const recovered = new Set(textCalls.map((call) => call.function.name));
+  return providerCalls.filter((call) => hasValidToolArguments(call.function.arguments) || !recovered.has(call.function.name));
+}
+
 function dedupeToolCalls(calls: ToolCall[]): ToolCall[] {
   const seen = new Set<string>();
   const result: ToolCall[] = [];
@@ -892,7 +908,7 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
     ? [...toToolCalls(mistralContent?.toolCalls ?? []), ...toToolCalls(mistralReasoning?.toolCalls ?? [])]
     : [];
 
-  const merged = [...providerCalls, ...dsmlCalls, ...textCalls];
+  const merged = [...preferRecoveredTextCalls(providerCalls, textCalls), ...dsmlCalls, ...textCalls];
   const combined = dedupeToolCalls(merged);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + parsedReasoning.tags, wire, knownNames, dialect);
   logSanitize(options.config, merged.length - combined.length, sanitized.dropped, sanitized.tags);
@@ -1340,7 +1356,7 @@ function finalizeStream(state: StreamState, config: Config): StreamResult {
       ]
     : [];
 
-  const merged = [...providerCalls, ...dsmlCalls, ...textCalls];
+  const merged = [...preferRecoveredTextCalls(providerCalls, textCalls), ...dsmlCalls, ...textCalls];
   const combined = dedupeToolCalls(merged);
   const sanitized = sanitizeToolCalls(combined, parsedContent.tags + reasoningResult.tags, wire, knownNames, dialect);
   logSanitize(config, merged.length - combined.length, sanitized.dropped, sanitized.tags);

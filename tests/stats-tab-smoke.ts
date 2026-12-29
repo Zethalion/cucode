@@ -11,7 +11,19 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    await req.json();
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"stats test"}}]}\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     return new Response(
       [
         'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}',
@@ -51,6 +63,8 @@ const proc = Bun.spawn(["bun", join(process.cwd(), "src", "main.ts")], {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 await wait(1500);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 // Chat occupies the first view-tab body; Stats starts at column 8 and its
 // label is clickable around column 10 on the second bar (row 2).
 proc.terminal!.write("\x1b[<0;10;2M\x1b[<0;10;2m");

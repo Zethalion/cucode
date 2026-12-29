@@ -36,6 +36,19 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse([
+        'data: {"choices":[{"index":0,"delta":{"content":"title"}}]}',
+        "\n",
+        "data: [DONE]\n",
+      ]);
+    }
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     lastBody = body;
     const userCount = (body.messages ?? []).filter((m: any) => m.role === "user").length;
 
@@ -70,6 +83,7 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
     CUCODE_MODEL: "mock-model",
     CUCODE_MAX_CONTEXT: "4096",
     CUCODE_REASONING_IN_CONTEXT: "1",
+    CUCODE_SHOW_REASONING: "1",
   },
   terminal: {
     cols: 100,
@@ -88,9 +102,11 @@ proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const assistantMessages = (lastBody?.messages ?? []).filter((m: any) => m.role === "assistant");
-const hasReasoningContext = assistantMessages.some((m: any) => String(m.content).includes("[reasoning]"));
+const hasReasoningContext = assistantMessages.some((m: any) =>
+  String(m.reasoning_content ?? m.reasoning ?? m.thinking ?? "").includes("secret thought"),
+);
 console.log("last assistant messages:", JSON.stringify(assistantMessages, null, 2));
 console.log("clean tail:", clean.slice(-1500));
 console.log("--- checks ---");

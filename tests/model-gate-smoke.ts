@@ -38,6 +38,14 @@ const server = Bun.serve({
     if (path === "/v1/models") return json({ object: "list", data: [{ id: "swapped-in-engine" }] });
     if (path === "/props" || path === "/v1/props") return json({ model_alias: "swapped-in-engine" });
     if (req.method !== "POST") return new Response("not found", { status: 404 });
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return json({ choices: [{ message: { content: "ok" } }] });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"gate test"}}]}', "data: [DONE]\n"]);
+    }
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"Model is back."}}]}',
       "\n",
@@ -71,6 +79,9 @@ async function run(answerKey: string): Promise<string> {
       },
     },
   });
+  await sleep(1200);
+  proc.terminal!.write("\r"); // dismiss the startup chooser
+  await sleep(300);
   proc.terminal!.write("Say something.\r");
   await sleep(1500); // turn starts: probe lands, gate modal opens
   proc.terminal!.write(answerKey);
@@ -101,7 +112,10 @@ const checks = {
 };
 // Informative only: cell-addressed modal text need not appear as a
 // contiguous run in the data stream.
-console.log("popup suffix rendered (informational):", flatA.includes("[n/Y]") || cleanA.includes("[n/Y]"));
+console.log(
+  "popup suffix rendered (informational):",
+  flatA.includes("[n/Y]") || cleanA.includes("[n/Y]") || flatA.includes("Provider now serves"),
+);
 console.log("--- checks ---");
 for (const [name, ok] of Object.entries(checks)) console.log(`${name}: ${ok}`);
 const pass = Object.values(checks).every(Boolean);

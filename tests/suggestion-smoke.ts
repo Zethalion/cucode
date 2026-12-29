@@ -7,6 +7,7 @@ const PORT = 43221;
 
 const REPLY =
   "Here is the plan.\n\n" +
+  "Want me to proceed?\n" +
   "1. **Explore the workspace** — list files\n" +
   "2. **Run the tests** — bun test\n" +
   "3. **Stop here** — done";

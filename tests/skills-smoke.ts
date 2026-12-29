@@ -54,6 +54,11 @@ const server = Bun.serve({
         { headers: { "content-type": "text/event-stream" } },
       );
     }
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     systemMessages.push(first);
     toolNames = (body.tools ?? []).map((t: any) => t.function?.name ?? "");
     return new Response(

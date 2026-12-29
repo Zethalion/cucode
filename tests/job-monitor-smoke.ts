@@ -30,6 +30,11 @@ const server = Bun.serve({
         "data: [DONE]\n",
       ]);
     }
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     requestCount += 1;
     if (requestCount === 1) {
       return sse([
@@ -65,7 +70,15 @@ const proc = Bun.spawn(["bun", join(process.cwd(), "src", "main.ts")], {
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const clean = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const waitFor = async (fn: () => boolean, ms = 8000): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await wait(150);
+  }
+  return fn();
+};
 const results: string[] = [];
 const check = (name: string, pass: boolean) => {
   results.push(`${pass ? "✓" : "✗"} ${name}`);
@@ -73,24 +86,50 @@ const check = (name: string, pass: boolean) => {
 };
 
 await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("run the slow thing\r");
 
-// Grace is 800ms; the job keeps printing ticks for ~3.2s total. Sample the
-// live screen while it runs in the background.
-await wait(1700);
+// Grace is 800ms; the job keeps printing ticks for ~3.2s total. Poll until
+// the tab advertises and the live strip shows a tick, rather than relying on
+// a fixed sample window whose timing varies with startup/rendering latency.
+await waitFor(() =>
+  clean(output).includes("·$1") &&
+  /\$ shell \d+ ·/.test(clean(output)) &&
+  clean(output).includes("↳ tick-"),
+  10000);
 const during = clean(output);
 check("session tab advertises the running job", during.includes("·$1"));
 check("live monitor strip painted", /\$ shell \d+ ·/.test(during));
 check("strip shows live output tail", during.includes("↳ tick-"));
 
-// Wait for completion + delivery turn. A terminal resize forces drawNow's
-// full-redraw path ("\x1b[2J" + every row), so the bytes after the last
-// clear ARE the current screen.
-await wait(4500);
+// Wait for the job result and the delivery turn to land before forcing a
+// full redraw. A terminal resize makes drawNow emit "\x1b[2J" and every row,
+// so the bytes after the last clear ARE the current screen.
+await waitFor(() => {
+  const c = clean(output);
+  // tick-8 proves the job actually finished; the tool label "[shell" alone
+  // appears when the job starts and would force the resize far too early.
+  return c.includes("tick-8") && c.includes("[shell") && c.includes("saw the ticks");
+}, 15000);
+
+// Poll the actual current screen: a resize forces drawNow's full-redraw path
+// ("\x1b[2J" + every row), so bytes after the last clear ARE the current
+// screen. Alternate row counts so each probe triggers a fresh full redraw
+// until the finished job has retired its strip and tab indicator.
+let screen = "";
+let redraw = -1;
+for (let attempt = 0; attempt < 30; attempt += 1) {
+  proc.terminal!.resize(99, 30 + (attempt % 2));
+  await wait(350);
+  redraw = output.lastIndexOf("\x1b[2J");
+  screen = clean(output.slice(redraw));
+  if (redraw !== -1 && !/\$ shell \d+ ·/.test(screen) && !screen.includes("·$1")) break;
+}
 proc.terminal!.resize(99, 30);
-await wait(400);
-const redraw = output.lastIndexOf("\x1b[2J");
-const screen = clean(output.slice(redraw));
+await wait(350);
+redraw = output.lastIndexOf("\x1b[2J");
+screen = clean(output.slice(redraw));
 check("result delivered to chat", clean(output).includes("[shell"));
 check("model answered after delivery", clean(output).includes("saw the ticks"));
 check("monitor strip removed after finish", !/\$ shell \d+ ·/.test(screen));

@@ -22,7 +22,26 @@ import { tmpdir } from "node:os";
 import { deflateSync } from "node:zlib";
 
 const PORT = 43261;
-const server = Bun.serve({ port: PORT, fetch: () => new Response("{}", { status: 200 }) });
+const server = Bun.serve({
+  port: PORT,
+  async fetch(req) {
+    if (req.method !== "POST") return new Response("{}", { status: 200 });
+    const body = await req.json().catch(() => ({}));
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"scroll image"}}]}\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  },
+});
 
 const CRC = (() => {
   const t = new Uint32Array(256);
@@ -190,7 +209,9 @@ function currentOffset(): number {
   return all.length ? Number(all[all.length - 1][1]) : 0;
 }
 
-await wait(1500);
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 const checks: Record<string, boolean> = {};
 checks["resumed with the newest reply at the bottom"] = strip(output).includes("recent reply 008");
 
@@ -209,7 +230,7 @@ for (let notch = 0; notch < 12; notch += 1) {
   const stepFrame = strip(fresh());
   // The PowerShell decode of anything this notch paged in lands in this window:
   // a redraw with no keypress behind it.
-  await wait(2600);
+  await wait(1200);
   const settleFrame = strip(fresh());
   stepDeltas.push(stepped - before);
   settleDeltas.push(currentOffset() - stepped);
@@ -220,7 +241,8 @@ for (let notch = 0; notch < 12; notch += 1) {
 // Non-vacuity: jump to the oldest content and prove the fixtures really decode
 // tall here (half-block rows on screen) and that paging happened.
 proc.terminal!.write("\x1b[1;5H"); // Ctrl+Home
-await wait(2000);
+const decodeDeadline = Date.now() + 6000;
+while (Date.now() < decodeDeadline && !strip(output).includes("\u2580")) await wait(150);
 const top = strip(output);
 checks["older entries paged in from the log"] = top.includes("OLD MARKER");
 checks["a decoded image box painted half-block rows"] = top.includes("\u2580");

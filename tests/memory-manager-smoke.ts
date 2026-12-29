@@ -42,18 +42,25 @@ const check = (name: string, pass: boolean) => {
   results.push(`${pass ? "✓" : "✗"} ${name}`);
   if (!pass) process.exitCode = 1;
 };
-const clean = () => output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = () => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 
 await wait(1200);
+// Dismiss the startup mode chooser first: while it is up, arrow keys move its
+// row selection instead of the menu's.
+proc.terminal!.write("\r");
+await wait(300);
 
 // Open the menu, walk to the Memory submenu, select the Records row, Space.
 proc.terminal!.write("\x1b");
 await wait(250);
-for (let i = 0; i < 3; i += 1) {
-  proc.terminal!.write("\x1b[C"); // right: Connection -> ... -> Memory
+for (let i = 0; i < 4; i += 1) {
+  proc.terminal!.write("\x1b[C"); // right: About -> Connection -> Files -> Context -> Memory
   await wait(120);
 }
-proc.terminal!.write("\x1b[B\x1b[B"); // down to the Records row
+for (let i = 0; i < 3; i += 1) {
+  proc.terminal!.write("\x1b[B"); // down: inject -> scope -> chars -> Records
+  await wait(100);
+}
 await wait(200);
 const menuReady = clean().includes("manage…");
 proc.terminal!.write(" "); // Space opens the manager

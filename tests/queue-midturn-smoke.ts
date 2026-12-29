@@ -40,12 +40,18 @@ const server = Bun.serve({
     const messages = body.messages ?? [];
     // The session titler side-call fires after the first turn; it must not
     // count as a conversation request here.
-    if (String(messages.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    const tail = String(messages.at(-1)?.content ?? "");
+    if (tail.startsWith("You title coding-agent sessions")) {
       return sse([
         'data: {"choices":[{"index":0,"delta":{"content":"titled"}}]}',
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}',
         "data: [DONE]",
       ]);
+    }
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
     }
     requestCount += 1;
 
@@ -96,6 +102,7 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const clean = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
+await wait(1200); // let startup attach terminal input first
 proc.terminal!.write("run the sleeper\r");
 await wait(500); // tool round in flight (sleep 2)
 proc.terminal!.write("midturn\r"); // queued while busy

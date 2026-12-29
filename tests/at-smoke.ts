@@ -35,7 +35,14 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    lastBody = await req.json();
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (
+      !tail.startsWith("You title coding-agent sessions") &&
+      !tail.startsWith("Reply with the single character ok")
+    ) {
+      lastBody = body;
+    }
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"File attached."}}]}',
       "\n",

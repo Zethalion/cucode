@@ -20,6 +20,15 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"tool collapse"}}]}', "data: [DONE]\n"]);
+    }
     const hasTool = (body.messages ?? []).some((message: any) => message.role === "tool");
 
     if (!hasTool) {
@@ -72,25 +81,57 @@ const proc = Bun.spawn(["bun", main], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("find txt files\r");
 await wait(2500);
 
 // The glob result must render as a collapsed box labelled with the tool name.
-const cleanScreen = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const cleanScreen = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const boxShown = cleanScreen.includes("glob ·") && cleanScreen.includes("LMB expand");
 
-// Transcript rows: 1 header, 2 user, 3 blank, 4 tool-call line, 5 blank,
-// 6 box top, 7 first content row, 8 box bottom. Click inside the box.
+function screenRow(stream: string, needle: string, cols = 100): number {
+  const at = stream.lastIndexOf(needle);
+  if (at < 0) return -1;
+  let row = 1;
+  let col = 1;
+  for (let i = 0; i < at; ) {
+    if (stream.startsWith("\x1b", i)) {
+      const move = /^\x1b\[(\d+)?(?:;(\d+)?)?H/.exec(stream.slice(i));
+      if (move) {
+        row = move[1] ? Number(move[1]) : 1;
+        col = move[2] ? Number(move[2]) : 1;
+        i += move[0].length;
+        continue;
+      }
+      const skip = /^\x1b(\[[0-9;?]*[A-Za-z~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[=>()#78MZ])/.exec(stream.slice(i));
+      i += skip ? skip[0].length : 1;
+      continue;
+    }
+    if (stream[i] === "\n") { row += 1; col = 1; i += 1; continue; }
+    if (stream[i] === "\r") { col = 1; i += 1; continue; }
+    col += 1;
+    if (col > cols) { row += 1; col = 1; }
+    i += 1;
+  }
+  return row;
+}
+
+// Click the box footer row (the row carrying the hint) by its actual screen
+// coordinate, so a taller header/tab layout cannot leave a fixed row stale.
+const clickRow = screenRow(output, "LMB expand");
 const baseline = output.length;
-proc.terminal!.write("\x1b[<0;5;7M\x1b[<0;5;7m");
+proc.terminal!.write(`\x1b[<0;50;${clickRow}M\x1b[<0;50;${clickRow}m`);
 await wait(300);
-const afterExpand = output.slice(baseline).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const afterExpand = output.slice(baseline).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const expandedShown = afterExpand.includes("LMB collapse");
 
+const collapseRow = screenRow(output, "LMB collapse");
 const baseline2 = output.length;
-proc.terminal!.write("\x1b[<0;5;7M\x1b[<0;5;7m");
+proc.terminal!.write(`\x1b[<0;50;${collapseRow}M\x1b[<0;50;${collapseRow}m`);
 await wait(300);
-const afterCollapse = output.slice(baseline2).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const afterCollapse = output.slice(baseline2).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const collapsedAgain = afterCollapse.includes("LMB expand");
 
 proc.terminal!.write("\x03");

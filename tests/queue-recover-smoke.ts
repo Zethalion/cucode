@@ -82,6 +82,7 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
   },
 });
 
+await new Promise((resolve) => setTimeout(resolve, 1200)); // startup/input ready
 proc.terminal!.write("first\r");
 await new Promise((resolve) => setTimeout(resolve, 100));
 proc.terminal!.write("second\r");
@@ -100,6 +101,6 @@ console.log(clean);
 console.log("--- checks ---");
 console.log("recovered message shown:", clean.includes("Recovered queued message"));
 console.log("recovered prompt submitted:", clean.includes("second reply"));
-console.log("queue status shown:", clean.includes("queue 1"));
+console.log("queue status shown:", clean.includes("\u23ce queued"));
 
 export {};

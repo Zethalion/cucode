@@ -11,9 +11,22 @@ const profile = mkdtempSync(join(tmpdir(), "cucode-esc-"));
 
 const server = Bun.serve({
   port: PORT,
-  fetch(req) {
+  async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    const stream = new ReadableStream({
+    const body = await req.json();
+      const tail = String(body.messages?.at(-1)?.content ?? "");
+      if (tail.startsWith("Reply with the single character ok")) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (tail.startsWith("You title coding-agent sessions")) {
+        return new Response(
+          encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"esc test"}}]}\ndata: [DONE]\n\n'),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      const stream = new ReadableStream({
       async start(controller) {
         for (let i = 0; i < 20; i += 1) {
           controller.enqueue(
@@ -59,8 +72,12 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const clean = (slice: string) => slice.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = (slice: string) => slice.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const menuMark = "[About]";
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("Stream something long.\r");
 await wait(600);
 
@@ -70,7 +87,7 @@ proc.terminal!.write("\x1b");
 await wait(250);
 const s1 = clean(output.slice(b1));
 const hintShown = s1.includes("Press ESC again to interrupt");
-const menuNotOpen = !s1.includes("Provider URL");
+const menuNotOpen = !s1.includes(menuMark);
 
 // A stray wheel notch between the presses must not disarm the arm: mouse
 // traffic is not keyboard input.
@@ -99,7 +116,7 @@ const b4 = output.length;
 proc.terminal!.write("\x1b[<0;2;1M");
 await wait(250);
 const s4 = clean(output.slice(b4));
-const menuOpensWhileStreaming = s4.includes("Provider URL");
+const menuOpensWhileStreaming = s4.includes(menuMark);
 
 // ESC must close the config screen, not arm the interrupt.
 const b5 = output.length;
@@ -147,7 +164,7 @@ const b9 = output.length;
 proc.terminal!.write("\x1b");
 await wait(250);
 const s3 = clean(output.slice(b9));
-const menuOpensWhenIdle = s3.includes("Provider URL");
+const menuOpensWhenIdle = s3.includes(menuMark);
 
 proc.terminal!.write("\x1b"); // close menu
 await wait(200);

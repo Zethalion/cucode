@@ -376,10 +376,11 @@ export function acceptFilePopup(submitAfter = false): void {
  * not a menu: the same shape carries a recap of finished work, a list of
  * findings, or a changelog, and stealing those into a popup turns a statement
  * into a question the model never asked. A run of numbered lines becomes
- * choices only when an offer frames it — the nearest preceding line asks a
- * question or names the choice ("Next steps:", "Want me to…?", "Which one?").
- * The system prompt asks for at most 4 suggestions, so the run is capped at 4
- * and runs shorter than 2 are no menu at all (a lone numbered line is prose).
+ * choices only when an explicit question or choice request frames it. A bare
+ * label such as "Next steps:" or "Options:" is a heading, not evidence that
+ * the user must choose anything. The system prompt asks for at most 4
+ * suggestions, so the run is capped at 4 and runs shorter than 2 are no menu
+ * at all (a lone numbered line is prose).
  * Indented follow-up lines fold into the choice above them, and the matched
  * lines are removed from `stripped` so the transcript shows the prose only —
  * the choices live in the popup, not twice on screen.
@@ -388,13 +389,17 @@ export function parseSuggestions(text: string): { items: SuggestionItem[]; strip
   const lines = text.split("\n");
   const numbered = (line: string): RegExpExecArray | null => /^\s*(\d)[.)]\s+(\S.*)$/.exec(line);
   const follow = (line: string): boolean => /^\s{2,}\S/.test(line);
-  // The offer vocabulary, deliberately narrow: a question mark, or words that
-  // name a choice. "Both requirements are in and verified:" matches none of
-  // them and stays prose, which is the whole point.
-  const offer = (line: string): boolean =>
-    /(?:\?|\bnext steps?\b|\boptions?\b|\bsuggestions?\b|\bwant me to\b|\bshould i\b|\bwould you\b|\bwhich\b|\bchoose\b|\bpick\b|\btell me\b|\bproceed\b|\bhow should\b|\bwhat (?:would|do) you\b)/i.test(
-      line,
+  // A heading alone is not an offer. The user must be asked a question or be
+  // given an explicit choice request; a recap such as "Next steps:" followed
+  // by tasks for the user to perform stays ordinary prose.
+  const offer = (line: string): boolean => {
+    const text = line.trim();
+    if (!text) return false;
+    if (text.includes("?")) return true;
+    return /\b(?:choose|pick|which|what (?:would|do) you|how should|should i|want me to|would you|tell me)\b/i.test(
+      text,
     );
+  };
 
   const items: SuggestionItem[] = [];
   let from = -1;

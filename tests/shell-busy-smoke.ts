@@ -40,6 +40,15 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("x", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"shell busy"}}]}', "data: [DONE]\n"]);
+    }
     for (const m of body.messages ?? []) {
       if (m.role === "user") userMessages.push(String(m.content ?? ""));
     }
@@ -86,7 +95,7 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const clean = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const results: { name: string; pass: boolean }[] = [];
 function check(name: string, pass: boolean): void {
   results.push({ name, pass });
@@ -94,6 +103,9 @@ function check(name: string, pass: boolean): void {
 }
 
 try {
+  await wait(1200);
+  proc.terminal!.write("\r"); // dismiss the startup chooser
+  await wait(300);
   proc.terminal!.write("run the slow thing\r");
   await wait(2600); // shell finished (~2s) while request 2 is still streaming
   const midClean = clean(output);

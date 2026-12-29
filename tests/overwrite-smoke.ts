@@ -32,9 +32,11 @@ const check = (name: string, pass: boolean) => {
   results.push(`${pass ? "✓" : "✗"} ${name}`);
   if (!pass) process.exitCode = 1;
 };
-const plain = () => output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const plain = () => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 
 await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser into the code composer
+await wait(300);
 
 check("insert mode sets bright white block cursor", output.includes("\x1b[1 q") && output.includes("\x1b]12;#FFFFFF"));
 // The alt-screen switch resets terminal cursor style/color, and startup
@@ -50,7 +52,7 @@ proc.terminal!.write("abc");
 await wait(300);
 
 proc.terminal!.write("\x1b[2~"); // Insert -> overwrite
-await wait(400);
+await wait(700); // allow both blink phases to land one frame each
 check("insert key toggles overwrite", plain().includes("Overwrite:"));
 check("overwrite hides the terminal cursor", output.includes("\x1b[?25l"));
 check("checkerboard block painted", plain().includes("abc▒"));

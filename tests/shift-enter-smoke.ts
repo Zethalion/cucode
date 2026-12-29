@@ -17,7 +17,8 @@ const server = Bun.serve({
     const msgs = body.messages ?? [];
     // The auto-titler fires its own small call after the turn; it is not a
     // prompt send, so the smoke only counts conversation requests.
-    if (String(msgs.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    const tail = String(msgs.at(-1)?.content ?? "");
+    if (tail.startsWith("You title coding-agent sessions")) {
       const tlines = [
         'data: {"choices":[{"index":0,"delta":{"content":"draft titles"}}]}',
         'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}',
@@ -25,6 +26,12 @@ const server = Bun.serve({
       ];
       return new Response(encoder.encode(tlines.join("\n") + "\n"), {
         headers: { "content-type": "text/event-stream" },
+      });
+    }
+    // Startup capacity probe is a one-message side call; not a prompt send.
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
       });
     }
     const lastUser = [...msgs].reverse().find((m: any) => m.role === "user");
@@ -67,7 +74,7 @@ try {
   await wait(1500);
 
   // Phase 1: two Shift+Enters build a three-line draft without sending.
-  proc.terminal!.write("first\r\nsecond\r\nthird");
+  proc.terminal!.write("first\nsecond\nthird");
   await wait(600);
   check("shift-enter never sends", requests.length === 0);
   check("box shows all three lines", output.includes("first") && output.includes("second") && output.includes("third"));
@@ -84,12 +91,14 @@ try {
   // Phase 3: eleven lines — the box caps at ten rows and scrolls with the
   // cursor, still without sending anything.
   const many = Array.from({ length: 11 }, (_, i) => `row${String(i + 1).padStart(2, "0")}`);
-  proc.terminal!.write(many.join("\r\n"));
+  proc.terminal!.write(many.join("\n"));
   await wait(800);
   check("still nothing sent while drafting", requests.length === 1);
   check("newest line visible after cap", output.includes("row11"));
 
-  proc.terminal!.write("/quit\r");
+  // The draft still holds the eleven lines: Ctrl-C on an idle composer exits
+  // without submitting it as a prompt.
+  proc.terminal!.write("\x03");
   await proc.exited;
 } finally {
   server.stop(true);
@@ -100,3 +109,4 @@ try {
 const failed = results.filter((r) => !r.pass);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length ? 1 : 0);
+;

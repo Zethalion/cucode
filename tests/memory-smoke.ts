@@ -21,8 +21,10 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
-    // The session titler side-call must not pollute the request log under test.
-    if (String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    // Session titler and startup capacity probe are side calls; neither
+    // belongs in the request log under test.
+    const tailText = String(body.messages?.at(-1)?.content ?? "");
+    if (tailText.startsWith("You title coding-agent sessions")) {
       return sse([
         'data: {"choices":[{"index":0,"delta":{"content":"titled"}}]}',
         "\n",
@@ -30,6 +32,11 @@ const server = Bun.serve({
         "\n",
         "data: [DONE]\n",
       ]);
+    }
+    if (tailText.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
     }
     requests.push(body);
     const messages = body.messages ?? [];
@@ -87,6 +94,7 @@ function spawnSession() {
 
 // Session 1: write memory through the slash command and the remember tool.
 const first = spawnSession();
+await wait(1200); // startup attach input
 first.proc.terminal!.write('/memory add "Never restart the provider on 127.0.0.1:8080" --kind=fact --pin --tags=provider\r');
 await wait(400);
 first.proc.terminal!.write("/memory list\r");
@@ -98,6 +106,7 @@ await first.proc.exited;
 
 // Session 2: a brand-new process and session must start with the same memory in context.
 const second = spawnSession();
+await wait(1200); // startup attach input before the first prompt
 second.proc.terminal!.write("second session prompt\r");
 await wait(1200);
 second.proc.terminal!.write("/memory search provider\r");
@@ -106,6 +115,7 @@ second.proc.terminal!.write("/quit\r");
 await second.proc.exited;
 // Session 3: exercise the rest of the command surface against the same store.
 const third = spawnSession();
+await wait(1200); // startup attach input before the command loop
 for (const command of [
   "/memory",
   "/memory stats",
@@ -134,9 +144,9 @@ server.stop();
 const systemOf = (index: number): string =>
   String(requests[index]?.messages?.find((m: any) => m.role === "system")?.content ?? "");
 
-const cleanFirst = first.output().replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-const cleanSecond = second.output().replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-const cleanThird = third.output().replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const cleanFirst = first.output().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const cleanSecond = second.output().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const cleanThird = third.output().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const mdPath = env.CUCODE_MEMORY_MD;
 const dbPath = env.CUCODE_MEMORY_DB;
 const md = existsSync(mdPath) ? readFileSync(mdPath, "utf8") : "";
@@ -145,13 +155,19 @@ console.log("--- checks ---");
 console.log("memory db created:", existsSync(dbPath));
 console.log("slash add saved:", cleanFirst.includes("Saved memory #1"));
 console.log("slash list shows entry:", cleanFirst.includes("Never restart the provider"));
-console.log("injected into first session prompt:", systemOf(0).includes("Never restart the provider"));
+// The frozen head only carries session-start memories; a memory added while
+// the tab lives lands at the end of the chat as a user notice, so the first
+// request still carries it in context.
+const firstRequestText = requests[0]?.messages?.map((m: any) => String(m.content ?? "")).join("\n") ?? "";
+console.log("injected into first session prompt:", firstRequestText.includes("Never restart the provider"));
 // The remember tool's result is an internal (hidden) entry by design, so
 // verify it where it lands: the tool message of the follow-up request.
 const toolResultMsg = requests[1]?.messages?.find((m: any) => m.role === "tool")?.content ?? "";
 console.log("remember tool saved:", String(toolResultMsg).includes("Saved memory #2"));
-const afterTool = requests[1]?.messages?.find((m: any) => m.role === "system")?.content ?? "";
-console.log("tool memory injected mid-turn:", String(afterTool).includes("Tests run with bun test"));
+// A mid-session memory never rewrites the frozen system head; it stays in the
+// conversation tail (the tool result) that the next request carries.
+const afterTool = requests[1]?.messages?.map((m: any) => String(m.content ?? "")).join("\n") ?? "";
+console.log("tool memory injected mid-turn:", afterTool.includes("Tests run with bun test"));
 console.log("injected across sessions:", systemOf(requests.length - 1).includes("Never restart the provider"));
 console.log("cross-session search finds it:", cleanSecond.includes("match"));
 console.log("MEMORY.md snapshot generated:", md.includes("GENERATED") && md.includes("Never restart the provider"));

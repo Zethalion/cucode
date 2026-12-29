@@ -54,15 +54,22 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const click = (x: number, y: number) => `\x1b[<0;${x};${y}M`; // SGR left-button press
 
-proc.terminal!.write("\x1b"); // open config menu
+proc.terminal!.write("\r"); // dismiss the start chooser into code mode
+await wait(500);
+
+proc.terminal!.write("\x1b"); // open config menu (starts on About, tab row 4)
 await wait(1000);
 
-proc.terminal!.write(click(50, 4)); // click the "Memory" submenu tab
+// Menu starts on screen row 3; the tab row is row 4. About-first tabs pack
+// one space between labels, so Memory sits at columns 39-44.
+proc.terminal!.write(click(40, 4)); // click the "Memory" submenu tab
 await wait(200);
-const afterTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const afterTab = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const tabSwitched = afterTab.includes("Memory inject") && afterTab.includes("Memory chars");
 
-proc.terminal!.write(click(40, 7)); // click the "Memory chars" field row
+// Memory group field rows start at screen row 6: inject=6, scope=7,
+// chars=8, records=9, ops=10.
+proc.terminal!.write(click(40, 8)); // click the "Memory chars" field row
 await wait(200);
 
 // Replace the default "4000" with "2500" and save.
@@ -71,23 +78,22 @@ await wait(100);
 proc.terminal!.write("2500\r");
 await wait(300);
 
-// Reopen the menu and switch to the Debug submenu.
+// Reopen the menu (Enter saved and closed it) and switch to Debug.
 proc.terminal!.write("\x1b");
 await wait(500);
-proc.terminal!.write(click(77, 4)); // click the "Debug" submenu tab
+// Debug tab sits at columns 71-75. Click it on the tab row (y=4).
+proc.terminal!.write(click(72, 4)); // click the "Debug" submenu tab
 await wait(200);
-const afterDebugTab = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const afterDebugTab = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const debugTabSwitched =
   afterDebugTab.includes("Debug log") && afterDebugTab.includes("append protocol events");
 
-// Click the "Debug log" switch pill (row 6, the ● value at x≈41-45): the
-// click itself flips the default "off" to "on"; typing is ignored on switch
-// rows. Save with Enter. Clicking the name instead would only select.
-proc.terminal!.write(click(43, 6));
+// Click the "Debug log" switch pill: the Debug group's first field is on
+// screen row 6, and its pill spans x 25-28. Clicking it flips "off" to "on";
+// typing is ignored on switch rows. Save with Enter.
+proc.terminal!.write(click(27, 6));
 await wait(200);
-proc.terminal!.write("\x7f\x7f\x7f");
-await wait(100);
-proc.terminal!.write("on\r");
+proc.terminal!.write("\r");
 await wait(300);
 proc.terminal!.write("/quit\r");
 await proc.exited;
@@ -95,7 +101,7 @@ server.stop();
 
 const configPath = join(profile, ".cucode", "config.json");
 const saved = JSON.parse(readFileSync(configPath, "utf8"));
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 
 console.log("--- checks ---");
 console.log("click on tab switches submenu:", tabSwitched);

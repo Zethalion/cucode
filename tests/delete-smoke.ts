@@ -36,8 +36,13 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
-    // The session titler side-call must not masquerade as the prompt request.
-    if (!String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    // Session titler and the startup capacity probe are side calls; only the
+    // real prompt request belongs in lastBody under test.
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (
+      !tail.startsWith("You title coding-agent sessions") &&
+      !tail.startsWith("Reply with the single character ok")
+    ) {
       lastBody = body;
     }
     return sse([

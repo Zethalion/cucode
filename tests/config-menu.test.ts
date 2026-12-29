@@ -53,17 +53,18 @@ describe("config menu popup", () => {
     // tighten its gaps instead of clipping a name or pushing the right border
     // past the corners.
     const names = [
+      "About",
       "Connection",
       "Files",
       "Context",
-      "Compaction",
       "Memory",
       "Tools",
       "Skills",
       "MCP",
+      "Plugins",
       "Debug",
       "Agent",
-      "About",
+      "Compaction",
     ];
     const groups = names.map((name) => ({
       name,

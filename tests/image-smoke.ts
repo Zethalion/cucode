@@ -31,6 +31,18 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"picture"}}]}\ndata: [DONE]\n\n'),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     for (const m of body.messages ?? []) {
       if (m.role !== "tool") continue;
       // With imageVision on (the default), the tool result rides as OpenAI
@@ -86,10 +98,21 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const clean = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const waitFor = async (fn: () => boolean, ms = 8000): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await wait(150);
+  }
+  return fn();
+};
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("look at the picture\r");
-await wait(6000); // tool call + PS decode + redraw (PowerShell decode is slow here)
+await waitFor(() => output.includes("image \u00b7") && output.includes("\x1b[38;2;") && clean(output).includes("LMB expand"), 9000); // tool call + PS decode + redraw
 
 // Locate the thumbnail box: find the last "image ·" header in the RAW stream
 // and read its absolute screen row from the preceding cursor-position escape.
@@ -162,42 +185,46 @@ if (clickRow > 0) {
 // be replayed row by row instead of re-theorized about.
 writeFileSync("tmp/image-smoke-raw.txt", output, { encoding: "utf8" });
 console.log(`click row: ${clickRow} (header row: ${boxRow})`);
-await wait(3500); // popup kick + PS decode of the full-fit preview (slow here)
+// A freshly opened popup first shows "loading preview…" (footer "Esc / click to
+// close"); wait for the decoded full-fit footer, because "+" reads the cached
+// full image and silently returns while the decode is still pending. A square
+// image fitted into the popup's pixel budget renders a narrow box, so the
+// footer truncates from its tail; match only the surviving head marker.
+await waitFor(() => clean(output.slice(raw.length)).includes("s send view"), 20000);
 const afterClick = clean(output.slice(raw.length));
-const popupShown = afterClick.includes("Esc / click to close");
+const popupShown = afterClick.includes("s send view");
 
-// "+" zooms: the footer switches to the zoomed hint (head survives truncation).
+// "+" zooms: the footer switches to the zoomed hint immediately (the crop
+// decode repaints pixels afterwards, but the hint rides on the state change).
 const beforeZoom = output.length;
 proc.terminal!.write("+");
-await wait(3000); // zoom re-decodes the crop via PowerShell
+await waitFor(() => clean(output.slice(beforeZoom)).includes("arrows pan"), 12000);
 const afterZoom = clean(output.slice(beforeZoom));
 const zoomShown = afterZoom.includes("arrows pan");
 
-// "0" resets to fit: footer goes back to the plain hint. The reset
-// re-decodes the full-fit preview via PowerShell, same cost as the popup
-// open, so it needs the same budget before the final footer lands.
+// "0" resets to fit: footer goes back to the plain hint.
 const beforeReset = output.length;
 proc.terminal!.write("0");
-await wait(3500);
+await waitFor(() => clean(output.slice(beforeReset)).includes("s send view"), 12000);
 const afterReset = clean(output.slice(beforeReset));
-const resetShown = afterReset.includes("o open · Esc");
+const resetShown = afterReset.includes("s send view");
 
 // Esc closes the popup without opening the config menu.
 const beforeEsc = output.length;
 proc.terminal!.write("\x1b");
 await wait(800);
 const afterEsc = clean(output.slice(beforeEsc));
-const menuNotOpened = !afterEsc.includes("Provider URL");
+const menuNotOpened = !afterEsc.includes("[About]");
 
-// Clear any window before quitting: if the popup never opened, the Esc above
+// Quit with Ctrl-D rather than /quit: if the popup never opened, the Esc above
 // opened the config menu instead, and /quit would type into the menu and hang
-// the exit. The model-side check evaluates now — by this point the follow-up
-// request carrying the tool result has definitely landed.
-proc.terminal!.write("\x1b");
-await wait(300);
-const modelGotNote = toolResults.some((t) => t.includes("shown to the user"));
+// the exit, while Ctrl-D quits from either the composer or the menu. The
+// model-side check evaluates now — by this point the follow-up request
+// carrying the tool result has definitely landed.
+await waitFor(() => toolResults.some((t) => /shown to the user/i.test(t)), 6000);
+const modelGotNote = toolResults.some((t) => /shown to the user/i.test(t));
 
-proc.terminal!.write("/quit\r");
+proc.terminal!.write("\x04");
 await proc.exited;
 server.stop();
 rmSync(HOME, { recursive: true, force: true });

@@ -44,6 +44,18 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return new Response(
+        encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"kitty test"}}]}\ndata: [DONE]\n\n'),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
     requestCount += 1;
     if (requestCount === 1) {
       return new Response(
@@ -83,6 +95,7 @@ void (async () => {
   for await (const chunk of proc.stdout) output += Buffer.from(chunk as Uint8Array).toString("utf8");
 })();
 
+await new Promise((resolve) => setTimeout(resolve, 1200));
 proc.stdin.write("look at the picture\n");
 await new Promise((resolve) => setTimeout(resolve, 2500)); // turn + PS decode + transmit
 

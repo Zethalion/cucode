@@ -49,18 +49,15 @@ try {
   await wait(2000); // startup + release check round-trip
   check("release check ran at startup", releaseRequests >= 1);
 
-  // Click the wordmark: the config menu opens.
+  // Enter dismisses the start-mode chooser into code mode, where the header
+  // wordmark at row 1 is clickable.
+  proc.terminal!.write("\r");
+  await wait(450);
+
+  // Click the wordmark: the config menu opens with About as its first tab.
   proc.terminal!.write(click(3));
   await wait(500);
-  check("wordmark click opened the menu", output.includes("[Connection]"));
-
-  // Walk to the About tab (last group) with the right arrow: press until it
-  // shows, so the check survives future config-menu groups being added.
-  for (let i = 0; i < 10 && !output.includes("[About]"); i += 1) {
-    proc.terminal!.write("\x1b[C");
-    await wait(120);
-  }
-  await wait(400);
+  check("wordmark click opened the menu", output.includes("[About]"));
   check("about tab shown", output.includes("[About]"));
   check("github page listed", output.includes("github.com/Zethalion/cucode"));
   check("newer release reported", output.includes("NEW v9.9.9"));
@@ -68,11 +65,10 @@ try {
   // check survives future version bumps.
   const pkgVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string })
     .version;
+  const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
   check(
     "version row present",
-    new RegExp(`\\bVersion\\b\\s+${pkgVersion.replace(/\./g, "\\.")}`).test(
-      output.replace(/\x1b\[[0-9;]*m/g, ""),
-    ),
+    new RegExp(`\\bVersion\\b\\s+${pkgVersion.replace(/\./g, "\\.")}`).test(clean),
   );
 
   // Clicking the wordmark again closes the menu (discarding edits).

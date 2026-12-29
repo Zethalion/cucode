@@ -299,34 +299,31 @@ export function delegationSlots(): number {
   return workerBudget(batchCapability ?? { parallel: config.providerParallel, parked: config.providerParked });
 }
 
-export function startBatchDetection(): void {
+export async function startBatchDetection(): Promise<void> {
   const probedUrl = config.providerUrl;
   const probedModel = config.model.trim();
-  void detectBatchCapability(probedUrl, probedModel).then((cap) => {
-    // The provider or model may have moved on while the probe was in flight.
-    if (config.providerUrl !== probedUrl) return;
-    batchCapability = cap;
-    const changed =
-      cap.parallel !== config.providerParallel ||
-      cap.parked !== config.providerParked ||
-      cap.method !== config.providerBatchMethod;
-    config.providerParallel = cap.parallel;
-    config.providerParked = cap.parked;
-    config.providerBatchMethod = cap.method;
-    if (!changed) return;
-    saveConfig(config);
-    const mode = providerDelegationMode(cap);
-    info(
-      mode === "batch"
-        ? `Provider decodes ${cap.parallel} conversations at once: ${workerBudget(cap)} subagent slot(s) beside this one.`
-        : cap.parked >= 2
-          ? `Provider decodes one conversation at a time. It parks ${cap.parked} caches, which saves a re-read but fills no slot: subagents stay off until it decodes two.`
-          : cap.parallel === 1
-            ? "Provider decodes one conversation and parks no caches: subagents stay off - a second request would drop this session's cache."
-            : "Provider batch capability unknown: subagents stay off until it is measured.",
-    );
-    drawNow();
-  });
+  const cap = await detectBatchCapability(probedUrl, probedModel);
+  if (config.providerUrl !== probedUrl) return;
+  batchCapability = cap;
+  const changed =
+    cap.parallel !== config.providerParallel || cap.parked !== config.providerParked ||
+    cap.method !== config.providerBatchMethod;
+  config.providerParallel = cap.parallel;
+  config.providerParked = cap.parked;
+  config.providerBatchMethod = cap.method;
+  if (!changed) return;
+  saveConfig(config);
+  const mode = providerDelegationMode(cap);
+  info(
+    mode === "batch"
+      ? `Provider decodes ${cap.parallel} conversations at once: ${workerBudget(cap)} subagent slot(s) beside this one.`
+      : cap.parked >= 2
+        ? `Provider decodes one conversation at a time. It parks ${cap.parked} caches, which saves a re-read but fills no slot: subagents stay off until it decodes two.`
+        : cap.parallel === 1
+          ? "Provider decodes one conversation and parks no caches: subagents stay off - a second request would drop this session's cache."
+          : "Provider batch capability unknown: subagents stay off until it is measured.",
+  );
+  drawNow();
 }
 
 /** Thinking capabilities detected from the provider at startup/model change. */

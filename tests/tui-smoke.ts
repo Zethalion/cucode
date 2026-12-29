@@ -87,9 +87,9 @@ console.log(clean);
 console.log("--- checks ---");
 console.log("has token speed:", clean.includes("tok/s"));
 console.log("has used ctx:", clean.includes("ctx "));
-console.log("has config menu:", clean.includes("Provider URL"));
+console.log("has config menu:", clean.includes("[About]") && clean.includes("Updates"));
 console.log("has tool output:", clean.includes("glob"));
-console.log("has DSML guard message:", clean.includes("DSML tag detected"));
+console.log("has DSML guard message:", clean.includes("Tool-call markup leaked into model text; stripped"));
 console.log("raw DSML tag absent:", !clean.includes("<|DSML|>"));
 
 export {};

@@ -23,7 +23,16 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    await req.json();
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"tabs test"}}]}', "data: [DONE]\n"]);
+    }
     requestCount += 1;
     if (requestCount === 1) {
       // The prompt turn: start a long-running command so it backgrounds.
@@ -67,7 +76,7 @@ const proc = Bun.spawn(["bun", main], {
 });
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 let mark = 0;
 const drawnSince = () => {
   const text = stripAnsi(output.slice(mark));
@@ -106,6 +115,8 @@ const bodyCol = (closeCol: number) => closeCol - 4;
 const click = (x: number, row = 1) => `\x1b[<0;${x};${row}M\x1b[<0;${x};${row}m`;
 
 await wait(1500);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 
 // 1) Startup: exactly one session tab with a close ×.
 let header = lastHeader();

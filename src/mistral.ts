@@ -72,7 +72,135 @@ function scanJsonObject(text: string, start: number): number {
  * to the model, which is a recoverable tool error - silently dropping the
  * block is what turned every such turn into a dead stop.
  */
+const XML_OPEN_PATTERN = /<\s*tool_call\s*>/i;
+
+type XmlCallResult =
+  | { status: "complete" | "truncated"; name: string; args: string; end: number }
+  | { status: "invalid" }
+  | { status: "incomplete" };
+
+/** Parse one XML-style call, including the duplicated opener seen in NemoChonk drafts. */
+function parseXmlCall(text: string, final: boolean): XmlCallResult {
+  const first = /^\s*<\s*tool_call\s*>/i.exec(text);
+  if (!first) return { status: "invalid" };
+  let pos = first[0].length;
+  const consume = (pattern: RegExp): RegExpExecArray | null => {
+    const match = pattern.exec(text.slice(pos));
+    if (match) pos += match[0].length;
+    return match;
+  };
+
+  // Some streams repeat <tool_call> before <function=name>. Treat the repeats
+  // as part of the same call, not as nested calls.
+  for (;;) {
+    const saved = pos;
+    consume(/^\s*/);
+    const extra = /^<\s*tool_call\s*>/i.exec(text.slice(pos));
+    if (!extra) {
+      pos = saved;
+      break;
+    }
+    pos += extra[0].length;
+  }
+
+  const fn = consume(/^\s*<\s*function\s*=\s*([A-Za-z0-9_.-]+)\s*>/i);
+  if (!fn) {
+    const next = XML_OPEN_PATTERN.exec(text.slice(pos));
+    return !final && (!next || next.index === undefined) ? { status: "incomplete" } : { status: "invalid" };
+  }
+  const name = fn[1];
+  if (!consume(/^\s*<\s*arguments\s*>/i)) {
+    const next = XML_OPEN_PATTERN.exec(text.slice(pos));
+    return !final && (!next || next.index === undefined) ? { status: "incomplete" } : { status: "invalid" };
+  }
+
+  const close = /<\s*\/\s*arguments\s*>/i.exec(text.slice(pos));
+  if (!close) {
+    if (!final) {
+      // Recover a truncated call when the next call has already arrived.
+      const next = /<\s*tool_call\s*>/i.exec(text.slice(pos));
+      if (next && next.index !== undefined) {
+        const end = pos + next.index;
+        return { status: "truncated", name, args: text.slice(pos, end).trim(), end };
+      }
+      return { status: "incomplete" };
+    }
+    return { status: "truncated", name, args: text.slice(pos).trim(), end: text.length };
+  }
+
+  const args = text.slice(pos, pos + close.index).trim();
+  pos += close.index + close[0].length;
+  if (!consume(/^\s*<\/\s*function\s*>/i)) {
+    return final ? { status: "truncated", name, args, end: text.length } : { status: "incomplete" };
+  }
+  if (!consume(/^\s*<\/\s*tool_call\s*>/i)) {
+    return final ? { status: "truncated", name, args, end: text.length } : { status: "incomplete" };
+  }
+
+  // Accept an extra closing wrapper as well; it is harmless for the duplicated
+  // opener form and keeps the following call independent.
+  for (;;) {
+    const saved = pos;
+    consume(/^\s*/);
+    const extra = /^<\s*\/\s*tool_call\s*>/i.exec(text.slice(pos));
+    if (!extra) {
+      pos = saved;
+      break;
+    }
+    pos += extra[0].length;
+  }
+  return { status: "complete", name, args, end: pos };
+}
+
+/** A suffix that could still become an XML opener in the next chunk. */
+function xmlOpenHoldFrom(text: string): number {
+  const marker = "<tool_call>";
+  for (let len = Math.min(text.length, marker.length); len > 0; len -= 1) {
+    const suffix = text.slice(text.length - len);
+    if (suffix[0] === "<" && marker.startsWith(suffix.toLowerCase())) return text.length - len;
+  }
+  return text.length;
+}
+
+/** Convert complete XML calls to the bracket dialect used by the existing parser. */
+function normalizeXmlToolCalls(input: string, final: boolean): { text: string; pending: string } {
+  let output = "";
+  let rest = input;
+  for (let guard = 0; guard < 64; guard += 1) {
+    const open = XML_OPEN_PATTERN.exec(rest);
+    if (!open || open.index === undefined) {
+      if (final) {
+        output += rest;
+        rest = "";
+      } else {
+        const hold = xmlOpenHoldFrom(rest);
+        output += rest.slice(0, hold);
+        rest = rest.slice(hold);
+      }
+      break;
+    }
+    const start = open.index;
+    output += rest.slice(0, start);
+    const parsed = parseXmlCall(rest.slice(start), final);
+    if (parsed.status === "incomplete") {
+      rest = rest.slice(start);
+      break;
+    }
+    if (parsed.status === "invalid") {
+      output += rest.slice(start, start + open[0].length);
+      rest = rest.slice(start + open[0].length);
+      continue;
+    }
+    output += `[TOOL_CALLS]${parsed.name}[ARGS]${parsed.args}`;
+    if (parsed.status === "complete") output += "[/TOOL_CALLS]";
+    rest = rest.slice(start + parsed.end);
+  }
+  return { text: output, pending: rest };
+}
+
 export function extractMistralToolCalls(input: string): MistralParseResult {
+  const normalized = normalizeXmlToolCalls(input, true);
+  input = normalized.text + normalized.pending;
   const toolCalls: MistralToolCall[] = [];
   let text = input;
   let tags = 0;
@@ -156,7 +284,7 @@ export function extractMistralToolCalls(input: string): MistralParseResult {
  * (and never confuses the leaked-thinking router), and hand the swallowed
  * text to the caller for token accounting, exactly like DSMLStreamFilter.
  */
-export class MistralStreamFilter {
+class BracketMistralStreamFilter {
   private pending = "";
   private emitted = "";
   private tags = 0;
@@ -368,5 +496,31 @@ export class MistralStreamFilter {
       this.jsonStarted = false;
     }
     return { text: this.emitted, tags: this.tags };
+  }
+}
+
+/** Accept both NemoChonk spellings without changing the bracket parser's API. */
+export class MistralStreamFilter {
+  private xmlPending = "";
+  private bracket = new BracketMistralStreamFilter();
+  public lastSwallowed = "";
+
+  feed(chunk: string): string {
+    this.lastSwallowed = "";
+    if (!chunk) return "";
+    this.xmlPending += chunk;
+    const normalized = normalizeXmlToolCalls(this.xmlPending, false);
+    this.xmlPending = normalized.pending;
+    if (!normalized.text) return "";
+    const out = this.bracket.feed(normalized.text);
+    this.lastSwallowed = this.bracket.lastSwallowed;
+    return out;
+  }
+
+  flush(): { text: string; tags: number } {
+    const normalized = normalizeXmlToolCalls(this.xmlPending, true);
+    this.xmlPending = "";
+    if (normalized.text) this.bracket.feed(normalized.text);
+    return this.bracket.flush();
   }
 }

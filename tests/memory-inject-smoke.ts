@@ -38,6 +38,13 @@ const server = Bun.serve({
         { headers: { "content-type": "text/event-stream" } },
       );
     }
+    if (tail.startsWith("Reply with the single character ok")) {
+      // Startup capacity probe (stream:false, one user message): not a chat
+      // request, so its "system" (actually first user) must not be recorded.
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     systemMessages.push(first);
     return new Response(
       encoder.encode(

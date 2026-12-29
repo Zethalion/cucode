@@ -109,8 +109,9 @@ const merged = app.screen();
 check("merged diff drawn by default", merged.includes("- alpha") && merged.includes("+ ALPHA"));
 
 // Config menu -> Context group -> Diff layout row -> Space -> Enter.
+// About is the first tab now: three right arrows reach Context (index 3).
 await app.step("\x1b", 350);
-await app.step("\x1b[C", 200);
+for (let i = 0; i < 3; i += 1) await app.step("\x1b[C", 150);
 for (let i = 0; i < 6; i += 1) await app.step("\x1b[B", 100);
 const menu = await app.step(" ", 250);
 check("menu row cycles to side-by-side", menu.includes("side-by-side"));

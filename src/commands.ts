@@ -520,9 +520,12 @@ export function handleSlash(line: string): void {
       void reloadPlugins(process.cwd())
         .then(() => {
           reconcileSurfacesAfterPluginReload();
-          void startDeferredStartupDetection(true);
           invokePluginHook("configReload", { state, configFile: CONFIG_FILE });
+          // Show the reload report first, then let the deferred provider
+          // detection start on a later tick: its status note can overwrite
+          // this row in the same terminal batch if the probe lands quickly.
           info("Reloaded config and settings from disk/environment. Session kept alive.");
+          setTimeout(() => void startDeferredStartupDetection(true), 600);
         })
         .catch((error) => info(`Reload failed: ${(error as Error).message}`));
       return;

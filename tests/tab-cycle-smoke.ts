@@ -34,8 +34,19 @@ function sse(lines: string[]): Response {
 
 const server = Bun.serve({
   port: PORT,
-  async fetch() {
-    return sse(['data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n', "data: [DONE]\n"]);
+  async fetch(req) {
+    if (req.method !== "POST") return new Response("{}", { status: 200 });
+    const body = await req.json().catch(() => ({}));
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"tab cycle"}}]}', "data: [DONE]\n"]);
+    }
+    return sse(['data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}', "data: [DONE]\n"]);
   },
 });
 
@@ -84,17 +95,21 @@ const backspaces = (n: number) => "\x7f".repeat(n);
 // Let the app finish its startup render first: keystrokes sent before the
 // first frame lands are buffered and show up in a later step's diff instead.
 await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser into the code composer
+await wait(300);
 
 // 1. Empty prefix: the first Tab picks the alphabetically first command.
 await step('"/" + Tab -> /actions (alphabetically first)', "/", ["/"]);
 await step("Tab on empty prefix", "\t", ["/actions"]);
-await step("clear", backspaces(8), []);
+await step("clear", backspaces(20), []);
 
 // 2. Partial prefix: Tab completes to the first match; further Tabs cycle and wrap.
-await step('"/mo" + Tab -> /model', "/mo\t", ["/model"], ["/models"]);
-await step("second Tab -> /models (next alphabetically)", "\t", ["/models"]);
-await step("third Tab wraps back to /model (round trip)", "\t", ["/model"], ["/models"]);
-await step("clear", backspaces(6), []);
+// Current command list sorts mode, model, models.
+await step('"/mo" + Tab -> /mode', "/mo\t", ["/mode"], ["/model"]);
+await step("second Tab -> /model (next alphabetically)", "\t", ["/model"]);
+await step("third Tab -> /models", "\t", ["/models"]);
+await step("fourth Tab wraps back to /mode (round trip)", "\t", ["/mode"], ["/model"]);
+await step("clear", backspaces(20), []);
 
 // 3. Prefix collision (the old bug): "compact" is itself a command and a
 // prefix of "compactcfg"; the cycle must still round trip between them.
@@ -106,7 +121,7 @@ await step("third Tab wraps back to /compact (was stuck before)", "\t", ["/compa
 
 // Clear the input first: "/quit" typed after a completed command would
 // otherwise join it ("/compact/quit"), never quit, and hang this test.
-proc.terminal!.write(backspaces(8) + "/quit\r");
+proc.terminal!.write(backspaces(20) + "/quit\r");
 await Promise.race([proc.exited, wait(5000).then(() => proc.kill())]);
 server.stop();
 console.log(fails === 0 ? "ALL PASS" : `${fails} FAILURES`);

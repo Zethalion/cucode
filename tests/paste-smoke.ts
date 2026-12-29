@@ -39,9 +39,13 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
-    // Session auto-naming fires a small titler call after the first turn;
-    // it must not masquerade as the prompt request under test.
-    if (!String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    // Session auto-naming and the startup capacity probe are side calls;
+    // they must not masquerade as the prompt request under test.
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (
+      !tail.startsWith("You title coding-agent sessions") &&
+      !tail.startsWith("Reply with the single character ok")
+    ) {
       lastBody = body;
     }
     return sse([
@@ -71,6 +75,12 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
     },
   },
 });
+
+// Startup paints the mode chooser first; dismiss it into code mode before
+// pasting into the composer.
+await new Promise((resolve) => setTimeout(resolve, 1200));
+proc.terminal!.write("\r");
+await new Promise((resolve) => setTimeout(resolve, 300));
 
 // Bracketed paste of two lines, exactly what Windows Terminal sends.
 proc.terminal!.write("\x1b[200~first pasted line\r\nsecond pasted line\x1b[201~");

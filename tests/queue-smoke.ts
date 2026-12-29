@@ -58,6 +58,15 @@ const server = Bun.serve({
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
     const messages = body.messages ?? [];
+    const tail = String(messages.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"queue test"}}]}', "data: [DONE]\n"]);
+    }
     const lastUser = messages.filter((m: any) => m.role === "user").pop();
     const text = lastUser?.content ?? "";
     lastUserTexts.push(String(text));
@@ -106,6 +115,9 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("first\r"); // streaming until ~800ms
 await wait(150);
 proc.terminal!.write("second\r"); // queued
@@ -121,7 +133,7 @@ proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 console.log("--- checks ---");
 // Notices are deliberately short so they trail the readout instead of hiding
 // the queue count; these strings must track the wording in main.ts.

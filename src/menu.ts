@@ -975,6 +975,39 @@ export function openMenu(): void {
     open: true,
     groups: [
       {
+        name: "About",
+        fields: [
+          {
+            key: "about",
+            label: "Version",
+            value: appVersion(),
+            readonly: true,
+            hint: "The installed cucode version, read from package.json.",
+          },
+          {
+            key: "about",
+            label: "Build",
+            value: buildInfo(),
+            readonly: true,
+            hint: "Git commit (and date) the running source was checked out at, so bug reports can name the exact build.",
+          },
+          {
+            key: "about",
+            label: "GitHub",
+            value: GITHUB_URL,
+            readonly: true,
+            hint: "Project page: source, issues and releases live there.",
+          },
+          {
+            key: "about",
+            label: "Updates",
+            value: updateText(),
+            readonly: true,
+            hint: "Latest release on GitHub, checked once at startup. 'no releases published yet' is a fact about the repo, not a connection problem.",
+          },
+        ],
+      },
+      {
         name: "Connection",
         fields: [
           {
@@ -1317,39 +1350,6 @@ export function openMenu(): void {
               "a write outside it stops and asks ([y] once / [a] always this folder / [N] deny), " +
               "and reads outside stay allowed with one notice per new directory. " +
               "on: no boundary prompts at all.",
-          },
-        ],
-      },
-      {
-        name: "About",
-        fields: [
-          {
-            key: "about",
-            label: "Version",
-            value: appVersion(),
-            readonly: true,
-            hint: "The installed cucode version, read from package.json.",
-          },
-          {
-            key: "about",
-            label: "Build",
-            value: buildInfo(),
-            readonly: true,
-            hint: "Git commit (and date) the running source was checked out at, so bug reports can name the exact build.",
-          },
-          {
-            key: "about",
-            label: "GitHub",
-            value: GITHUB_URL,
-            readonly: true,
-            hint: "Project page: source, issues and releases live there.",
-          },
-          {
-            key: "about",
-            label: "Updates",
-            value: updateText(),
-            readonly: true,
-            hint: "Latest release on GitHub, checked once at startup. 'no releases published yet' is a fact about the repo, not a connection problem.",
           },
         ],
       },

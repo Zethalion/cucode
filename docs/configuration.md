@@ -74,7 +74,8 @@ single-line rows. Submenus and their fields:
 
 Plugin-owned config rows are appended to an existing core submenu when their
 group matches one (persona-chat's rows land in Context and Memory); groups no
-core tab owns, like Compaction, get a new submenu appended after About.
+core tab owns, like Compaction, get a new submenu appended after the core tabs
+(the last core tab is Agent). About is always the first core tab.
 
 **Max context is detected from the provider.** At startup, and again
 whenever the provider URL changes (`/url` or a saved menu edit), cucode

@@ -159,7 +159,7 @@ describe("the saved default system prompt follows the next-steps contract", () =
     test(`retired default ${index + 1} upgrades to the current one`, () => {
       const config = loadConfig(workspace({ systemPrompt: retired }));
       expect(config.systemPrompt).not.toBe(retired);
-      expect(config.systemPrompt).toContain("Next steps:");
+      expect(config.systemPrompt).toContain("Show the Next steps option window only when the user must provide input");
     });
   }
 

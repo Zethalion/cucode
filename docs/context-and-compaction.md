@@ -130,8 +130,9 @@ Model output can contain leaked DeepSeek delimiter fragments such as:
 `src/dsml.ts` detects and strips these variants, including fullwidth bars
 (`<｜DSML｜>`). The API client sanitizes `content`, `reasoning_content`, and tool
 arguments before they are sent back to the model, and the UI also strips them
-during rendering. If any tags are detected, cucode reports the count in the
-transcript.
+during rendering. If any tags are detected, cucode reports in the transcript
+that tool-call markup leaked into model text and how many fragments were
+stripped.
 
 This machinery is scoped to the DeepSeek dialect: it runs only for engines
 whose model profile opts in with `dsml: true` (currently the DS4 family).

@@ -30,6 +30,15 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"multiline"}}]}', "data: [DONE]\n"]);
+    }
     const hasTool = (body.messages ?? []).some((message: any) => message.role === "tool");
 
     if (!hasTool) {
@@ -90,8 +99,11 @@ const proc = Bun.spawn(["bun", main], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("write the note\r");
 await wait(2500);
 
@@ -118,15 +130,44 @@ const callBoxSpan = callBoxStart >= 0 && callBoxEnd > callBoxStart
   : "";
 const noLiteralEscape = callBoxSpan !== "" && !callBoxSpan.includes("\\n");
 
-// Click inside the call box (row 6: header, user, blank, box top, content...)
-// to expand, then again to collapse.
+function screenRow(stream: string, needle: string, cols = 100): number {
+  const at = stream.lastIndexOf(needle);
+  if (at < 0) return -1;
+  let row = 1;
+  let col = 1;
+  for (let i = 0; i < at; ) {
+    if (stream.startsWith("\x1b", i)) {
+      const move = /^\x1b\[(\d+)?(?:;(\d+)?)?H/.exec(stream.slice(i));
+      if (move) {
+        row = move[1] ? Number(move[1]) : 1;
+        col = move[2] ? Number(move[2]) : 1;
+        i += move[0].length;
+        continue;
+      }
+      const skip = /^\x1b(\[[0-9;?]*[A-Za-z~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[=>()#78MZ])/.exec(stream.slice(i));
+      i += skip ? skip[0].length : 1;
+      continue;
+    }
+    if (stream[i] === "\n") { row += 1; col = 1; i += 1; continue; }
+    if (stream[i] === "\r") { col = 1; i += 1; continue; }
+    col += 1;
+    if (col > cols) { row += 1; col = 1; }
+    i += 1;
+  }
+  return row;
+}
+
+// Click the box footer row by its actual screen coordinate (the header/tab
+// layout moved transcript rows), then click the expanded footer to collapse.
+const expandRow = screenRow(output, "LMB expand");
 const baseline = output.length;
-proc.terminal!.write("\x1b[<0;5;6M\x1b[<0;5;6m");
+proc.terminal!.write(`\x1b[<0;50;${expandRow}M\x1b[<0;50;${expandRow}m`);
 await wait(300);
 const expandedShown = stripAnsi(output.slice(baseline)).includes("LMB collapse");
 
+const collapseRow = screenRow(output, "LMB collapse");
 const baseline2 = output.length;
-proc.terminal!.write("\x1b[<0;5;6M\x1b[<0;5;6m");
+proc.terminal!.write(`\x1b[<0;50;${collapseRow}M\x1b[<0;50;${collapseRow}m`);
 await wait(300);
 const collapsedAgain = stripAnsi(output.slice(baseline2)).includes("LMB expand");
 

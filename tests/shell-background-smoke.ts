@@ -40,6 +40,15 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"shell background"}}]}', "data: [DONE]\n"]);
+    }
     for (const m of body.messages ?? []) {
       if (m.role === "tool") toolResults.push(String(m.content ?? ""));
       if (m.role === "user") userMessages.push(String(m.content ?? ""));
@@ -98,6 +107,9 @@ const headerNow = async (): Promise<string> => {
   return screen.split("\r\n").slice(0, 2).join("\r\n");
 };
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("run the slow thing\r");
 await wait(1800); // grace (1s) elapsed, command backgrounded, turn finished
 const afterGrace = clean(output);

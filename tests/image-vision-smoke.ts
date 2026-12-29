@@ -121,6 +121,12 @@ async function runScenario(vision: boolean, imgPath: string) {
     async fetch(req) {
       if (req.method !== "POST") return new Response("not found", { status: 404 });
       const body = await req.json();
+      const tail = String(body.messages?.at(-1)?.content ?? "");
+      if (tail.startsWith("Reply with the single character ok")) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
       // Only real agent turns send the tool definitions; the context probe
       // (GET) must not count. The titler now rides on the full prompt (same
       // tools), so it is recognised by its tail instruction and answered as
@@ -128,7 +134,7 @@ async function runScenario(vision: boolean, imgPath: string) {
       if (!Array.isArray(body.tools) || body.tools.length === 0) {
         return new Response("{}", { status: 404 });
       }
-      if (String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+      if (tail.startsWith("You title coding-agent sessions")) {
         return plain();
       }
       chatRequests.push(body);
@@ -162,9 +168,20 @@ async function runScenario(vision: boolean, imgPath: string) {
   });
 
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  await wait(600); // startup + graphics probe
+  const waitFor = async (fn: () => boolean, ms = 6000): Promise<boolean> => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      if (fn()) return true;
+      await wait(150);
+    }
+    return fn();
+  };
+  const plainOut = () => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  await wait(1200);
+  proc.terminal!.write("\r"); // dismiss the startup chooser
+  await wait(300);
   proc.terminal!.write("look at the image\r");
-  await wait(18000); // three tool turns: overview, crop detail, 256px read
+  await waitFor(() => chatRequests.length >= 4, 12000); // overview, crop detail, 256px read, final plain
 
   if (vision) {
     // TUI zoom -> model: click the thumbnail box to open the popup, zoom in
@@ -178,7 +195,7 @@ async function runScenario(vision: boolean, imgPath: string) {
       while ((m = re.exec(output))) {
         const rest = output.slice(m.index + m[0].length);
         const next = /\x1b\[\d+;1H/.exec(rest);
-        last = (next ? rest.slice(0, next.index) : rest).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+        last = (next ? rest.slice(0, next.index) : rest).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
       }
       return last;
     };
@@ -196,11 +213,22 @@ async function runScenario(vision: boolean, imgPath: string) {
     }
     if (boxTop > 0) {
       proc.terminal!.write(`\x1b[<0;10;${boxTop + 1}M\x1b[<0;10;${boxTop + 1}m`); // content row
-      await wait(1500); // popup opens; full-fit decode lands (pwsh startup dominates)
+      await waitFor(() => plainOut().includes("Esc / click to close"), 6000); // popup opens
+      const beforeZoom = output.length;
       proc.terminal!.write("+"); // zoom 150%: a real crop appears
-      await wait(1500); // crop decode
+      await waitFor(() => plainOut().slice(beforeZoom).includes("arrows pan"), 6000); // crop decode
       proc.terminal!.write("s"); // send this view to the model
-      await wait(10000); // vision encode of the crop + next model call
+      await waitFor(
+        () =>
+          chatRequests.some((r: any) =>
+            (r.messages ?? []).some((m: any) =>
+              m.role === "user" &&
+              Array.isArray(m.content) &&
+              m.content.some((p: any) => p.type === "text" && String(p.text ?? "").includes("image detail")),
+            ),
+          ),
+        9000,
+      );
     }
   }
 

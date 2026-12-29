@@ -59,6 +59,9 @@ const proc = Bun.spawn(["bun", main], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser into code mode
+await wait(300);
 proc.terminal!.write("@ma");
 await wait(300);
 const cleanMa = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");

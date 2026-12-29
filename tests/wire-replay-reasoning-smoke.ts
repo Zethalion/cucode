@@ -54,12 +54,18 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.json();
-    if (String(body.messages?.at(-1)?.content ?? "").startsWith("You title coding-agent sessions")) {
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("You title coding-agent sessions")) {
       return sse([
         `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "title" } }] })}\n\n`,
         `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`,
         "data: [DONE]\n\n",
       ]);
+    }
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(encoder.encode('{"choices":[{"message":{"content":"ok"}}]}'), {
+        headers: { "content-type": "application/json" },
+      });
     }
     bodies.push(body);
     turn += 1;

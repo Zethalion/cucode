@@ -20,7 +20,17 @@ const server = Bun.serve({
   port: PORT,
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
-    lastBody = await req.json();
+    const body = await req.json();
+    const tail = String(body.messages?.at(-1)?.content ?? "");
+    if (tail.startsWith("Reply with the single character ok")) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (tail.startsWith("You title coding-agent sessions")) {
+      return sse(['data: {"choices":[{"index":0,"delta":{"content":"reload test"}}]}', "data: [DONE]\n"]);
+    }
+    lastBody = body;
     return sse([
       'data: {"choices":[{"index":0,"delta":{"content":"reload reply"}}]}',
       "\n",
@@ -54,17 +64,28 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+await wait(1200);
+proc.terminal!.write("\r"); // dismiss the startup chooser
+await wait(300);
 proc.terminal!.write("hello reload\r");
 await wait(1000);
+const waitFor = async (fn: () => boolean, ms = 6000): Promise<boolean> => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await wait(150);
+  }
+  return fn();
+};
 proc.terminal!.write("/reload\r");
-await wait(300);
+await waitFor(() => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").includes("Reloaded config and settings"), 6000);
 proc.terminal!.write("follow up\r");
 await wait(1000);
 proc.terminal!.write("/quit\r");
 await proc.exited;
 server.stop();
 
-const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 const userMessages = (lastBody?.messages ?? [])
   .filter((message: any) => message.role === "user")
   .map((message: any) => message.content);

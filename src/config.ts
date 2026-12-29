@@ -277,6 +277,10 @@ const PRE_SUGGESTIONS_PROMPT = [
   "Keep answers concise, concrete, and easy to follow. Use DSML tags only for tool calls, never in prose; do not emit delimiter fragments elsewhere.",
 ].join(" ");
 
+// The previous next-steps contract is migrated only when it was saved verbatim;
+// a hand-edited prompt is left alone.
+const PRE_NEXT_STEPS_CONTRACT_PROMPT = `${PRE_SUGGESTIONS_PROMPT} When a reply needs the user's input or a decision, close it with a framing line such as 'Next steps:' and 2-4 numbered choices of one clause each, so the harness can offer them; when the work is finished, say so plainly and add no such list.`;
+
 const DEFAULT_SYSTEM_PROMPT = [
   "You are cucode, a terminal coding agent for DeepSeek 4.1 Flash.",
   "Plan first. Prefer glob/grep before reading large files, and use edit_file for targeted changes instead of rewriting whole files.",
@@ -284,7 +288,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   "The memory and skill tools are internal: use them silently and never narrate their mechanics to the user.",
   "Do not repeat identical tool calls. Use tools only when needed, and stop when the task is done.",
   "Keep answers concise, concrete, and easy to follow. Use DSML tags only for tool calls, never in prose; do not emit delimiter fragments elsewhere.",
-  "When a reply needs the user's input or a decision, close it with a framing line such as 'Next steps:' and 2-4 numbered choices of one clause each, so the harness can offer them; when the work is finished, say so plainly and add no such list.",
+  "Show the Next steps option window only when the user must provide input or choose a direction for cucode to continue. When that happens, close the reply with a question or explicit choice request followed by 2-4 numbered choices of one clause each, so the harness can offer them. Do not use a bare 'Next steps:' label as an offer, and do not show the window for tasks the user performs themselves or for completed work; when the work is finished, say so plainly and add no such list.",
 ].join(" ");
 
 // The pre-compaction default, kept only so loadConfig can upgrade saved configs
@@ -536,7 +540,8 @@ function applyConfigFile(config: Config, file: string): void {
     config.systemPrompt =
       saved.systemPrompt === LEGACY_SYSTEM_PROMPT ||
       saved.systemPrompt === PRE_DSML_PROMPT ||
-      saved.systemPrompt === PRE_SUGGESTIONS_PROMPT
+      saved.systemPrompt === PRE_SUGGESTIONS_PROMPT ||
+      saved.systemPrompt === PRE_NEXT_STEPS_CONTRACT_PROMPT
         ? DEFAULT_SYSTEM_PROMPT
         : saved.systemPrompt;
   }

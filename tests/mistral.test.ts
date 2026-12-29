@@ -122,3 +122,36 @@ test("stream filter recovers a valid call after a non-JSON draft", () => {
   expect(f.feed('[TOOL_CALLS]read_file[ARGS]{"path": "a.ts"}')).toBe("");
   expect(f.flush().tags).toBe(2);
 });
+
+test("extracts the XML-style NemoChonk calls seen in a live session", () => {
+  const r = extractMistralToolCalls(
+    'plan.<tool_call><tool_call><function=read_file>\n<arguments>{"path":"a.ts"}</arguments>\n</function>\n</tool_call>\n' +
+      '<tool_call><function=shell><arguments>{"command":"pwd"}</arguments></function></tool_call>',
+  );
+  expect(r.toolCalls.map((c) => c.name)).toEqual(["read_file", "shell"]);
+  expect(JSON.parse(r.toolCalls[0].arguments)).toEqual({ path: "a.ts" });
+  expect(JSON.parse(r.toolCalls[1].arguments)).toEqual({ command: "pwd" });
+  expect(r.text).toBe("plan.");
+});
+
+test("stream filter handles XML calls split across chunks", () => {
+  const f = new MistralStreamFilter();
+  expect(f.feed('answer.<tool_call><tool_call><function=read_file>')).toBe("answer.");
+  expect(f.feed('<arguments>{"path":"a.ts"')).toBe("");
+  expect(f.feed('}</arguments></function></tool_call>tail')).toBe("tail");
+  expect(f.flush().tags).toBe(1);
+});
+
+test("stream filter holds a call across a newline before its arguments", () => {
+  const f = new MistralStreamFilter();
+  expect(f.feed("answer.<tool_call><function=read_file>\n")).toBe("answer.");
+  expect(f.feed('<arguments>{"path":"a.ts"}</arguments></function></tool_call>')).toBe("");
+  expect(f.flush().tags).toBe(1);
+});
+
+test("truncated XML arguments remain a recoverable tool error", () => {
+  const r = extractMistralToolCalls('<tool_call><function=read_file><arguments>{"path":');
+  expect(r.toolCalls).toHaveLength(1);
+  expect(r.toolCalls[0].name).toBe("read_file");
+  expect(r.toolCalls[0].arguments).toContain('{"path":');
+});
