@@ -1,7 +1,8 @@
 import { handleKey } from "./dispatch";
 import { headerTabs, sessionTabScroll, sessionViewTabs, state, tabScroll, tabs } from "./sessions";
-import { runTurn, runningShellJobCount, shellJobs } from "./turn";
+import { runTurn, runningShellJobCount, shellJobs, workerJobs } from "./turn";
 import { selection, shellPick, speedMode, thinkPick } from "./input";
+import type { SubagentLogEntry } from "./subagents";
 import { buildFullStatsRows, buildStatsRows } from "./stats";
 // (phase 7) moved to input.ts:
 // The TUI screen layer: transcript windowing and its render cache, the
@@ -16,7 +17,7 @@ import { IMAGE_THUMB_H, IMAGE_THUMB_W, PixelData, decodeKey, imageKnown, loadIma
 import { decodeKeys } from "./keys";
 import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
-import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, renderStatsView, rowUpdate, shellJobLabel, suggestionPopupHeight, transcriptView } from "./ui";
+import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, renderStatsView, rowUpdate, shellJobLabel, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
 import type { AppState } from "./main";
 import { cleanup, config, cursorBlinkOn, info, quit, rawMode, useAltScreen } from "./main";
 import { join, resolve } from "node:path";
@@ -121,8 +122,8 @@ export function addEntry(entry: Entry, st: AppState = state): void {
 }
 
 /**
- * The shell output pane: while a subtask tab is open on this tab, the
- * transcript area shows the job itself — what it is, how long it has run and
+ * The subtask output pane: while a shell or worker tab is open on this tab,
+ * the transcript area shows that subtask — what it is, how long it has run and
  * what it has printed — instead of the conversation. These entries are
  * synthetic (never logged to the session), and the revision string changes
  * whenever the pane's content does, so the render cache refreshes with it.
@@ -130,6 +131,7 @@ export function addEntry(entry: Entry, st: AppState = state): void {
 export function jobViewEntries(st: AppState): { entries: Entry[]; revision: string } | null {
   const id = st.jobView;
   if (id === null) return null;
+  if (st.jobViewKind === "worker") return workerViewEntries(st, id);
   const owned = shellJobs.get(id);
   if (!owned || owned.owner !== st) return null;
   const job = owned.job;
@@ -166,6 +168,49 @@ export function jobViewEntries(st: AppState): { entries: Entry[]; revision: stri
   };
 }
 
+/**
+ * The subagent worker's own session, as the pane shows it: the brief it was
+ * handed, what it said each round, and a capped excerpt of every tool result it
+ * read. The wire log can run to hundreds of thousands of tokens; the pane shows
+ * the same work at a readable size, so watching a worker costs no scrollback.
+ */
+function workerViewEntries(st: AppState, id: number): { entries: Entry[]; revision: string } | null {
+  const owned = workerJobs.get(id);
+  if (!owned || owned.owner !== st) return null;
+  const worker = owned.worker;
+  const elapsedS = worker.startedAt
+    ? Math.max(0, Math.round(((worker.endedAt || Date.now()) - worker.startedAt) / 1000))
+    : 0;
+  const phase = worker.killed
+    ? "stopped"
+    : worker.done
+      ? `done in ${elapsedS}s`
+      : worker.startedAt === 0
+        ? "queued (waiting for a free worker slot)"
+        : `running ${elapsedS}s`;
+  const entries: Entry[] = [
+    {
+      kind: "info",
+      text:
+        `subagent ${worker.id} · ${subagentLabel(worker.task)} · ${phase}\n` +
+        `${worker.steps} round(s) · ${worker.toolCalls} tool call(s)` +
+        (worker.scope ? ` · scope: ${worker.scope}` : ""),
+    },
+    ...worker.log.map((e: SubagentLogEntry) => ({ kind: e.kind, text: e.text, t: e.t } as Entry)),
+    {
+      kind: "info",
+      text: worker.done
+        ? "Finished. Press Esc or click a session tab to go back to the conversation."
+        : "Still reading. Press Esc or click a session tab to go back to the conversation.",
+    },
+  ];
+  const last = worker.log.at(-1);
+  return {
+    entries,
+    revision: `${phase}|${worker.log.length}|${last ? last.text.length : 0}|${worker.toolCalls}`,
+  };
+}
+
 export function getTranscriptRender(c: number, area: number): TranscriptRender {
   const statsView = state.sessionView === "stats";
   const view = statsView ? null : jobViewEntries(state);
@@ -189,7 +234,7 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
   const key = statsView
     ? `${state.uid}|stats|${c}|${knobs}|${statsRows.join("\n")}`
     : view
-      ? `${state.uid}|job|${state.jobView}|${view.revision}|${c}|${knobs}`
+      ? `${state.uid}|job|${state.jobViewKind}|${state.jobView}|${view.revision}|${c}|${knobs}`
       : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
   if (!transcriptCache || transcriptCache.key !== key) {
     const full = statsView
@@ -362,6 +407,7 @@ export function jumpToEntry(entryIndex: number): boolean {
   // A jump always returns to the ordinary conversation, not a shell pane or
   // the full Stats view.
   state.jobView = null;
+  state.jobViewKind = "shell";
   state.sessionView = "chat";
   state.statsPopup = false;
 

@@ -26,6 +26,7 @@ import { redactSecrets } from "./redact";
 import { addEntry, bumpTranscript, drawNow, popupBudget, requestRender } from "./render";
 import { appendSessionEntries, appendSessionEntry, heuristicTitle } from "./session";
 import { KILL_VERB_RE, ProtectedTargets, ShellJob, ancestorChain, findListeningPid, isDangerousCommand, isTreeKillCommand } from "./shell";
+import type { SubagentWorker } from "./subagents";
 import { TOOL_SLOTS } from "./taskpool";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startDeferredStartupDetection, startSpeedWorker, stopSpeedWorker } from "./telemetry";
 import { stripControls } from "./text";
@@ -80,6 +81,7 @@ export function submitPrompt(text: string, st: AppState = state): void {
   if (!shellNotice) {
     if (st.sessionView === "stats") st.scrollOffset = 0;
     st.jobView = null;
+    st.jobViewKind = "shell";
     st.sessionView = "chat";
   }
   const refs = shellNotice ? [] : parseFileReferences(text);
@@ -179,6 +181,108 @@ export function submitPrompt(text: string, st: AppState = state): void {
  * the result has been delivered into the conversation, while an inspected one
  * stays open until the user closes it with its ×. */
 export const shellJobs = new Map<number, { job: ShellJob; owner: AppState; inspected: boolean }>();
+
+/**
+ * Subagent workers, keyed by their own id, with the tab that delegated to them.
+ * A worker is a subtask like a background shell — it gets a header tab and an
+ * output pane — but the two registries count ids separately, so a pane id is
+ * only meaningful together with the tab's `jobViewKind`. `inspected` follows the
+ * shell rule: a worker nobody opened retires its tab when the report lands, an
+ * opened one stays until the user closes it.
+ */
+export const workerJobs = new Map<number, { worker: SubagentWorker; owner: AppState; inspected: boolean }>();
+
+/** Register a delegated worker and start drawing its tab. */
+export function onSubagentStarted(worker: SubagentWorker, owner: AppState = state): void {
+  workerJobs.set(worker.id, { worker, owner, inspected: false });
+  drawNow();
+}
+
+/** A worker's run is over: freeze its record and retire an unwatched tab. */
+export function onSubagentFinished(
+  worker: SubagentWorker,
+  outcome: { report?: string; error?: string; cancelled?: boolean },
+): void {
+  const entry = workerJobs.get(worker.id);
+  worker.done = true;
+  worker.endedAt = Date.now();
+  worker.report = outcome.report ?? "";
+  worker.tail = worker.killed
+    ? "stopped by the user"
+    : outcome.error
+      ? `failed: ${outcome.error}`
+      : `report ready (${worker.steps} round(s), ${worker.toolCalls} tool call(s))`;
+  worker.log.push({
+    kind: outcome.error || worker.killed ? "info" : "assistant",
+    text: outcome.error
+      ? `[the worker stopped: ${outcome.error}]`
+      : worker.killed
+        ? "[stopped: the user closed this worker's tab]"
+        : worker.report || "[the worker answered nothing]",
+    t: Date.now(),
+  });
+  // Same retirement rule as a shell subtask: a tab the user never opened has
+  // done its job once the report is back in the conversation.
+  if (entry && !entry.inspected && !worker.killed) {
+    workerJobs.delete(worker.id);
+    if (entry.owner.jobView === worker.id && entry.owner.jobViewKind === "worker") {
+      entry.owner.jobView = null;
+      entry.owner.jobViewKind = "shell";
+    }
+  }
+  drawNow();
+}
+
+/** Workers still running (a finished one keeps its tab, not the spinner). */
+export function runningWorkerCount(): number {
+  let n = 0;
+  for (const { worker } of workerJobs.values()) if (!worker.done) n += 1;
+  return n;
+}
+
+/**
+ * Click on a worker tab's body: open that worker's own pane, exactly like a
+ * shell subtask's. The pane belongs to the owning session, so Esc or a session
+ * tab returns to the conversation; clicking the same tab again closes it.
+ */
+export function focusWorkerTab(id: number): void {
+  const entry = workerJobs.get(id);
+  if (!entry) return;
+  const ownerIndex = tabs.indexOf(entry.owner);
+  if (ownerIndex < 0) return;
+  entry.inspected = true;
+  entry.owner.statsPopup = false;
+  entry.owner.sessionView = "chat";
+  if (ownerIndex === activeTab && entry.owner.jobView === id && entry.owner.jobViewKind === "worker") {
+    exitJobView(entry.owner);
+    return;
+  }
+  if (ownerIndex !== activeTab) switchTab(ownerIndex);
+  entry.owner.jobView = id;
+  entry.owner.jobViewKind = "worker";
+  entry.owner.scrollOffset = 0;
+  drawNow();
+}
+
+/** The user closed a worker tab: ask it to stop, and report honestly if it is busy. */
+export function killWorkerJob(id: number): void {
+  const entry = workerJobs.get(id);
+  if (!entry) return;
+  workerJobs.delete(id);
+  if (entry.owner.jobView === id && entry.owner.jobViewKind === "worker") {
+    entry.owner.jobView = null;
+    entry.owner.jobViewKind = "shell";
+  }
+  if (entry.worker.done) {
+    info(`Closed worker ${id}.`);
+    drawNow();
+    return;
+  }
+  entry.worker.killed = true;
+  entry.worker.cancel();
+  info(`Stopped worker ${id}. The delegation still waits for its report; the tool returns what the worker managed to read.`);
+  drawNow();
+}
 
 /**
  * Inject everything the user queued (and any finished background shell
@@ -341,7 +445,7 @@ export function onShellBackgrounded(job: ShellJob, owner: AppState = state): voi
     }
     if (retire) {
       shellJobs.delete(job.id);
-      if (owner.jobView === job.id) owner.jobView = null;
+      if (owner.jobView === job.id && owner.jobViewKind === "shell") owner.jobView = null;
     }
     drawNow();
   });
@@ -371,12 +475,13 @@ export function focusShellTab(id: number): void {
   entry.owner.statsPopup = false;
   entry.owner.sessionView = "chat";
   // Clicking the subtask that is already on screen closes the pane again.
-  if (ownerIndex === activeTab && entry.owner.jobView === id) {
+  if (ownerIndex === activeTab && entry.owner.jobView === id && entry.owner.jobViewKind === "shell") {
     exitJobView(entry.owner);
     return;
   }
   if (ownerIndex !== activeTab) switchTab(ownerIndex);
   entry.owner.jobView = id;
+  entry.owner.jobViewKind = "shell";
   entry.owner.scrollOffset = 0;
   drawNow();
 }
@@ -385,6 +490,7 @@ export function focusShellTab(id: number): void {
 export function exitJobView(st: AppState = state): boolean {
   if (st.jobView === null) return false;
   st.jobView = null;
+  st.jobViewKind = "shell";
   st.scrollOffset = 0;
   drawNow();
   return true;
@@ -401,7 +507,7 @@ export function clearCompletedJobs(st: AppState = state): void {
   for (const [id, entry] of shellJobs) {
     if (entry.owner !== st || !entry.job.done) continue;
     shellJobs.delete(id);
-    if (st.jobView === id) st.jobView = null;
+    if (st.jobView === id && st.jobViewKind === "shell") st.jobView = null;
     n += 1;
   }
   if (n) info(`Cleared ${n} completed shell${n === 1 ? "" : "s"}.`);
@@ -413,7 +519,7 @@ export function killShellJob(id: number): void {
   const entry = shellJobs.get(id);
   if (!entry) return;
   shellJobs.delete(id);
-  if (entry.owner.jobView === id) entry.owner.jobView = null;
+  if (entry.owner.jobView === id && entry.owner.jobViewKind === "shell") entry.owner.jobView = null;
   if (entry.job.done) {
     info(`Closed shell ${id}.`);
     drawNow();
@@ -1380,6 +1486,15 @@ export async function runTurn(st: AppState = state): Promise<void> {
                     st.mode,
                     (question, options) => askUserQuestion(st, question, options),
                     st.cucodeMode,
+                    controller.signal,
+                    // A delegated worker gets the same subtask treatment as a
+                    // background shell: a tab of its own and a live pane, so the
+                    // user watches the reading instead of waiting blind.
+                    {
+                      started: (worker) => onSubagentStarted(worker, st),
+                      progress: () => drawNow(),
+                      finished: (worker, outcome) => onSubagentFinished(worker, outcome),
+                    },
                   );
             } catch (error) {
               return `Tool error: ${(error as Error).message}`;

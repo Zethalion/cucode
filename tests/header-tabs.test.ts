@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderHeaderTabs, tabWindow, type TabInfo } from "../src/ui";
+import { displayWidth } from "../src/text";
 
 const session = (label: string, index: number): TabInfo => ({
   kind: "session",
@@ -122,6 +123,36 @@ describe("header tab strip", () => {
     expect(at3.line).toContain("session number 3");
     // Scrolled right: the left arrow lights up.
     expect(at3.line).toMatch(/48;5;236m\x1b\[97m ◀/);
+  });
+
+  test("a subagent worker tab is a yellow band with a w/spinner mark", () => {
+    const running: TabInfo = {
+      kind: "worker", label: "survey the batch", workerId: 1, owner: 0, active: false, streaming: true,
+    };
+    const done: TabInfo = {
+      kind: "worker", label: "survey the batch", workerId: 2, owner: 0, active: false, streaming: false,
+    };
+    const { line, regions } = renderHeaderTabs([session("chat", 0), running, done], 120);
+    const plain = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    // Yellow (226) band, dark glyph; running spins, finished sits still.
+    expect(line).toContain("\x1b[48;5;226m");
+    expect(plain).toContain("w survey the batch ×");
+    expect(plain).toMatch(/[⠁-⣿] survey the batch/);
+    // Body and × regions use the same column math as shell tabs (lw + 5).
+    const body = regions.find((r) => r.tab?.workerId === 2 && !r.close)!;
+    const close = regions.find((r) => r.tab?.workerId === 2 && r.close)!;
+    expect(close.xStart - body.xStart).toBe(displayWidth("survey the batch") + 3);
+  });
+
+  test("the active worker tab stays yellow (bold black), never inverts away", () => {
+    const active: TabInfo = {
+      kind: "worker", label: "read the repo", workerId: 1, owner: 0, active: true, streaming: false,
+    };
+    const { line } = renderHeaderTabs([active], 100);
+    expect(line).toMatch(/\x1b\[1m\x1b\[48;5;226m\x1b\[38;5;16mw read the repo ×/);
+    // No inverse video on the worker band: the colour is the signal.
+    const workerPart = line.slice(line.indexOf("\x1b[48;5;226m"));
+    expect(workerPart.split("\x1b[0m")[0]).not.toContain("[7m");
   });
 
   test("tabWindow keeps the first tab visible and reports overflow", () => {

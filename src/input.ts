@@ -6,7 +6,7 @@
 
 import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchMode, switchTab, tabScroll, tabs } from "./sessions";
 import { startScreenSurfaceId } from "./surfaces";
-import { clearCompletedJobs, exitJobView, focusShellTab, killShellJob } from "./turn";
+import { clearCompletedJobs, exitJobView, focusShellTab, focusWorkerTab, killShellJob, killWorkerJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
@@ -184,6 +184,7 @@ export function handleMouse(key: {
         else drawNow();
       } else if (region.sessionView === "stats") {
         state.jobView = null;
+        state.jobViewKind = "shell";
         state.statsPopup = false;
         state.sessionView = "stats";
         // Transcript offset zero means the bottom; max shows the Stats header
@@ -191,7 +192,8 @@ export function handleMouse(key: {
         state.scrollOffset = Number.MAX_SAFE_INTEGER;
         drawNow();
       } else if (region.tabClose) {
-        if (region.jobId !== undefined) killShellJob(region.jobId);
+        if (region.workerId !== undefined) killWorkerJob(region.workerId);
+        else if (region.jobId !== undefined) killShellJob(region.jobId);
         else if (region.tabIndex !== undefined) closeTab(region.tabIndex);
       } else if (region.tabIndex !== undefined) {
         // Clicking the active session tab returns from a shell pane or the
@@ -206,6 +208,8 @@ export function handleMouse(key: {
           if (state.jobView !== null) exitJobView();
           else drawNow();
         } else switchTab(region.tabIndex);
+      } else if (region.workerId !== undefined) {
+        focusWorkerTab(region.workerId);
       } else if (region.jobId !== undefined) {
         focusShellTab(region.jobId);
       } else if (region.ownerIndex !== undefined) {

@@ -23,7 +23,8 @@ export const SHELL_GRACE_MS = Math.max(
 );
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
 import { loadSkill } from "./skills";
-import { SUBAGENT_TOOLS, runSubagent, subagentBudget } from "./subagents";
+import { SUBAGENT_LOG_CHARS, SUBAGENT_TOOLS, newSubagentWorker, runSubagent, subagentBudget, type SubagentResult, type SubagentWorker } from "./subagents";
+import { displayToolArguments } from "./ui";
 import { diffBlock } from "./diff";
 import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
 
@@ -505,6 +506,25 @@ export function readFileForPrompt(path: string, config: Config, cwd: string): st
   );
 }
 
+/**
+ * Hooks the calling surface (the TUI's turn loop) installs so a delegated
+ * worker appears as a subtask the user can watch: a yellow header tab plus its
+ * own pane. `tools.ts` stays the only place a worker runs; these callbacks only
+ * report what it is doing, and `started` hands back nothing because the record
+ * itself is the live view - the pane reads it while the run is still going.
+ */
+export interface SubagentHooks {
+  /** The worker exists and may start: open its tab. */
+  started: (worker: SubagentWorker) => void;
+  /** One step of progress, already folded into the worker's record. */
+  progress: (worker: SubagentWorker) => void;
+  /** The run is over (report, refusal, stop or failure). */
+  finished: (
+    worker: SubagentWorker,
+    outcome: { report?: string; error?: string; cancelled?: boolean },
+  ) => void;
+}
+
 export async function runTool(
   name: string,
   rawArguments: string,
@@ -515,6 +535,8 @@ export async function runTool(
   mode: AgentMode = "build",
   askUser?: (question: string, options: string[]) => Promise<string | null>,
   cucodeMode: CucodeMode = "code",
+  signal?: AbortSignal,
+  subagent?: SubagentHooks,
 ): Promise<string> {
   const surface = surfaceFor(cucodeMode);
   if (surface?.toolPolicy === "none") {
@@ -712,21 +734,82 @@ export async function runTool(
       const workerTools = TOOL_DEFINITIONS.filter((tool) =>
         (SUBAGENT_TOOLS as readonly string[]).includes(tool.function.name),
       );
-      const result = await runSubagent(
-        { task, scope: String(args.scope ?? ""), maxSteps: Number(args.maxSteps ?? 0) || undefined },
-        {
-          config,
-          cwd,
-          tools: workerTools,
-          runTool: async (workerName, rawArguments, workerConfig, workerCwd) => {
-            if (!(SUBAGENT_TOOLS as readonly string[]).includes(workerName)) {
-              return `[${workerName} is not available to a subagent: it reads and searches, it does not change things]`;
-            }
-            return runTool(workerName, rawArguments, workerConfig, workerCwd, undefined, outside, "build");
+      // The worker gets its own abort controller, chained to the turn's: closing
+      // its tab stops only that worker, while Esc on the turn still stops both.
+      const worker = newSubagentWorker(task, String(args.scope ?? ""));
+      const controller = new AbortController();
+      const stopTurn = () => controller.abort();
+      if (signal) {
+        if (signal.aborted) stopTurn();
+        else signal.addEventListener("abort", stopTurn, { once: true });
+      }
+      let cancelNotice = "";
+      worker.cancel = () => {
+        cancelNotice = "cancelled by the user";
+        controller.abort();
+      };
+      subagent?.started(worker);
+      let result: SubagentResult;
+      try {
+        result = await runSubagent(
+          { task, scope: worker.scope, maxSteps: Number(args.maxSteps ?? 0) || undefined },
+          {
+            config,
+            cwd,
+            tools: workerTools,
+            signal: controller.signal,
+            runTool: async (workerName, rawArguments, workerConfig, workerCwd) => {
+              if (!(SUBAGENT_TOOLS as readonly string[]).includes(workerName)) {
+                return `[${workerName} is not available to a subagent: it reads and searches, it does not change things]`;
+              }
+              return runTool(workerName, rawArguments, workerConfig, workerCwd, undefined, outside, "build", undefined, "code", controller.signal);
+            },
+            onEvent: (event) => {
+              if (event.type === "acquired") {
+                worker.startedAt = Date.now();
+                worker.tail = "round 1 · thinking";
+              } else if (event.type === "round") {
+                worker.steps = event.step;
+                if (event.content.trim()) {
+                  worker.log.push({ kind: "assistant", text: event.content.trim(), t: Date.now() });
+                }
+                worker.tail = `round ${event.step} · ${event.content.trim() ? "said something" : "calling tools"}`;
+              } else {
+                worker.toolCalls += 1;
+                worker.log.push({
+                  kind: "tool",
+                  text: `${event.name}(${displayToolArguments(event.arguments)})\n${event.output.slice(0, SUBAGENT_LOG_CHARS)}${event.output.length > SUBAGENT_LOG_CHARS ? "…[shown in the pane, capped]" : ""}`,
+                  t: Date.now(),
+                });
+                worker.tail = `round ${worker.steps} · ${event.name}`;
+              }
+              // A worker's log is a live view, not an archive: keep its tail.
+              if (worker.log.length > 60) worker.log.splice(0, worker.log.length - 60);
+              subagent?.progress(worker);
+            },
           },
-        },
-      );
-      if (result.refused) return `[subagent did not run: ${result.refused}. Work without it.]`;
+        );
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        // Closing the tab is the one stop cucode causes on purpose, so it answers
+        // in words the model can act on. A turn abort or a provider failure keeps
+        // the old contract and propagates: the turn loop already turns it into
+        // "Tool error: …" for the conversation.
+        subagent?.finished(worker, { error: cancelNotice || why, cancelled: !!cancelNotice });
+        if (!cancelNotice) throw error;
+        return (
+          `[subagent ${worker.id} stopped: the user closed its tab (${why}). It had used ` +
+          `${worker.steps} round(s) and ${worker.toolCalls} tool call(s). Work without it.]`
+        );
+      } finally {
+        signal?.removeEventListener("abort", stopTurn);
+      }
+      if (result.refused) {
+        // Nothing ran, so no tab earned one: retire it and say so in words.
+        subagent?.finished(worker, { error: result.refused });
+        return `[subagent did not run: ${result.refused}. Work without it.]`;
+      }
+      subagent?.finished(worker, { report: result.report });
       return `[subagent report - ${result.steps} round(s), ${result.toolCalls} tool call(s)]\n${result.report}`;
     }
 

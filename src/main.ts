@@ -116,7 +116,7 @@ import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
 import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection, thinkPick } from "./input";
 import { handleSlash } from "./commands";
-import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
+import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, runningWorkerCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
 import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, stripHasContent, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
@@ -474,9 +474,12 @@ export interface AppState {
   /**
    * Shell subtask whose output this tab is showing instead of the
    * conversation (clicking the subtask's tab opens it, Esc or clicking a
-   * session tab closes it).
+   * session tab closes it). `jobViewKind` says which registry `jobView`'s id
+   * belongs to: shell jobs and subagent workers count separately, so the pane
+   * cannot resolve an id by number alone.
    */
   jobView: number | null;
+  jobViewKind: "shell" | "worker";
   /** Protects unlogged entries of the in-flight step from eviction. */
   evictFloor: number;
   /** Session auto-naming state: "default" = generated name, "manual" = renamed. */
@@ -1082,6 +1085,14 @@ export function start(): void {
     process.exit(1);
   }
 
+  // Print and exit before plugins load or any TUI frame is drawn, so
+  // --version/-v really skips the terminal setup (and never races drawNow).
+  if (hasVersionFlag()) {
+    process.stdout.write(`cucode ${appVersion()}\n`);
+    setTimeout(() => process.exit(0), 150);
+    return;
+  }
+
   // Bind a matching profile before the first request whenever no decision has
   // been recorded: a config that already carries a profile-bearing model id
   // (hand-set, or finalized before the profile existed) otherwise runs with
@@ -1146,6 +1157,11 @@ export function start(): void {
   if (startup.resumeArg === null) {
     state.startScreen = true;
     state.startScreenResume = false;
+  } else {
+    // An explicit --resume picks its own starting session, so the mode
+    // chooser must not cover it.
+    state.startScreen = false;
+    state.startScreenResume = false;
   }
 
   logAction("session_start", {
@@ -1184,7 +1200,7 @@ export function start(): void {
   // The render cache makes each tick a single-row update; unref keeps the
   // timer from holding the process open.
   const spinnerTick = setInterval(() => {
-    if (state.streaming || state.compacting || runningShellJobCount() > 0) drawNow();
+    if (state.streaming || state.compacting || runningShellJobCount() > 0 || runningWorkerCount() > 0) drawNow();
   }, 150);
   spinnerTick.unref?.();
 

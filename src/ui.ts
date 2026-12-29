@@ -121,6 +121,8 @@ export interface ClickRegion {
   /** Header tab strip: shell job id (body click focuses the job, the × on a
    * subtask tab kills a running one or closes a finished one). */
   jobId?: number;
+  /** Header tab strip: subagent worker id (same body/× semantics as jobId). */
+  workerId?: number;
   /** Header tab strip: session tab that owns a subtask (body click switches). */
   ownerIndex?: number;
   /** True when the region is the tab's × (close/kill), not its body. */
@@ -1840,7 +1842,7 @@ export function renderStatsView(rowsText: string[], cols: number): TranscriptRen
 
 /** One tab in a header strip: a session, shell subtask, or session view. */
 export interface TabInfo {
-  kind: "session" | "shell" | "view";
+  kind: "session" | "shell" | "worker" | "view";
   /** Chat/Stats selector on the extended session bar. */
   view?: "chat" | "stats";
   label: string;
@@ -1853,6 +1855,8 @@ export interface TabInfo {
   index?: number;
   /** Shell job id (kill target). */
   jobId?: number;
+  /** Subagent worker id (kill target). */
+  workerId?: number;
   /** Session tab index that owns a shell job. */
   owner?: number;
   /** Running background shell jobs owned by this session tab. */
@@ -1929,6 +1933,15 @@ export function shellCommandSummary(command: string): string {
   text = text.replace(/\s*(?:2>&1\s*)?\|\s*(?:tail|head|grep|less|more|out-file|select-object)\b.*$/i, "");
   text = text.split(/\s*(?:;|&&)\s*/)[0];
   return text.trim();
+}
+
+/**
+ * A subagent worker's tab label: the brief's opening words, so the strip shows
+ * which reading job a yellow tab belongs to.
+ */
+export function subagentLabel(task: string): string {
+  const first = task.replace(/\s+/g, " ").trim();
+  return first.slice(0, 18) || "worker";
 }
 
 /**
@@ -2037,6 +2050,26 @@ export function renderHeaderTabs(
       else line += `${INPUT_BG}\x1b[38;5;244m${body} ${RESET}`;
       regions.push({ xStart: x, xEnd: x + lw + 1, tab: t, close: false });
       x += lw + 3;
+      continue;
+    }
+    // A subagent worker tab is a yellow band: it is the one place the user can
+    // see what the delegated conversation is actually doing, and yellow is the
+    // one colour the rest of the strip never uses (sessions are dim gray, shells
+    // carry a green/yellow "$" mark but sit on the input background). Running
+    // workers spin, finished ones sit still with a static "w" until closed.
+    if (t.kind === "worker") {
+      const wlabel = truncatePlain(t.label, labelMax);
+      const wlw = displayWidth(wlabel);
+      const wmark = t.waiting ? "!" : t.streaming ? spinnerFrame() : "w";
+      const wbody = `${wmark} ${wlabel} ×`;
+      // The yellow band stays yellow when the tab is active — that is the whole
+      // point of the colour — so activity reads as bold black instead of the
+      // usual inversion, which would swap the band away.
+      if (t.active) line += `\x1b[1m${WORKER_BG}\x1b[38;5;16m${wbody}${RESET} `;
+      else line += `${WORKER_BG}\x1b[38;5;102m${wbody} ${RESET}`;
+      regions.push({ xStart: x, xEnd: x + wlw + 2, tab: t, close: false });
+      regions.push({ xStart: x + wlw + 3, xEnd: x + wlw + 3, tab: t, close: true });
+      x += wlw + 5;
       continue;
     }
     // A session tab with running background jobs shows it: spinner mark
@@ -3384,6 +3417,9 @@ export function suggestionPopupHeight(
 
 const INPUT_BG = "\x1b[48;5;236m";
 const INPUT_FG = "\x1b[97m";
+/** The subagent worker tab's band: the strip's only yellow, so a delegated
+ *  conversation is unmistakable next to sessions and shell subtasks. */
+const WORKER_BG = "\x1b[48;5;226m";
 const INPUT_MAX_CONTENT_ROWS = 10;
 
 function normalizeInput(input: string): string {
@@ -4004,6 +4040,7 @@ export function renderScreen(state: ScreenState): {
         xEnd: r.xEnd,
         tabIndex: r.tab?.kind === "session" ? r.tab.index : undefined,
         jobId: r.tab?.jobId,
+        workerId: r.tab?.workerId,
         ownerIndex: r.tab?.owner,
         tabClose: r.close,
         headerAction: r.action,

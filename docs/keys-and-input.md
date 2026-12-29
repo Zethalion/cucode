@@ -26,8 +26,8 @@
 | `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
 | `Enter` | save the config menu |
 | Left mouse click | expand or collapse a collapsed tool/file-read box |
-| Header tab click | switch to that session tab; a shell-subtask tab opens its output pane |
-| Header `×` click | close a session tab, or kill a running shell subtask |
+| Header tab click | switch to that session tab; a subtask tab (shell job or subagent worker) opens its output pane |
+| Header `×` click | close a session tab, or kill a running shell subtask / stop a running worker |
 | `Esc` in a shell output pane | close the pane, back to the conversation |
 | Job strip `[ clear N completed ]` | drop every finished subtask of this tab at once |
 | Status `bash (git)`/`pwsh` click | open the tool-shell picker (↑↓/1/2 choose, Enter sets, Esc closes) |

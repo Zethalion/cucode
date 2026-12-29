@@ -109,17 +109,56 @@ an engine that resets its slot on cancellation (the Glimmer log line "KV cache
 invalidated by previous cancellation; start from pos0=0") delegation is already
 `off`, so there is nothing to reset.
 
+Closing the worker's tab with its × is the user's own cancel: it aborts that one
+worker (the delegation still waits for its report, and the tool answers in words
+that the tab was closed), while the rest of the turn keeps working.
+
+## Watching a worker: the yellow tab
+
+A delegation used to be invisible - the main thread simply waited. Now every
+worker is a subtask the user can open, exactly like a background shell:
+
+- **A tab, in yellow.** While a worker runs (or after it finished, if the user
+  opened it), the session's subtask strip carries a tab labelled with the brief's
+  opening words. It is painted on the 226 yellow band with a dark glyph - the one
+  colour the strip uses for nothing else - so a delegated conversation is
+  unmistakable next to the gray session tabs and the `$` shell subtasks. Running
+  workers spin; finished ones sit still with a static `w` until closed. In the
+  extended session view the tab sits on the second bar after Chat and Stats,
+  beside that session's shell subtasks; in legacy mode it joins the top strip.
+- **Its own pane.** Clicking the tab replaces the transcript with the worker's
+  session: the header (rounds used, tool calls, elapsed time), the brief it was
+  handed, what it said each round, and a capped excerpt (1 200 characters) of
+  every tool result it read. The pane is synthetic - nothing of it enters the
+  conversation or the session log - and Esc or a session tab returns to the chat.
+- **The same lifecycle as a shell subtask.** A worker nobody opened retires its
+  tab once the report has landed; an opened one stays until the user closes it,
+  and closing a session tab stops its workers with its shells.
+
+The plumbing is `SubagentWorker` in `src/subagents.ts` (the live record: steps,
+tool calls, capped log, cancel hook) plus the `SubagentHooks` callbacks the `subagent`
+tool accepts in `src/tools.ts`; the TUI's turn loop installs them, and `turn.ts`
+owns the `workerJobs` registry, the tab focus/kill handlers, and the pane data in
+`render.ts`. Shell jobs and workers count their ids separately, so a tab's pane
+remembers which registry its id belongs to (`jobViewKind`).
+
+`tests/subagent-tab-smoke.ts` drives it end to end against a two-slot fake
+server: yellow band on the second bar, click opens the pane, the report shows up
+inside it, and the watched tab survives the finish. `tests/header-tabs.test.ts`
+pins the rendering and the column math.
+
 ## What is built, and what is not
 
 Built: capacity detection and the gate (`src/capacity.ts`), the worker runner and
-its semaphore (`src/subagents.ts`), the `subagent` tool (`src/tools.ts`), and the
+its semaphore (`src/subagents.ts`), the `subagent` tool (`src/tools.ts`), the
 rule that the tool is only *offered* when a slot exists - a model that is never
-shown a tool cannot call it.
+shown a tool cannot call it - and the live view: the yellow worker tab, its pane,
+and its cancel.
 
 Not built:
 
-1. The live view: one line per worker in the strip that shows background shell
-   jobs - task, step count, tokens, state. Today the main thread simply waits.
+1. The one-line monitor strip: workers get a tab and a pane, but they do not yet
+   appear in the compact strip that shows background shell jobs above the input.
 2. Accounting: worker tokens are not yet folded into the session totals, and
    `/context` does not show the provider's slot count even though both are
    detected and saved.

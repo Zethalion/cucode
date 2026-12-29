@@ -20,8 +20,8 @@ import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
 import { allToolDefinitions } from "./menu";
 import { invokePluginHook, pluginPromptText, surfaceFor } from "./surfaces";
-import { killShellJob, shellJobs } from "./turn";
-import { TabInfo, shellJobLabel, tabWindow } from "./ui";
+import { killShellJob, killWorkerJob, shellJobs, workerJobs } from "./turn";
+import { TabInfo, shellJobLabel, subagentLabel, tabWindow } from "./ui";
 import type { AppState } from "./main";
 import { info, start } from "./main";
 
@@ -96,6 +96,7 @@ export function createState(name?: string, startScreen = false): AppState {
     escPending: false,
     pendingShell: [],
     jobView: null,
+    jobViewKind: "shell",
     evictFloor: 0,
     titleState: name?.trim() ? "manual" : "default",
     titlePending: false,
@@ -398,6 +399,7 @@ export function resetConversationForMode(st: AppState): void {
   st.sessionMemoryIds = [];
   st.sessionView = "chat";
   st.jobView = null;
+  st.jobViewKind = "shell";
   st.statsPopup = false;
   st.suggestions = null;
 }
@@ -679,6 +681,7 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.streaming = false;
   st.scrollOffset = 0;
   st.jobView = null;
+  st.jobViewKind = "shell";
   st.statsPopup = false;
   st.sessionView = "chat";
   st.historyIndex = st.history.length;
@@ -837,10 +840,28 @@ function headerTabList(): TabInfo[] {
       active:
         ownerIndex === activeTab &&
         owner.jobView === job.id &&
+        owner.jobViewKind === "shell" &&
         (!config.extendedSessionView || owner.sessionView === "chat"),
       // Spinner while the process runs; a finished one sits still until the
       // user closes its tab.
       streaming: !job.done,
+    });
+  }
+  for (const { worker, owner } of workerJobs.values()) {
+    const ownerIndex = tabs.indexOf(owner);
+    if (ownerIndex < 0) continue;
+    list.push({
+      kind: "worker" as const,
+      // The brief's opening words: the whole task would crowd the strip.
+      label: subagentLabel(worker.task),
+      workerId: worker.id,
+      owner: ownerIndex,
+      active:
+        ownerIndex === activeTab &&
+        owner.jobView === worker.id &&
+        owner.jobViewKind === "worker" &&
+        (!config.extendedSessionView || owner.sessionView === "chat"),
+      streaming: !worker.done,
     });
   }
   return list;
@@ -880,7 +901,11 @@ export function sessionViewTabs(): TabInfo[] {
       streaming: false,
     },
   ];
-  list.push(...headerTabList().filter((tab) => tab.kind === "shell" && tab.owner === activeTab));
+  list.push(
+    ...headerTabList().filter(
+      (tab) => (tab.kind === "shell" || tab.kind === "worker") && tab.owner === activeTab,
+    ),
+  );
   return list;
 }
 
@@ -892,6 +917,7 @@ export function activateTab(i: number): void {
   // Landing on a session tab means the conversation, not a shell pane or the
   // full Stats view. Each tab keeps its own conversation and turn samples.
   state.jobView = null;
+  state.jobViewKind = "shell";
   state.statsPopup = false;
   state.sessionView = "chat";
   if (returnToChat) state.scrollOffset = 0;
@@ -928,6 +954,7 @@ export function closeTab(i: number): void {
   if (i < 0 || i >= tabs.length) return;
   const st = tabs[i];
   for (const [id, entry] of shellJobs) if (entry.owner === st) killShellJob(id);
+  for (const [id, entry] of workerJobs) if (entry.owner === st) killWorkerJob(id);
   st.abort?.abort();
   saveCurrentSession(st);
   tabs.splice(i, 1);
@@ -1024,6 +1051,7 @@ function retireInstanceStrip(): void {
   for (let i = tabs.length - 1; i >= 0; i -= 1) {
     const st = tabs[i];
     for (const [id, entry] of shellJobs) if (entry.owner === st) killShellJob(id);
+    for (const [id, entry] of workerJobs) if (entry.owner === st) killWorkerJob(id);
     st.abort?.abort();
     saveCurrentSession(st);
   }

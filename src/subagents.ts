@@ -33,6 +33,81 @@ export const SUBAGENT_REPORT_CHARS = 6_000;
 /** What a worker may call. The reading is its job; the writing stays here. */
 export const SUBAGENT_TOOLS = ["read_file", "glob", "grep", "shell"] as const;
 
+/**
+ * The worker's live record, so the user can watch it in a header tab instead of
+ * waiting blind on the report: what it was asked, how far it got, and what it
+ * read along the way. `startedAt` is 0 while the worker waits behind the
+ * provider's slot budget, exactly like a queued shell job.
+ */
+export interface SubagentWorker {
+  id: number;
+  /** The whole brief, as the caller handed it over. */
+  task: string;
+  scope: string;
+  /** Rounds and tool calls used so far. */
+  steps: number;
+  toolCalls: number;
+  /** True once the run ended: report, refusal, cancel or failure. */
+  done: boolean;
+  /** The user closed the tab and asked the worker to stop. */
+  killed: boolean;
+  /** Date.now() when generation actually began; 0 while queued. */
+  startedAt: number;
+  /** Date.now() when it ended; 0 while running. */
+  endedAt: number;
+  /** Last progress note ("round 3 · grep"), for the monitor strip. */
+  tail: string;
+  /** The worker's own session, already capped for display. Never the wire log. */
+  log: SubagentLogEntry[];
+  /** The final report, empty until the run ends. */
+  report: string;
+  /** Ask the worker to stop now (closing its tab). Installed by the caller. */
+  cancel(): void;
+}
+/** One displayed line of a worker's session. */
+export interface SubagentLogEntry {
+  kind: "user" | "assistant" | "tool" | "info";
+  text: string;
+  t: number;
+}
+
+/** How much of one tool result the pane shows. */
+export const SUBAGENT_LOG_CHARS = 1_200;
+
+/** Live progress from inside a run, for whoever is showing it to the user. */
+export type SubagentProgressEvent =
+  /** A slot freed and the first request went out: the worker is really running. */
+  | { type: "acquired" }
+  /** One generation round came back; `content` is what the worker said. */
+  | { type: "round"; step: number; content: string }
+  /** One tool call and its output (capped here, the pane shows the same). */
+  | { type: "tool"; name: string; arguments: string; output: string };
+
+let nextWorkerId = 1;
+
+/** A fresh worker record, before anything has run. */
+export function newSubagentWorker(task: string, scope: string): SubagentWorker {
+  const worker: SubagentWorker = {
+    id: nextWorkerId++,
+    task,
+    scope,
+    steps: 0,
+    toolCalls: 0,
+    done: false,
+    killed: false,
+    startedAt: 0,
+    endedAt: 0,
+    tail: "queued (waiting for a free worker slot)",
+    log: [],
+    report: "",
+    cancel() {},
+  };
+  worker.log.push({ kind: "user", text: task, t: Date.now() });
+  return worker;
+}
+
+/** The worker's first tab label lives in ui.ts beside shellJobLabel. */
+
 export interface SubagentRequest {
   /** The whole brief: one question, what to answer, and in what form. */
   task: string;
@@ -52,6 +127,8 @@ export interface SubagentDeps {
   signal?: AbortSignal;
   /** Progress for the caller to show while the worker reads. */
   onStep?: (step: number, note: string) => void;
+  /** The same progress with its content, for a caller showing the session. */
+  onEvent?: (event: SubagentProgressEvent) => void;
   /** Slots the provider can run workers in. Defaults to the detected budget. */
   budget?: number;
 }
@@ -83,6 +160,7 @@ export function subagentBudget(config: Config): number {
 
 /** Take a slot, or wait for one to free. Abandonable, because Esc must land. */
 async function acquire(budget: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new Error("subagent cancelled");
   if (inUse < budget) {
     inUse += 1;
     return;
@@ -92,9 +170,16 @@ async function acquire(budget: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener("abort", abort);
       resolve();
     };
-    const abort = () => reject(new Error("subagent cancelled"));
+    const abort = () => {
+      // An aborted waiter must not consume the next release notification.
+      const index = waiting.indexOf(wake);
+      if (index >= 0) waiting.splice(index, 1);
+      signal?.removeEventListener("abort", abort);
+      reject(new Error("subagent cancelled"));
+    };
     waiting.push(wake);
-    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
   });
   inUse += 1;
 }
@@ -143,6 +228,7 @@ export async function runSubagent(req: SubagentRequest, deps: SubagentDeps): Pro
   const maxReportChars = Math.max(500, req.maxReportChars ?? SUBAGENT_REPORT_CHARS);
 
   await acquire(budget, deps.signal);
+  deps.onEvent?.({ type: "acquired" });
   try {
     const messages: ChatMessage[] = [
       { role: "system", content: subagentBrief(deps.cwd, req.scope, maxReportChars) },
@@ -165,6 +251,7 @@ export async function runSubagent(req: SubagentRequest, deps: SubagentDeps): Pro
         ...(res.toolCalls.length ? { tool_calls: res.toolCalls } : {}),
       });
       if (res.content.trim()) report = res.content.trim();
+      deps.onEvent?.({ type: "round", step: step + 1, content: res.content });
       if (!res.toolCalls.length) break;
       for (const call of res.toolCalls) {
         toolCalls += 1;
@@ -177,6 +264,12 @@ export async function runSubagent(req: SubagentRequest, deps: SubagentDeps): Pro
           // sentence in its context, not the end of its run.
           output = `[${call.function.name} failed: ${error instanceof Error ? error.message : String(error)}]`;
         }
+        deps.onEvent?.({
+          type: "tool",
+          name: call.function.name,
+          arguments: call.function.arguments,
+          output,
+        });
         messages.push({ role: "tool", content: output, tool_call_id: call.id, name: call.function.name });
       }
     }

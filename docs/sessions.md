@@ -156,23 +156,28 @@ sessions. By default, **Extended session view** adds a second bar below it:
 session statistics view with session metadata, model/context details,
 transcript and queue counts, and lifetime generation totals. The status bar's
 ctx readout still opens the compact stats popup. The active session's
-background shell jobs
-(a subtask) appear as tabs on that second row. Other sessions' shell tabs are
-not shown there. Turning **Extended session view** off in the config menu
-restores the original single strip, with session and shell tabs together.
+background shell jobs and running subagent workers
+(a subtask) appear as tabs on that second row, after Chat and Stats. Other
+sessions' subtask tabs are not shown there. Turning **Extended session view**
+off in the config menu restores the original single strip, with session and
+subtask tabs together.
 
 The focused tab is an inverted block; unfocused tabs sit on the input box's
-dark background. Session tabs show up to 18 characters of their session name;
+dark background. **A subagent worker tab is the exception: it is a yellow band**
+(256-colour 226) with a dark glyph, the one colour the strip uses for nothing
+else, so a delegated conversation is unmistakable beside the gray session tabs
+and the `$` shell subtasks; even when focused it stays yellow (bold, not
+inverted). Session tabs show up to 18 characters of their session name;
 a subtask tab is labelled with the **task**, not the raw command: the `cd <dir> &&`
 boilerplate every command is wrapped in and the trailing output pipes are
 stripped, the launcher and a generic verb (`bun`, `run`, `x`) drop out in
 favour of the program behind them, and a file argument contributes its bare
 name, `cd /x && bun test tests/speed.test.ts 2>&1 | tail -5` becomes
-`test speed.test`. When a strip cannot fit every tab, 3-column `◀`/`▶`
+`test speed.test`; a worker tab carries the opening words of its brief. When a strip cannot fit every tab, 3-column `◀`/`▶`
 arrows scroll it; `▶` is pinned to the rightmost three screen columns (the
 `+` new-session button sits before it) so it stays at the far right edge at
 every scroll position. Click a session tab body to switch to it; click its `×` to
-close it (a subtask's `×` kills the process instead). Closing a session tab
+close it (a subtask's `×` kills the process, or stops the worker, instead). Closing a session tab
 saves its snapshot and leaves it resumable; it never kills anything. A tab
 whose turn is streaming shows the spinner as its mark; a tab waiting on a
 shell-approval prompt shows `!`.
@@ -180,7 +185,11 @@ shell-approval prompt shows `!`.
 Clicking a **subtask tab body opens its output pane**: the transcript area
 swaps the conversation for that job's own view, `shell 7 · <task> · running
 42s`, the full command, and everything it has printed so far (the complete
-result once it has exited). The pane is read-only and belongs to the owning
+result once it has exited). A worker's pane shows the same for a delegated
+conversation: `subagent 1 · <task> · running 42s`, the brief it was handed,
+what it said each round, and a capped excerpt of every tool result it read
+(the reading stays over there; only the report enters the conversation).
+The pane is read-only and belongs to the owning
 session: `Esc`, a click in the pane, or clicking any session tab closes it and
 shows the conversation again; clicking the same subtask tab again closes it
 too. While the pane is open the subtask tab is highlighted instead of its
