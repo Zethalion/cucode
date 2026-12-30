@@ -10,7 +10,7 @@ import { pluginInfos, pluginListText, reloadPlugins } from "./plugins";
 import { normalizeCucodeMode } from "./mode";
 import { CHAT_SLASH_COMMANDS, SLASH_COMMANDS } from "./helptext";
 import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaMemoryScope, normalizePersonaName, personaMemoryScope, setPersonaMemoryScope, updatePersonaSoul, type PersonaMemoryScope } from "./personas";
-import { estimateContextTokens } from "./api";
+import { estimateContextTokens, systemMessage } from "./api";
 import { existsSync } from "node:fs";
 import { CONFIG_FILE, configFileProblem, loadConfig, mcpToolEnabled, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
 import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
@@ -421,7 +421,7 @@ export function handleSlash(line: string): void {
       // end-of-session notices.
       state.memoryBlockIds = null;
       state.sessionMemoryIds = [];
-      state.messages = [{ role: "system", content: systemPromptText(state) }];
+      state.messages = [systemMessage(systemPromptText(state))];
       ensureModeNote(state);
       state.entries = [];
       state.pagedBase = 0;

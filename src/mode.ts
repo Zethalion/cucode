@@ -4,7 +4,7 @@
 // model as a system message appended at the end of the conversation, the same
 // pattern the mid-session tool switches use (see applySavedSettingsPrompt).
 
-import type { ChatMessage } from "./api";
+import { systemMessage, type ChatMessage } from "./api";
 import { normalizeSurfaceId, surfaceFor } from "./surfaces";
 
 export type AgentMode = "plan" | "build";
@@ -92,9 +92,9 @@ export function ensureModeNoteMessages(messages: ChatMessage[], mode: AgentMode)
   if (latest && String(latest.content) === desired) return false;
   const last = messages[messages.length - 1];
   if (last && last.role === "system" && String(last.content).startsWith(MODE_NOTE)) {
-    messages[messages.length - 1] = { role: "system", content: desired };
+    messages[messages.length - 1] = systemMessage(desired);
   } else {
-    messages.push({ role: "system", content: desired });
+    messages.push(systemMessage(desired));
   }
   return true;
 }

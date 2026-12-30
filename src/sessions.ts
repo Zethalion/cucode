@@ -4,7 +4,7 @@
 // Carved from main.ts in phase 10 of the main-split refactor, verbatim;
 // cursorBlinkOn deliberately stays in main (its writers live there).
 
-import { estimateContextTokens, streamChat } from "./api";
+import { estimateContextTokens, streamChat, systemMessage } from "./api";
 import { config } from "./config";
 import { actionCall, debugCall } from "./debug";
 import { setPendingClick, setSelection } from "./input";
@@ -48,7 +48,7 @@ export function createState(name?: string, startScreen = false): AppState {
     personaWizard: null,
     personaPick: null,
     entries: [],
-    messages: [{ role: "system", content: config.systemPrompt }],
+    messages: [systemMessage(config.systemPrompt)],
     tokensUsed: 0,
     speed: null,
     speedLive: null,
@@ -295,7 +295,7 @@ export function applySystemPrompt(
   // bytes and the bytes did not move, so rewriting the object would only drop
   // this tab's per-message token cache and force a re-estimate.
   if (st.messages[0]?.content === head) return;
-  st.messages[0] = { role: "system", content: head };
+  st.messages[0] = systemMessage(head);
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 
@@ -349,9 +349,9 @@ export function applySavedSettingsPrompt(st: AppState, wasOff: string[]): void {
   const note = `${TOOL_SWITCH_NOTE} ${parts.join("; ")}.`;
   const last = st.messages[st.messages.length - 1];
   if (last && last.role === "system" && String(last.content).startsWith(TOOL_SWITCH_NOTE)) {
-    st.messages[st.messages.length - 1] = { role: "system", content: note };
+    st.messages[st.messages.length - 1] = systemMessage(note);
   } else {
-    st.messages.push({ role: "system", content: note });
+    st.messages.push(systemMessage(note));
   }
   st.tokensUsed = estimateContextTokens(st.messages);
 }
@@ -438,7 +438,7 @@ export function switchMode(st: AppState = state, mode: AgentMode): void {
 export function resetConversationForMode(st: AppState): void {
   st.session = createSession();
   st.entries = [];
-  st.messages = [{ role: "system", content: "" }];
+  st.messages = [systemMessage("")];
   st.tokensUsed = 0;
   st.enginePrompt = undefined;
   st.history = [];
@@ -631,8 +631,8 @@ export function restoreCompactSnapshot(st: AppState = state): boolean {
   if (!snapshot) return false;
   st.messages = snapshot.messages.length
     ? snapshot.messages
-    : [{ role: "system", content: config.systemPrompt }];
-  st.messages[0] = { role: "system", content: systemPromptText(st) };
+    : [systemMessage(config.systemPrompt)];
+  st.messages[0] = systemMessage(systemPromptText(st));
   // The head just rebuilt carries the current project docs: seed the snapshot
   // so the first prompt after a compact-snapshot restore does not also stack a
   // tail note for files the head already holds.
@@ -712,7 +712,7 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.sessionMemoryIds = [];
   st.messages = record.messages.length
     ? record.messages
-    : [{ role: "system", content: config.systemPrompt }];
+    : [systemMessage(config.systemPrompt)];
   // A stop that was still awaiting resume when the session was saved keeps its
   // empty-Enter affordance across restarts. The flag is only trusted while the
   // wire still ends where a resume can pick it up: an assistant partial (with
@@ -723,7 +723,7 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
     record.resumePending === true &&
     (lastWireRole === "assistant" || lastWireRole === "tool");
   // The saved system message is a snapshot; memory may have moved on since it was written.
-  st.messages[0] = { role: "system", content: systemPromptText(st) };
+  st.messages[0] = systemMessage(systemPromptText(st));
   if (surface?.agentModes !== false) ensureModeNote(st);
   if (st === state) setMemorySource(record.name);
   const restoredEntries = record.entries.map(normalizeEntry);
@@ -887,7 +887,7 @@ function headerTabList(): TabInfo[] {
     kind: "session" as const,
     label: sessionTabLabel(t),
     index: i,
-    // A session showing a shell pane or the stats window is not itself the
+    // A session showing a shell pane or a full-size view is not itself the
     // active tab: the corresponding second-bar tab carries the highlight.
     active:
       i === activeTab &&
@@ -951,7 +951,7 @@ export function headerTabs(): TabInfo[] {
 }
 
 /**
- * The second bar belongs to the active session only: Chat and Stats always
+ * The second bar belongs to the active session only: Chat, Stats and Sys always
  * are present, followed by that session's spawned shell tabs.
  */
 export function sessionViewTabs(): TabInfo[] {
@@ -972,6 +972,13 @@ export function sessionViewTabs(): TabInfo[] {
       active: active.sessionView === "stats",
       streaming: false,
     },
+    {
+      kind: "view",
+      view: "sys",
+      label: "Sys",
+      active: active.sessionView === "sys",
+      streaming: false,
+    },
   ];
   list.push(
     ...headerTabList().filter(
@@ -984,10 +991,11 @@ export function sessionViewTabs(): TabInfo[] {
 export function activateTab(i: number): void {
   activeTab = Math.min(i, tabs.length - 1);
   const next = tabs[activeTab];
-  const returnToChat = next.sessionView === "stats" || next.jobView !== null;
+  const returnToChat =
+    next.sessionView === "stats" || next.sessionView === "sys" || next.jobView !== null;
   state = next;
-  // Landing on a session tab means the conversation, not a shell pane or the
-  // full Stats view. Each tab keeps its own conversation and turn samples.
+  // Landing on a session tab means the conversation, not a shell pane or a
+  // full-size Stats/Sys view. Each tab keeps its own conversation and samples.
   state.jobView = null;
   state.jobViewKind = "shell";
   state.statsPopup = false;
@@ -1045,7 +1053,7 @@ export function startNewSession(name?: string): void {
   // The new tab's persona decides its store; sync before building its head so
   // the memory block reads the right database, not the previous tab's.
   syncMemoryStore(st);
-  st.messages = [{ role: "system", content: systemPromptText(st) }];
+  st.messages = [systemMessage(systemPromptText(st))];
   st.tokensUsed = estimateContextTokens(st.messages);
   clearSessionEntries(st.session.id);
   openTab(st);

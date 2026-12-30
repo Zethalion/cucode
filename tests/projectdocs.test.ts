@@ -2,6 +2,7 @@
 // change snapshots and the tail-note sync. The head/tail routing itself is
 // covered by project-docs-smoke; this pins the pure functions.
 import { test, expect } from "bun:test";
+import type { ChatMessage } from "../src/api";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -68,14 +69,18 @@ test("the snapshot ignores trailing whitespace but not content edits", () => {
 });
 
 test("the tail note is appended once, replaced on change, never stacked", () => {
-  const messages: { role: string; content?: string }[] = [
+  const messages: ChatMessage[] = [
     { role: "system", content: "head" },
     { role: "user", content: "go" },
     { role: "assistant", content: "done" },
   ];
   const first = "Project docs changed this session:\n\nAGENTS.md v1";
   expect(ensureProjectDocsNoteMessages(messages, first)).toBe(true);
-  expect(messages[messages.length - 1]).toEqual({ role: "system", content: first });
+  expect(messages[messages.length - 1]).toEqual({
+    role: "system",
+    content: first,
+    timestamp: expect.any(Number),
+  });
   expect(ensureProjectDocsNoteMessages(messages, first)).toBe(false);
   const second = "Project docs changed this session:\n\nAGENTS.md v2";
   expect(ensureProjectDocsNoteMessages(messages, second)).toBe(true);

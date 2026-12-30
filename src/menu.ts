@@ -1233,6 +1233,13 @@ export function openMenu(): void {
             cycle: ["on", "off"],
             hint: "on: append protocol events to ~/.cucode/debug.log for troubleshooting provider, stream and tool behavior.",
           },
+          {
+            key: "debugRawSys",
+            label: "Sys raw view",
+            value: config.debugRawSys ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: "off (default): the second bar's Sys tab shows system-message content. on: show the complete raw JSON message objects.",
+          },
           ...DEBUG_CHANNELS.map((channel): MenuField => ({
             key: "debugChannelState",
             label: channel,
@@ -1960,6 +1967,12 @@ export function saveMenu(): void {
     return;
   }
   const debugValue = get("debugEnabled").trim().toLowerCase();
+  const hasRawSysField = allFields.some((field) => field.key === "debugRawSys");
+  const rawSysValue = hasRawSysField
+    ? get("debugRawSys").trim().toLowerCase()
+    : config.debugRawSys
+      ? "on"
+      : "off";
   const debugChannels: DebugChannel[] = [];
   for (const field of allFields) {
     if (field.key !== "debugChannelState") continue;
@@ -1974,6 +1987,11 @@ export function saveMenu(): void {
 
   if (debugValue !== "on" && debugValue !== "off") {
     menu.notice = "Debug log must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
+  if (hasRawSysField && rawSysValue !== "on" && rawSysValue !== "off") {
+    menu.notice = "Sys raw view must be 'on' or 'off'.";
     drawNow();
     return;
   }
@@ -2239,6 +2257,7 @@ export function saveMenu(): void {
   config.showMemoryOps = showMemoryOpsValue === "show";
   config.chatMemoryPolicy = chatMemoryPolicyValue as "prompts" | "both" | "off";
   config.debugEnabled = debugValue === "on";
+  config.debugRawSys = rawSysValue === "on";
   config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
   config.diffMode = diffValue as DiffMode;

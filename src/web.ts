@@ -15,7 +15,7 @@ import {
   seedSessionEntries,
   type SessionRecord,
 } from "./session";
-import { streamChat, estimateContextTokens, parseContextOverflow, fitMessagesToWindow } from "./api";
+import { streamChat, estimateContextTokens, parseContextOverflow, fitMessagesToWindow, systemMessage } from "./api";
 import { enabledToolDefinitions, runTool } from "./tools";
 import { AgentMode, ensureModeNoteMessages, modeIndicator, normalizeMode } from "./mode";
 import { transcriptToHtml } from "./html";
@@ -86,7 +86,7 @@ function startSessionInternal(): SessionRecord {
     providerUrl: config.providerUrl,
     tokensUsed: 0,
     messages: config.systemPrompt
-      ? [{ role: "system", content: config.systemPrompt }]
+      ? [systemMessage(config.systemPrompt)]
       : [],
     entries: [],
     history: [],
@@ -372,7 +372,7 @@ async function handleCommand(raw: string): Promise<void> {
   if (name === "clear") {
     const fresh = active();
     st.messages = config.systemPrompt
-      ? [{ role: "system", content: config.systemPrompt }]
+      ? [systemMessage(config.systemPrompt)]
       : [];
     fresh.entries = [];
     clearSessionEntries(fresh.id);

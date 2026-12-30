@@ -80,7 +80,7 @@ export function submitPrompt(text: string, st: AppState = state): void {
   // shell result does not: an open output pane stays open (its result is in
   // the transcript either way, and the tab is still there to reopen).
   if (!shellNotice) {
-    if (st.sessionView === "stats") st.scrollOffset = 0;
+    if (st.sessionView === "stats" || st.sessionView === "sys") st.scrollOffset = 0;
     st.jobView = null;
     st.jobViewKind = "shell";
     st.sessionView = "chat";

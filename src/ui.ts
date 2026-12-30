@@ -1,3 +1,4 @@
+import type { ChatMessage } from "./api";
 import { stripDSML } from "./dsml";
 import { dsmlDialectFor, dsmlWireEnabled } from "./modelProfiles";
 import type { MemoryRow } from "./memory";
@@ -129,8 +130,8 @@ export interface ClickRegion {
   tabClose?: boolean;
   /** Header strip buttons: "+" new session, or ◀/▶ tab-scroll. */
   headerAction?: "new" | "left" | "right" | "config";
-  /** Second bar's Chat/Stats view selector. */
-  sessionView?: "chat" | "stats";
+  /** Second bar's Chat/Stats/Sys view selector. */
+  sessionView?: "chat" | "stats" | "sys";
   /** Config menu: the region is a row's switch pill, not its name. */
   fieldSwitch?: boolean;
   /** Optional inclusive 1-based column range; rows without these are full-width. */
@@ -157,6 +158,7 @@ export type MenuFieldKey =
   | "memoryMaxChars"
   | "chatMemoryPolicy"
   | "debugEnabled"
+  | "debugRawSys"
   | "debugChannels"
   | "debugChannelState"
   | "ambiguousWide"
@@ -480,7 +482,7 @@ export interface ScreenState {
   tabs?: TabInfo[];
   /** First visible tab when the strip overflows the width. */
   tabScroll?: number;
-  /** Second bar: Chat, Stats and the active session's shell subtasks. */
+  /** Second bar: Chat, Stats, Sys and the active session's shell subtasks. */
   sessionTabs?: TabInfo[];
   /** First visible tab when the second strip overflows the width. */
   sessionTabScroll?: number;
@@ -1839,11 +1841,52 @@ export function renderStatsView(rowsText: string[], cols: number): TranscriptRen
   };
 }
 
+/**
+ * Full-size Sys view: every system message in the session, in message order.
+ * The default view shows the message content; Debug's raw switch exposes the
+ * complete JSON message objects instead.
+ */
+export function renderSysView(
+  messages: readonly ChatMessage[],
+  raw: boolean,
+  cols: number,
+  fallbackTimestamp?: number,
+): TranscriptRender {
+  const line = (text: string, color: string): string =>
+    `${color}${fitVisible(text, cols)}${RESET}`;
+  const clock = (timestamp: number | undefined): string => {
+    if (timestamp === undefined || !Number.isFinite(timestamp)) return "";
+    const date = new Date(timestamp);
+    return Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 8) : "";
+  };
+  const systemMessages = messages.filter((message) => message.role === "system");
+  const lines: string[] = [
+    line(raw ? "system messages · raw JSON" : "system messages", "\x1b[1;36m"),
+    "",
+  ];
+  if (!systemMessages.length) lines.push(line("no system messages", "\x1b[90m"));
+  systemMessages.forEach((message, index) => {
+    const timestamp =
+      typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
+        ? message.timestamp
+        : fallbackTimestamp;
+    const stamp = clock(timestamp);
+    lines.push(line(`system message ${index + 1}${stamp ? ` · ${stamp}` : ""}`, "\x1b[1;97m"));
+    const text = raw ? JSON.stringify(message, null, 2) ?? "" : message.content;
+    for (const wrapped of wrapPromptLines(text, Math.max(8, cols))) {
+      lines.push(line(wrapped.text, "\x1b[97m"));
+    }
+    lines.push("");
+  });
+  lines.push(line("Esc or Chat returns to the conversation", "\x1b[90m"));
+  return { lines, regions: [], ranges: [], width: cols, showBar: false };
+}
+
 /** One tab in a header strip: a session, shell subtask, or session view. */
 export interface TabInfo {
   kind: "session" | "shell" | "worker" | "view";
-  /** Chat/Stats selector on the extended session bar. */
-  view?: "chat" | "stats";
+  /** Chat/Stats/Sys selector on the extended session bar. */
+  view?: "chat" | "stats" | "sys";
   label: string;
   active: boolean;
   /** Session tab streaming/compacting, or shell job still running. */
@@ -1876,7 +1919,7 @@ export interface HeaderTabOptions {
   prefix?: string;
   wordmark?: boolean;
   newButton?: boolean;
-  /** Paint the one-cell gap after session tabs black instead of the input bg. */
+  /** Paint the one-cell gap after tabs black instead of the input bg. */
   blackSessionGaps?: boolean;
 }
 
@@ -2038,15 +2081,17 @@ export function renderHeaderTabs(
   };
   if (overflow) arrow("◀", canLeft, "left");
   for (const t of tabs.slice(first, last + 1)) {
-    // Chat and Stats are view selectors, not session tabs: they have no mark
-    // or ×. Their body is a padded label and their hit region excludes the
-    // inter-tab gap.
+    // View selectors have no mark or ×. Their body is a padded label and their
+    // hit region excludes the inter-tab gap. Extended mode paints that gap
+    // black so neighbouring view tabs remain visually separate.
     if (t.kind === "view") {
       const label = truncatePlain(t.label, labelMax);
       const lw = displayWidth(label);
       const body = ` ${label} `;
-      if (t.active) line += `\x1b[7m${body}${RESET} `;
-      else line += `${INPUT_BG}\x1b[38;5;244m${body} ${RESET}`;
+      const gap = blackSessionGaps ? `\x1b[40m \x1b[0m` : " ";
+      if (t.active) line += `\x1b[7m${body}${RESET}${gap}`;
+      else if (gap === " ") line += `${INPUT_BG}\x1b[38;5;244m${body} ${RESET}`;
+      else line += `${INPUT_BG}\x1b[38;5;244m${body}${RESET}${gap}`;
       regions.push({ xStart: x, xEnd: x + lw + 1, tab: t, close: false });
       x += lw + 3;
       continue;
@@ -2063,9 +2108,12 @@ export function renderHeaderTabs(
       const wbody = `${wmark} ${wlabel} ×`;
       // The yellow band stays yellow when the tab is active — that is the whole
       // point of the colour — so activity reads as bold black instead of the
-      // usual inversion, which would swap the band away.
-      if (t.active) line += `\x1b[1m${WORKER_BG}\x1b[38;5;16m${wbody}${RESET} `;
-      else line += `${WORKER_BG}\x1b[38;5;102m${wbody} ${RESET}`;
+      // usual inversion, which would swap the band away. Extended mode keeps
+      // the same black separator as the other tab kinds.
+      const gap = blackSessionGaps ? `\x1b[40m \x1b[0m` : " ";
+      if (t.active) line += `\x1b[1m${WORKER_BG}\x1b[38;5;16m${wbody}${RESET}${gap}`;
+      else if (gap === " ") line += `${WORKER_BG}\x1b[38;5;102m${wbody} ${RESET}`;
+      else line += `${WORKER_BG}\x1b[38;5;102m${wbody}${RESET}${gap}`;
       regions.push({ xStart: x, xEnd: x + wlw + 2, tab: t, close: false });
       regions.push({ xStart: x + wlw + 3, xEnd: x + wlw + 3, tab: t, close: true });
       x += wlw + 5;
@@ -2088,9 +2136,9 @@ export function renderHeaderTabs(
     // included, so neighbouring tabs read as one quiet band) in the same
     // dim gray the disabled scroll arrows use. Column math is identical for
     // both: mark, gap, label, gap, ×, gap = lw + 5 cells. In extended mode
-    // the session gap is explicitly black, making neighbouring sessions
-    // visually separate without changing the column math.
-    const gap = blackSessionGaps && t.kind === "session" ? `\x1b[40m \x1b[0m` : " ";
+    // the trailing gap is explicitly black, making neighbouring tabs visually
+    // separate without changing the column math.
+    const gap = blackSessionGaps ? `\x1b[40m \x1b[0m` : " ";
     if (t.active) {
       line += `\x1b[7m${mark} ${label} ×${RESET}${gap}`;
     } else if (gap === " ") {

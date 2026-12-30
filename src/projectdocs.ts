@@ -20,6 +20,7 @@
 // Change detection is a content snapshot per tab (st.projectDocsText),
 // refreshed at every turn start by syncProjectDocs in sessions.ts.
 
+import { systemMessage } from "./api";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -132,9 +133,9 @@ export function ensureProjectDocsNoteMessages(
   if (latest && String(latest.content) === desired) return false;
   const last = messages[messages.length - 1];
   if (last && last.role === "system" && String(last.content ?? "").startsWith(PROJECT_DOCS_NOTE)) {
-    messages[messages.length - 1] = { role: "system", content: desired };
+    messages[messages.length - 1] = systemMessage(desired);
   } else {
-    messages.push({ role: "system", content: desired });
+    messages.push(systemMessage(desired));
   }
   return true;
 }

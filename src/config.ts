@@ -147,6 +147,8 @@ export interface Config {
    */
   compactShowSummary: boolean;
   debugEnabled: boolean;
+  /** Show complete JSON messages in the second bar's Sys view. */
+  debugRawSys: boolean;
   debugChannels: string[];
   memoryEnabled: boolean;
   /**
@@ -424,6 +426,7 @@ const DEFAULTS: Config = {
     "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.",
   compactShowSummary: true,
   debugEnabled: false,
+  debugRawSys: false,
   debugChannels: ["api", "stream", "tool", "compaction", "queue", "turn", "session"],
   memoryEnabled: true,
   showMemoryOps: false,
@@ -610,6 +613,7 @@ function applyConfigFile(config: Config, file: string): void {
   }
   if (typeof saved.compactShowSummary === "boolean") config.compactShowSummary = saved.compactShowSummary;
   if (typeof saved.debugEnabled === "boolean") config.debugEnabled = saved.debugEnabled;
+  if (typeof saved.debugRawSys === "boolean") config.debugRawSys = saved.debugRawSys;
   if (Array.isArray(saved.debugChannels)) {
     config.debugChannels = saved.debugChannels.filter(
       (channel): channel is string =>
@@ -855,6 +859,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
       .split(",")
       .map((channel) => channel.trim())
       .filter((channel) => channel.length > 0);
+  }
+  if (process.env.CUCODE_DEBUG_RAW_SYS !== undefined) {
+    config.debugRawSys = envBool("CUCODE_DEBUG_RAW_SYS", config.debugRawSys);
   }
   if (process.env.CUCODE_MEMORY !== undefined) {
     config.memoryEnabled = envBool("CUCODE_MEMORY", config.memoryEnabled);

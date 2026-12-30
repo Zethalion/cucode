@@ -421,8 +421,8 @@ export interface AppState {
   jumpPopup: JumpPopupState | null;
   /** Session stats popup, opened by clicking the status row's ctx segment. */
   statsPopup: boolean;
-  /** Full-size view selected by the extended session bar's Stats tab. */
-  sessionView: "chat" | "stats";
+  /** Full-size view selected by the extended session bar's Stats or Sys tab. */
+  sessionView: "chat" | "stats" | "sys";
   /** Per-request performance samples feeding the stats views (capped ring). */
   turnSamples: TurnSample[];
   /** /undo history picker: pick a prompt turn to roll back to or fork at. */

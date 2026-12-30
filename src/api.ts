@@ -49,6 +49,8 @@ export interface ToolCall {
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** UI-only creation time for system messages; omitted from provider payloads. */
+  timestamp?: number;
   /**
    * The assistant turn's reasoning channel, kept verbatim as the engine
    * generated it. A local engine parks a KV checkpoint at the end of its own
@@ -115,9 +117,14 @@ export function sanitizeWireToolCalls(calls: ToolCall[]): ToolCall[] {
   return out;
 }
 
+/** Create a system message with UI-only timing metadata. */
+export function systemMessage(content: string, timestamp: number = Date.now()): ChatMessage {
+  return { role: "system", content, timestamp };
+}
+
 /** Wire form of a message: images become image_url content parts. */
 export function toWireMessage(message: ChatMessage): unknown {
-  const { images, ...rest } = message;
+  const { images, timestamp: _timestamp, ...rest } = message;
   if (rest.tool_calls?.length) rest.tool_calls = sanitizeWireToolCalls(rest.tool_calls);
   if (!images?.length) return rest;
   return {

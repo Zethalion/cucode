@@ -15,6 +15,7 @@ import {
   fitMessagesToWindow,
   parseContextOverflow,
   streamChat,
+  systemMessage,
   type ChatMessage,
   type StreamResult,
   type ToolCall,
@@ -243,7 +244,7 @@ export class AcpServer {
       model: this.config.model,
       providerUrl: this.config.providerUrl,
       tokensUsed: 0,
-      messages: [{ role: "system", content: this.systemPromptFor(params.systemPrompt, this.config.systemPrompt) }],
+      messages: [systemMessage(this.systemPromptFor(params.systemPrompt, this.config.systemPrompt))],
       entries: [],
       history: [],
       queue: [],
@@ -271,13 +272,12 @@ export class AcpServer {
     if (existing) this.closeSession(existing);
     const record = cloneRecord(saved);
     if (!record.messages.length) {
-      record.messages = [{ role: "system", content: this.config.systemPrompt }];
+      record.messages = [systemMessage(this.config.systemPrompt)];
     }
     if (params.systemPrompt) {
-      record.messages[0] = {
-        role: "system",
-        content: this.systemPromptFor(params.systemPrompt, this.config.systemPrompt),
-      };
+      record.messages[0] = systemMessage(
+        this.systemPromptFor(params.systemPrompt, this.config.systemPrompt),
+      );
     }
     const session = this.makeSession(record, cwd);
     this.sessions.set(session.id, session);

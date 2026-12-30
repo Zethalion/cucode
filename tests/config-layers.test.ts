@@ -55,6 +55,11 @@ describe("project settings layer", () => {
     expect(loadConfig(workspace({ showMemoryOps: true })).showMemoryOps).toBe(true);
   });
 
+  test("Sys raw view defaults off and the project layer can turn it on", () => {
+    expect(loadConfig(workspace(null)).debugRawSys).toBe(false);
+    expect(loadConfig(workspace({ debugRawSys: true })).debugRawSys).toBe(true);
+  });
+
   test("a malformed project layer is ignored rather than fatal to the load", () => {
     const dir = workspace({ model: "project-model" });
     writeFileSync(join(dir, ".cucode", "config.json"), "{ nope", "utf8");

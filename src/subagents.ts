@@ -19,7 +19,7 @@
  * own, and tools.ts stays the only place tools are declared.
  */
 
-import { streamChat, type ChatMessage } from "./api";
+import { streamChat, systemMessage, type ChatMessage } from "./api";
 import type { Config } from "./config";
 import { workerBudget } from "./capacity";
 import { projectRulesForWorker } from "./projectdocs";
@@ -240,15 +240,14 @@ export async function runSubagent(req: SubagentRequest, deps: SubagentDeps): Pro
   deps.onEvent?.({ type: "acquired" });
   try {
     const messages: ChatMessage[] = [
-      {
-        role: "system",
-        content: subagentBrief(
+      systemMessage(
+        subagentBrief(
           deps.cwd,
           req.scope,
           maxReportChars,
           deps.config.projectDocsEnabled ? projectRulesForWorker(deps.cwd) : "",
         ),
-      },
+      ),
       { role: "user", content: req.task.trim() },
     ];
     let step = 0;

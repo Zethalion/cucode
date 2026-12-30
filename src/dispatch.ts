@@ -554,8 +554,8 @@ export function handleKey(key: Key): void {
     }
   }
 
-  // The full-size Stats tab is a view, not a popup: Esc returns to Chat.
-  if (key.kind === "esc" && state.sessionView === "stats") {
+  // Full-size Stats and Sys tabs are views, not popups: Esc returns to Chat.
+  if (key.kind === "esc" && (state.sessionView === "stats" || state.sessionView === "sys")) {
     state.sessionView = "chat";
     state.statsPopup = false;
     state.scrollOffset = 0;

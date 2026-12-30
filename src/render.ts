@@ -17,7 +17,7 @@ import { IMAGE_THUMB_H, IMAGE_THUMB_W, PixelData, decodeKey, imageKnown, loadIma
 import { decodeKeys } from "./keys";
 import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
-import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderTranscriptDetailed, renderStatsView, rowUpdate, shellJobLabel, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
+import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderSysView, renderTranscriptDetailed, renderStatsView, rowUpdate, shellJobLabel, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
 import type { AppState } from "./main";
 import { cleanup, config, cursorBlinkOn, info, quit, rawMode, useAltScreen } from "./main";
 import { join, resolve } from "node:path";
@@ -213,8 +213,15 @@ function workerViewEntries(st: AppState, id: number): { entries: Entry[]; revisi
 
 export function getTranscriptRender(c: number, area: number): TranscriptRender {
   const statsView = state.sessionView === "stats";
-  const view = statsView ? null : jobViewEntries(state);
+  const sysView = state.sessionView === "sys";
+  const view = statsView || sysView ? null : jobViewEntries(state);
   const statsRows = statsView ? buildFullStatsRows(state, config) : [];
+  const sysMessages = sysView
+    ? state.messages.filter((message) => message.role === "system")
+    : [];
+  // Older session records predate message timestamps. Their session start is
+  // a stable, meaningful fallback for the Sys headings.
+  const sysFallbackTimestamp = sysView ? Date.parse(state.session.createdAt) : NaN;
   // Every config value renderTranscript reads must be in the key, or a saved
   // change is invisible: the transcript is served from the cache until some
   // other knob moves. Diff layout is the classic case - saving it adds no
@@ -233,17 +240,21 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
   );
   const key = statsView
     ? `${state.uid}|stats|${c}|${knobs}|${statsRows.join("\n")}`
-    : view
-      ? `${state.uid}|job|${state.jobViewKind}|${state.jobView}|${view.revision}|${c}|${knobs}`
-      : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
+    : sysView
+      ? `${state.uid}|sys|${c}|${config.debugRawSys ? 1 : 0}|${Number.isFinite(sysFallbackTimestamp) ? sysFallbackTimestamp : ""}|${JSON.stringify(sysMessages)}`
+      : view
+        ? `${state.uid}|job|${state.jobViewKind}|${state.jobView}|${view.revision}|${c}|${knobs}`
+        : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
   if (!transcriptCache || transcriptCache.key !== key) {
     const full = statsView
       ? renderStatsView(statsRows, c)
-      : {
-          ...renderTranscriptDetailed(view ? view.entries : state.entries, c, config, tview),
-          width: c,
-          showBar: false,
-        };
+      : sysView
+        ? renderSysView(sysMessages, config.debugRawSys, c, sysFallbackTimestamp)
+        : {
+            ...renderTranscriptDetailed(view ? view.entries : state.entries, c, config, tview),
+            width: c,
+            showBar: false,
+          };
     transcriptCache = { key, full, narrow: null };
   }
   const cache = transcriptCache;
@@ -251,16 +262,27 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
   if (!cache.narrow) {
     const narrower = statsView
       ? renderStatsView(statsRows, Math.max(1, c - 2))
-      : {
-          ...renderTranscriptDetailed(
-            view ? view.entries : state.entries,
-            Math.max(1, c - 2),
-            config,
-            tview,
-          ),
-          width: Math.max(1, c - 2),
-          showBar: true,
-        };
+      : sysView
+        ? {
+            ...renderSysView(
+              sysMessages,
+              config.debugRawSys,
+              Math.max(1, c - 2),
+              sysFallbackTimestamp,
+            ),
+            width: Math.max(1, c - 2),
+            showBar: true,
+          }
+        : {
+            ...renderTranscriptDetailed(
+              view ? view.entries : state.entries,
+              Math.max(1, c - 2),
+              config,
+              tview,
+            ),
+            width: Math.max(1, c - 2),
+            showBar: true,
+          };
     cache.narrow = narrower;
   }
   return cache.narrow;
@@ -283,10 +305,10 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
 
 export function maybeEvict(): void {
   if (state.scrollOffset !== 0) return; // reading history: don't pull the rug
-  // While a synthetic pane or the full Stats view is on screen the render
+  // While a synthetic pane or a full-size view is on screen the render
   // cache holds content that is not the conversation: its ranges say nothing
   // about which session entries scrolled away.
-  if (state.jobView !== null || state.sessionView === "stats") return;
+  if (state.jobView !== null || state.sessionView === "stats" || state.sessionView === "sys") return;
   const cache = transcriptCache;
   if (!cache) return;
   const { lines, ranges } = cache.full;
@@ -349,9 +371,9 @@ export function loadOlderEntries(linesNeeded: number = PAGING_BATCH_LINES): numb
 /** Scroll up by `delta` lines, paging older history in when memory runs out. */
 export function scrollUp(delta: number): void {
   const max = maxScrollOffset();
-  // Synthetic panes and the full Stats view hold their own content: no
-  // session history to page while they are on screen.
-  if (state.jobView !== null || state.sessionView === "stats") {
+  // Synthetic panes and full-size views hold their own content: no session
+  // history to page while they are on screen.
+  if (state.jobView !== null || state.sessionView === "stats" || state.sessionView === "sys") {
     state.scrollOffset = Math.min(max, state.scrollOffset + delta);
     drawNow();
     return;
@@ -405,7 +427,7 @@ export function jumpToEntry(entryIndex: number): boolean {
   if (!Number.isInteger(entryIndex) || entryIndex < 0) return false;
 
   // A jump always returns to the ordinary conversation, not a shell pane or
-  // the full Stats view.
+  // a full-size view.
   state.jobView = null;
   state.jobViewKind = "shell";
   state.sessionView = "chat";

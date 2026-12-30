@@ -191,13 +191,13 @@ export function handleMouse(key: {
         state.scrollOffset = 0;
         if (state.jobView !== null) exitJobView();
         else drawNow();
-      } else if (region.sessionView === "stats") {
+      } else if (region.sessionView === "stats" || region.sessionView === "sys") {
         state.jobView = null;
         state.jobViewKind = "shell";
         state.statsPopup = false;
-        state.sessionView = "stats";
-        // Transcript offset zero means the bottom; max shows the Stats header
-        // and session metadata first, with scrolling available below it.
+        state.sessionView = region.sessionView;
+        // Transcript offset zero means the bottom; max shows the view header
+        // and its first rows, with scrolling available below them.
         state.scrollOffset = Number.MAX_SAFE_INTEGER;
         drawNow();
       } else if (region.tabClose) {
@@ -777,7 +777,7 @@ export function handleTranscriptClick(x: number, y: number): void {
 
   // The ctx readout is a button: clicking opens the stats popup.
   if (region.ctxStats) {
-    if (state.sessionView === "stats") state.scrollOffset = 0;
+    if (state.sessionView === "stats" || state.sessionView === "sys") state.scrollOffset = 0;
     state.sessionView = "chat";
     state.statsPopup = true;
     drawNow();
