@@ -6,9 +6,11 @@ document says what to add to it, what to change around it, and why.
 
 **Status, 2026-12-24: stages 1-4 are built** — summary column and index-only
 injection, ranked word search with retrieval feedback, replacement and expiry
-with stale marking, and merge-on-write. Not built: links, the review list, and
-embedding search (tier 1 below), which stays an upgrade rather than a
-requirement. `docs/memory.md` describes the behaviour as it now runs.
+with stale marking, and merge-on-write. Not built: links and embedding search
+(tier 1 below), which stays an upgrade rather than a requirement. The review
+list is built as `memoryReview(days)` / `/memory review [days]`: active records
+that recall never returned and whose last change is older than the cutoff.
+`docs/memory.md` describes the behaviour as it now runs.
 
 Measured starting point, this machine: 178 records, 5 pinned, the injected
 block bounded by `config.memoryMaxChars`, retrieval by one substring test.
@@ -91,8 +93,8 @@ missing instead of silently truncating mid-sentence.
 
 `recall` returns full text, the record's topic, its links, and a one-line
 provenance (`source`, `created/updated`). Each hit bumps `hits` and
-`last_hit`, which feeds ranking and eventually a "never retrieved in 90 days"
-review list.
+`last_hit`, which feeds ranking and the "never retrieved in 90 days" review
+list (`memoryReview(days)` / `/memory review [days]`).
 
 ## Search: three tiers, chosen automatically
 

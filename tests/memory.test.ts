@@ -297,6 +297,32 @@ describe("memory v2: the index goes into the prompt, the text stays on disk", ()
     expect(block).not.toContain("remember");
     expect(block).not.toContain("/memory list");
   });
+
+  test("analytics: active count, never-retrieved count and topic groups", () => {
+    const stats = memory.memoryStats();
+    expect(stats.active).toBeGreaterThan(0);
+    expect(stats.active).toBeLessThanOrEqual(stats.total);
+    expect(stats.neverRetrieved).toBeGreaterThanOrEqual(0);
+    expect(stats.hits).toBeGreaterThanOrEqual(0);
+    expect(Object.keys(stats.topics).length).toBeGreaterThan(0);
+    // The active count agrees with the active query for the same persona scope,
+    // which is SQL-filtered rather than a JS pass over every full row.
+    expect(memory.memoryStats("").active).toBe(memory.activeMemories().length);
+  });
+
+  test("review list holds active records never retrieved and older than the cutoff", () => {
+    const reviewed = memory.memoryReview(90);
+    expect(reviewed.every((r) => r.hits === 0)).toBe(true);
+    expect(reviewed.every((r) => r.replaced_by === null && r.stale === 0)).toBe(true);
+    expect(reviewed.length).toBeGreaterThanOrEqual(0);
+  });
+
+  test("topic-scoped search only scores and bumps hits inside that topic", () => {
+    const scoped = memory.searchMemories("engine", undefined, { topic: "strata" });
+    expect(scoped.every((r) => r.topic === "strata")).toBe(true);
+    const other = memory.searchMemories("engine", undefined, { topic: "cucode" });
+    expect(other.every((r) => r.topic === "cucode")).toBe(true);
+  });
 });
 
 afterAll(() => {

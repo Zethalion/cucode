@@ -16,7 +16,7 @@ import { CONFIG_FILE, configFileProblem, loadConfig, mcpToolEnabled, projectConf
 import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
 import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines, clearActionLog, clearDebugLog, debugCall, debugLines } from "./debug";
 import { McpServerConfig, mcpToolName } from "./mcp";
-import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, activeStore, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
+import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, activeStore, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memoryReview, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
 import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpConns, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
 import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
 import { chooseCucodeMode, openJumpPopup, openModelPopup, openPersonaPick, openUndoPopup, performUndo, refreshModelPopup, resumeSession, setFileIndex } from "./pickers";
@@ -1582,6 +1582,7 @@ export function handleSlash(line: string): void {
           "  search <text>         search every memory, all kinds",
           "  stale                 records set aside: expired, marked, or superseded",
           "  revive <id>           carry a set-aside record again",
+          "  review [days]         active records never retrieved and unchanged for days+",
           '  replace <id> "<text>"  retire a fact; it stays on disk for audit',
           "  stats | path | export regenerate MEMORY.md",
           "  on | off              include memory in the system prompt",
@@ -1920,16 +1921,41 @@ export function handleSlash(line: string): void {
       }
 
       if (sub === "stats") {
-        const s = memoryStats();
+        const s = memoryStats(memoryPersona);
         info(
           [
-            `memories: ${s.total}  pinned: ${s.pinned}`,
+            `memories: ${s.total}  pinned: ${s.pinned}  active: ${s.active}`,
             ...Object.entries(s.byKind).map(([kind, n]) => `  ${kind.padEnd(11)} ${n}`),
+            `retrieved: ${s.hits} hit(s)  never retrieved: ${s.neverRetrieved}`,
+            ...Object.entries(s.topics).map(([topic, n]) => `  topic ${topic.padEnd(18)} ${n}`),
             `last change: ${s.updated || "(never)"}`,
             `injection: ${config.memoryEnabled ? "on" : "off"} (budget ${config.memoryMaxChars} chars)`,
             `db: ${MEMORY_DB_PATH}`,
             `md: ${MEMORY_MD_PATH}`,
           ].join("\n"),
+        );
+        return;
+      }
+
+      if (sub === "review") {
+        const days = Number(arg) > 0 ? Number(arg) : 90;
+        const rows = memoryReview(days, memoryPersona);
+        info(
+          rows.length
+            ? [
+              `${rows.length} active record(s) never retrieved and unchanged for ${days}+ days:`,
+              ...rows
+                .slice(0, 30)
+                .map(
+                  (r) =>
+                    `  #${String(r.id).padEnd(4)} ${r.kind.padEnd(11)} ${(r.summary || r.content).replace(/\s+/g, " ").slice(0, 90)}`,
+                ),
+              rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
+              "  /memory stale <id> sets one aside, /memory del <id> removes it",
+            ]
+              .filter(Boolean)
+              .join("\n")
+            : `No active record has gone unretrieved for ${days}+ days.`,
         );
         return;
       }

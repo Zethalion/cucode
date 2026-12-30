@@ -10,6 +10,7 @@
 //   bun src/memory.ts pin <id> | unpin <id>
 //   bun src/memory.ts del <id>
 //   bun src/memory.ts search <text>          # across ALL kinds
+//   bun src/memory.ts review [days]          # active records never retrieved, older than days (90)
 //   bun src/memory.ts stats | path | sync
 //
 // Inside the TUI the same surface is `/memory ...` (see src/main.ts).
@@ -274,23 +275,72 @@ function contentWords(text: string): Set<string> {
 }
 
 /**
- * A word matches another when one is the other's beginning, provided the short
- * side is long enough to mean something. This is what lets the query "engine
- * update" reach a record written "engines updated via signed feed" - the exact
- * miss the old substring search could not get past.
+ * Whether any word in the set answers the query word. A word matches another
+ * when one is the other's beginning, provided the short side is long enough to
+ * mean something - this lets the query "engine update" reach a record written
+ * "engines updated via signed feed", the miss the old substring search could
+ * not get past.
  */
-function wordMatch(a: string, b: string): boolean {
-  if (a === b) return true;
-  const short = a.length <= b.length ? a : b;
-  const long = a.length <= b.length ? b : a;
-  return short.length >= 5 && long.startsWith(short);
-}
-
-/** Whether any word in the set answers the query word. */
 function setHits(set: Set<string>, word: string): boolean {
   if (set.has(word)) return true;
-  for (const entry of set) if (wordMatch(entry, word)) return true;
+  // A prefix match only counts when the short side is at least 5 chars, so
+  // entries shorter than that can never answer a query word; skipping them
+  // turns the scan into a cheap pass over the long words only.
+  if (word.length < 5) return false;
+  for (const entry of set) {
+    if (entry.length < 5) continue;
+    if (entry.startsWith(word) || word.startsWith(entry)) return true;
+  }
   return false;
+}
+
+/**
+ * Per-record word sets, memoized by record id and validated against the fields
+ * the sets are built from. searchMemories used to rebuild three sets for every
+ * record on every query - the cost that made a 235-record store take tens of
+ * milliseconds per recall. The cache turns that into one pass per record, and
+ * a record whose text changed recomputes because the snapshot no longer matches.
+ */
+interface WordSets {
+  title: string;
+  tags: string;
+  topic: string;
+  kind: string;
+  summary: string;
+  content: string;
+  headline: Set<string>;
+  summaryWords: Set<string>;
+  body: Set<string>;
+}
+const wordSetCache = new Map<string, WordSets>();
+
+function wordSetsFor(r: MemoryRow): WordSets {
+  const key = `${MEMORY_DB_PATH}#${r.id}`;
+  const cached = wordSetCache.get(key);
+  if (
+    cached &&
+    cached.title === r.title &&
+    cached.tags === r.tags &&
+    cached.topic === r.topic &&
+    cached.kind === r.kind &&
+    cached.summary === r.summary &&
+    cached.content === r.content
+  ) {
+    return cached;
+  }
+  const sets: WordSets = {
+    title: r.title,
+    tags: r.tags,
+    topic: r.topic,
+    kind: r.kind,
+    summary: r.summary,
+    content: r.content,
+    headline: contentWords(`${r.title} ${r.tags} ${r.topic} ${r.kind}`),
+    summaryWords: contentWords(r.summary),
+    body: contentWords(r.content),
+  };
+  wordSetCache.set(key, sets);
+  return sets;
 }
 
 /** Jaccard overlap of two texts' meaningful words, 0..1. */
@@ -324,10 +374,14 @@ function migrateV2(handle: Database): void {
   );
   // Persona scope is an additive migration. It must also run on databases
   // already marked v2, otherwise an existing store has no column to query.
-  if (version >= 2 && V2_COLUMNS.every(([name]) => have.has(name))) return;
+  if (version >= 2 && V2_COLUMNS.every(([name]) => have.has(name))) {
+    ensureIndexes(handle);
+    return;
+  }
   for (const [name, type] of V2_COLUMNS) {
     if (!have.has(name)) handle.run(`alter table memories add column ${name} ${type}`);
   }
+  ensureIndexes(handle);
   if (version >= 2) return;
   const rows = handle
     .query("select id, title, content, tags from memories")
@@ -337,6 +391,18 @@ function migrateV2(handle: Database): void {
     backfill.run(deriveSummary(r.content), deriveTopic("", r.tags), wordCount(`${r.title} ${r.content}`), r.id);
   }
   handle.run("pragma user_version = 2");
+}
+
+/**
+ * Indexes for the filters the read path pushes into SQL: topic and persona
+ * grouping, and a partial index over the active set (replaced_by null) so the
+ * prompt's active query stops scanning superseded rows. Idempotent, so it runs
+ * on every open and a store already at v2 gains them without a version bump.
+ */
+function ensureIndexes(handle: Database): void {
+  handle.run("create index if not exists memories_topic on memories(topic)");
+  handle.run("create index if not exists memories_persona on memories(persona)");
+  handle.run("create index if not exists memories_active on memories(replaced_by) where replaced_by is null");
 }
 
 /**
@@ -623,7 +689,11 @@ export function deleteMemory(id: number): boolean {
  * the human-facing list, the mirror and dedup - things that should still see a
  * superseded or expired fact rather than pretend it never existed.
  */
-export function listMemories(kind?: string, persona: string | null = ""): MemoryRow[] {
+export function listMemories(
+  kind?: string,
+  persona: string | null = "",
+  opts: { active?: boolean; topic?: string } = {},
+): MemoryRow[] {
   const filter = kind && kind !== "all" ? guardKind(kind) : "";
   const clauses: string[] = [];
   const values: string[] = [];
@@ -636,6 +706,22 @@ export function listMemories(kind?: string, persona: string | null = ""): Memory
   if (filter) {
     clauses.push("kind=?");
     values.push(filter);
+  }
+  if (opts.topic) {
+    clauses.push("topic=?");
+    values.push(opts.topic);
+  }
+  // The active/inactive split is a SQL predicate, not a JS filter over every
+  // full row: the store used to read all rows and drop superseded ones after
+  // the fact, which is the scan the partial index exists to avoid.
+  if (opts.active === true) {
+    const today = new Date().toISOString().slice(0, 10);
+    clauses.push("replaced_by is null and stale=0 and (valid_until='' or valid_until>=?)");
+    values.push(today);
+  } else if (opts.active === false) {
+    const today = new Date().toISOString().slice(0, 10);
+    clauses.push("(replaced_by is not null or stale=1 or (valid_until<>'' and valid_until<?))");
+    values.push(today);
   }
   const where = clauses.length ? ` where ${clauses.join(" and ")}` : "";
   const statement = getDb().query(
@@ -650,18 +736,12 @@ export function listMemories(kind?: string, persona: string | null = ""): Memory
  * database for audit and stops being stated to the model as if it were current.
  */
 export function activeMemories(persona: string | null = ""): MemoryRow[] {
-  const today = new Date().toISOString().slice(0, 10);
-  return listMemories(undefined, persona).filter(
-    (r) => !r.replaced_by && !r.stale && !(r.valid_until && r.valid_until < today),
-  );
+  return listMemories(undefined, persona, { active: true });
 }
 
 /** Records set aside for review: expired, marked stale, or superseded. */
 export function inactiveMemories(persona: string | null = ""): MemoryRow[] {
-  const today = new Date().toISOString().slice(0, 10);
-  return listMemories(undefined, persona).filter(
-    (r) => r.replaced_by || r.stale || (r.valid_until && r.valid_until < today),
-  );
+  return listMemories(undefined, persona, { active: false });
 }
 
 /** Mark a record out of the index, or bring it back. */
@@ -692,14 +772,19 @@ const FIELD_WEIGHTS = { headline: 3, summary: 2, body: 1 } as const;
 export function searchMemories(
   query: string,
   kind?: string,
-  opts: { includeStale?: boolean; persona?: string | null } = {},
+  opts: { includeStale?: boolean; persona?: string | null; topic?: string } = {},
 ): MemoryRow[] {
   const q = (query ?? "").trim();
   const filter = kind && kind !== "all" ? guardKind(kind) : "";
   const persona = opts.persona === undefined ? "" : opts.persona;
-  const pool = (opts.includeStale ? listMemories(undefined, persona) : activeMemories(persona)).filter(
-    (r) => !filter || r.kind === filter,
-  );
+  const topic = (opts.topic ?? "").trim().toLowerCase();
+  // Topic is a SQL predicate too, so a topic-scoped recall only scores the
+  // records in that group - and touchHits then bumps only what was returned,
+  // not records that were filtered out after scoring.
+  const pool = listMemories(undefined, persona, {
+    active: opts.includeStale ? undefined : true,
+    topic: topic || undefined,
+  }).filter((r) => !filter || r.kind === filter);
   if (!q) return pool;
 
   const lower = q.toLowerCase();
@@ -716,9 +801,10 @@ export function searchMemories(
 
   const scored = pool
     .map((r) => {
-      const headline = contentWords(`${r.title} ${r.tags} ${r.topic} ${r.kind}`);
-      const summary = contentWords(r.summary);
-      const body = contentWords(r.content);
+      const sets = wordSetsFor(r);
+      const headline = sets.headline;
+      const summary = sets.summaryWords;
+      const body = sets.body;
       let score = 0;
       let covered = 0;
       for (const word of wanted) {
@@ -794,22 +880,94 @@ export function memorySchemaVersion(): number {
   return Number((getDb().query("pragma user_version").get() as { user_version?: number }).user_version ?? 0);
 }
 
-export function memoryStats(): { total: number; pinned: number; byKind: Record<string, number>; updated: string } {
+export interface MemoryStats {
+  total: number;
+  pinned: number;
+  byKind: Record<string, number>;
+  updated: string;
+  /** Active records carried by the prompt, and how many were never retrieved. */
+  active: number;
+  neverRetrieved: number;
+  /** Retrieval feedback totals, and the active topic groups. */
+  hits: number;
+  topics: Record<string, number>;
+}
+
+/**
+ * One aggregate query instead of four separate round trips: the per-kind
+ * counts, the pinned/hit totals, the active count and the never-retrieved
+ * count all come back in the same GROUP BY result, and the topic groups come
+ * from a second query over the active predicate. Analytics across sessions
+ * now cost a couple of index-backed scans instead of a full-row read.
+ */
+export function memoryStats(persona: string | null = null): MemoryStats {
   const handle = getDb();
+  const today = new Date().toISOString().slice(0, 10);
   const byKind: Record<string, number> = {};
-  for (const r of handle.query("select kind, count(*) n from memories group by kind").all() as {
+  const topics: Record<string, number> = {};
+  let total = 0;
+  let pinned = 0;
+  let active = 0;
+  let neverRetrieved = 0;
+  let hits = 0;
+  let updated = "";
+  const personaClause = persona === null ? "" : " and persona=?";
+
+  const grouped = handle
+    .query(
+      `select kind, count(*) n, coalesce(sum(pinned),0) p, coalesce(sum(hits),0) h, ` +
+        `coalesce(sum(case when hits=0 then 1 else 0 end),0) nh, ` +
+        `coalesce(sum(case when replaced_by is null and stale=0 and (valid_until='' or valid_until>=?) then 1 else 0 end),0) a, ` +
+        `max(updated) u from memories${persona === null ? "" : " where persona=?"} group by kind`,
+    )
+    .all(...(persona === null ? [today] : [today, persona]));
+  for (const r of grouped as {
     kind: string;
     n: number;
+    p: number;
+    h: number;
+    nh: number;
+    a: number;
+    u: string | null;
   }[]) {
     byKind[r.kind] = Number(r.n);
+    total += Number(r.n);
+    pinned += Number(r.p);
+    hits += Number(r.h);
+    neverRetrieved += Number(r.nh);
+    active += Number(r.a);
+    if (r.u && r.u > updated) updated = r.u;
   }
-  const pinned = Number(
-    (handle.query("select count(*) n from memories where pinned=1").get() as { n: number }).n,
-  );
-  const updated = String(
-    (handle.query("select max(updated) u from memories").get() as { u: string | null }).u ?? "",
-  );
-  return { total: countMemories(null), pinned, byKind, updated };
+
+  const topicRows = handle
+    .query(
+      `select topic, count(*) n from memories where replaced_by is null and stale=0 and (valid_until='' or valid_until>=?)${personaClause} group by topic`,
+    )
+    .all(...(persona === null ? [today] : [today, persona])) as { topic: string; n: number }[];
+  for (const r of topicRows) topics[r.topic || "(none)"] = Number(r.n);
+
+  return { total, pinned, byKind, updated, active, neverRetrieved, hits, topics };
+}
+
+/**
+ * The review list: active records that recall has never returned and whose
+ * last change is older than `days`. This is the "never retrieved in 90 days"
+ * review the design names - a record nobody asks for is either dead weight in
+ * the index or a fact the model has stopped needing, and both are worth a
+ * person seeing before it keeps costing prompt space.
+ */
+export function memoryReview(days = 90, persona: string | null = ""): MemoryRow[] {
+  const cutoff = new Date(Date.now() - Math.max(1, days) * 86_400_000).toISOString().slice(0, 16).replace("T", " ");
+  const today = new Date().toISOString().slice(0, 10);
+  const clauses = ["hits=0", "updated<=?", "replaced_by is null", "stale=0", "(valid_until='' or valid_until>=?)"];
+  const values: string[] = [cutoff, today];
+  if (persona !== null) {
+    clauses.push("persona=?");
+    values.push(persona);
+  }
+  return getDb()
+    .query(`select * from memories where ${clauses.join(" and ")} order by updated asc, id asc`)
+    .all(...values) as MemoryRow[];
 }
 
 // ---------------------------------------------------------------- snapshot + injection
@@ -938,14 +1096,21 @@ export function renderMemoryBlock(
         : `(+${hidden} not listed — /memory list)`;
   const reserve = footerFor(rows.length).length + 1;
 
+  // Running character count instead of re-joining the parts on every line:
+  // the old check rebuilt the whole block as a string for each candidate, so a
+  // long store paid O(n^2) string joins just to find where the budget ran out.
+  let used = header.length;
   for (const r of rows) {
     // One line per record, whatever the caller passed: content-based dedup is
     // gone because it belongs at the door (addMemory merges near-copies), but a
     // record id must never take the budget twice.
     if (listed.has(r.id)) continue;
     const line = indexLine(r);
-    if (parts.join("\n").length + line.length + 1 + reserve > limit) break;
+    // `used` is the joined length so far; adding this line's separator and text
+    // gives the length the block would have, and the footer's room is reserved.
+    if (used + 1 + line.length + reserve > limit) break;
     parts.push(line);
+    used += 1 + line.length;
     listed.add(r.id);
     shown += 1;
   }
@@ -984,6 +1149,9 @@ export function closeMemoryDb(): void {
     }
   }
   handles.clear();
+  // The word-set memo is per store path; a closed store's entries are dead
+  // weight, so drop them with the handle.
+  wordSetCache.clear();
 }
 
 export function memoryMdExists(): boolean {
@@ -1155,10 +1323,24 @@ function cli(): void {
     return;
   }
 
+  if (cmd === "review") {
+    const days = Number(rest[0]) > 0 ? Number(rest[0]) : 90;
+    const rows = memoryReview(days);
+    if (!rows.length) {
+      console.log(`(no active record has gone unretrieved for ${days}+ days)`);
+      return;
+    }
+    console.log(`${rows.length} record(s) never retrieved and unchanged for ${days}+ days\n`);
+    for (const r of rows) console.log(rowLine(r));
+    return;
+  }
+
   if (cmd === "stats") {
     const s = memoryStats();
-    console.log(`memories: ${s.total}  pinned: ${s.pinned}`);
+    console.log(`memories: ${s.total}  pinned: ${s.pinned}  active: ${s.active}`);
     for (const [kind, n] of Object.entries(s.byKind)) console.log(`  ${kind.padEnd(11)} ${n}`);
+    console.log(`retrieved: ${s.hits}  never retrieved: ${s.neverRetrieved}`);
+    for (const [topic, n] of Object.entries(s.topics)) console.log(`  topic ${topic.padEnd(18)} ${n}`);
     console.log(`last change: ${s.updated || "(never)"}`);
     console.log(`db: ${MEMORY_DB_PATH}`);
     console.log(`md: ${MEMORY_MD_PATH}`);

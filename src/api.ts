@@ -348,42 +348,50 @@ interface MessageTokenCache {
 }
 const messageTokenCache = new WeakMap<ChatMessage, MessageTokenCache>();
 
+/**
+ * Token cost of one message, using the same cache estimateContextTokens uses.
+ * Compaction and overflow fitting walk the history message by message, so
+ * exposing this lets them sum a suffix or a block without slicing the array
+ * (a slice is a new array, and the cache is keyed on the message objects, so
+ * slicing never saved anything).
+ */
+export function estimateMessageTokens(message: ChatMessage): number {
+  const imagesLen = message.images?.length ?? 0;
+  const toolCallsLen = message.tool_calls?.length ?? 0;
+  const cached = messageTokenCache.get(message);
+  if (
+    cached &&
+    cached.contentSnapshot === message.content &&
+    cached.imagesLen === imagesLen &&
+    cached.name === message.name &&
+    cached.reasoningSnapshot === message.reasoning_content &&
+    cached.toolCallsRef === message.tool_calls &&
+    cached.toolCallsLen === toolCallsLen
+  ) {
+    return cached.tokens;
+  }
+  let tokens = estimateTokens(message.content) + 4;
+  if (message.images?.length) tokens += message.images.length * IMAGE_TOKEN_COST;
+  if (message.name) tokens += 1;
+  // The reasoning channel costs context whether or not it is replayed: the
+  // engine generated it, so it is part of what the parked checkpoint covers.
+  if (message.reasoning_content) tokens += estimateTokens(message.reasoning_content);
+  if (message.tool_calls) tokens += estimateTokens(JSON.stringify(message.tool_calls));
+  messageTokenCache.set(message, {
+    contentSnapshot: message.content,
+    imagesLen,
+    name: message.name,
+    reasoningSnapshot: message.reasoning_content,
+    toolCallsRef: message.tool_calls,
+    toolCallsLen,
+    tokens,
+  });
+  return tokens;
+}
+
 export function estimateContextTokens(messages: ChatMessage[]): number {
   let total = 0;
-  for (const message of messages) {
-    const imagesLen = message.images?.length ?? 0;
-    const toolCallsLen = message.tool_calls?.length ?? 0;
-    const cached = messageTokenCache.get(message);
-    if (
-      cached &&
-      cached.contentSnapshot === message.content &&
-      cached.imagesLen === imagesLen &&
-      cached.name === message.name &&
-      cached.reasoningSnapshot === message.reasoning_content &&
-      cached.toolCallsRef === message.tool_calls &&
-      cached.toolCallsLen === toolCallsLen
-    ) {
-      total += cached.tokens;
-      continue;
-    }
-    let tokens = estimateTokens(message.content) + 4;
-    if (message.images?.length) tokens += message.images.length * IMAGE_TOKEN_COST;
-    if (message.name) tokens += 1;
-    // The reasoning channel costs context whether or not it is replayed: the
-    // engine generated it, so it is part of what the parked checkpoint covers.
-    if (message.reasoning_content) tokens += estimateTokens(message.reasoning_content);
-    if (message.tool_calls) tokens += estimateTokens(JSON.stringify(message.tool_calls));
-    messageTokenCache.set(message, {
-      contentSnapshot: message.content,
-      imagesLen,
-      name: message.name,
-      reasoningSnapshot: message.reasoning_content,
-      toolCallsRef: message.tool_calls,
-      toolCallsLen,
-      tokens,
-    });
-    total += tokens;
-  }
+  for (const message of messages) total += estimateMessageTokens(message);
   return total;
 }
 
@@ -449,7 +457,7 @@ export function fitMessagesToWindow(
       let next = start + 1;
       while (next < messages.length && messages[next].role !== "assistant") next += 1;
       if (next >= messages.length) break;
-      total -= estimateContextTokens(messages.slice(start, next));
+      for (let k = start; k < next; k += 1) total -= estimateMessageTokens(messages[k]);
       start = next;
     }
     return [...messages.slice(0, keepUpTo), ...messages.slice(start)];
@@ -460,7 +468,7 @@ export function fitMessagesToWindow(
     let next = start + 1;
     while (next < messages.length && messages[next].role !== "user") next += 1;
     if (next >= messages.length) break;
-    total -= estimateContextTokens(messages.slice(start, next));
+    for (let k = start; k < next; k += 1) total -= estimateMessageTokens(messages[k]);
     start = next;
   }
   return [...messages.slice(0, headEnd), ...messages.slice(start)];

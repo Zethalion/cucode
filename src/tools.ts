@@ -872,9 +872,10 @@ export async function runTool(
       }
       const limit = Math.min(Math.max(1, Number(args.limit ?? 10)), 50);
       const topic = String(args.topic ?? "").trim().toLowerCase();
-      const matches = searchMemories(query, kind, { includeStale: Boolean(args.include_stale) })
-        .filter((m) => !topic || m.topic === topic)
-        .slice(0, limit);
+      const matches = searchMemories(query, kind, {
+        includeStale: Boolean(args.include_stale),
+        topic: topic || undefined,
+      }).slice(0, limit);
       if (!matches.length) return `(no memories matching "${query}")`;
       // The prompt carries one line per record, so this is where the text is:
       // full content, plus the provenance that says whether to trust it.

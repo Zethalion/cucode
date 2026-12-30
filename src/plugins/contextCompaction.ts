@@ -7,7 +7,7 @@
 // registered PluginCompaction contribution; disabling this plugin removes
 // compaction entirely.
 
-import { ChatMessage, estimateContextTokens, streamChat } from "../api";
+import { ChatMessage, estimateContextTokens, estimateMessageTokens, streamChat } from "../api";
 import { Config, compactTriggerTokensFor, config, saveConfig } from "../config";
 import { debugCall } from "../debug";
 import { invokePluginHook, surfaceFor } from "../surfaces";
@@ -26,23 +26,17 @@ export const manifest = {
 } as const;
 
 /** Transcript line for one message, kept local so this plugin stays cycle-free. */
-function formatConversationForSummary(messages: ChatMessage[]): string {
-  return messages
-    .map((message) => {
-      if (message.role === "assistant") {
-        const calls = message.tool_calls
-          ? message.tool_calls
-              .map((call) => `${call.function.name}(${call.function.arguments})`)
-              .join(", ")
-          : "";
-        return `assistant: ${message.content}${calls ? `\n  tool calls: ${calls}` : ""}`;
-      }
-      if (message.role === "tool") {
-        return `tool ${message.name ?? ""}: ${message.content}`;
-      }
-      return `${message.role}: ${message.content}`;
-    })
-    .join("\n\n");
+function transcriptLine(message: ChatMessage): string {
+  if (message.role === "assistant") {
+    const calls = message.tool_calls
+      ? message.tool_calls.map((call) => `${call.function.name}(${call.function.arguments})`).join(", ")
+      : "";
+    return `assistant: ${message.content}${calls ? `\n  tool calls: ${calls}` : ""}`;
+  }
+  if (message.role === "tool") {
+    return `tool ${message.name ?? ""}: ${message.content}`;
+  }
+  return `${message.role}: ${message.content}`;
 }
 
 
@@ -144,22 +138,29 @@ export function summarizerTranscript(
   older: ChatMessage[],
   budgetChars: number,
 ): { text: string; elided: number } {
+  // One message's transcript line, built directly: formatConversationForSummary
+  // wraps a single message in a one-element array and joins it, which is a
+  // needless allocation per message on a long history.
   const clipped = (message: ChatMessage): string => {
-    const line = formatConversationForSummary([message]);
+    const line = transcriptLine(message);
     return line.length > SUMMARIZER_MESSAGE_CAP_CHARS
       ? `${line.slice(0, SUMMARIZER_MESSAGE_CAP_CHARS)}\n[… clipped]`
       : line;
   };
 
+  // Collect newest-first, then reverse once: `unshift` into a growing array is
+  // O(n) per element, so the old loop was quadratic on the very histories this
+  // function exists to bound.
   const parts: string[] = [];
   let used = 0;
   let i = older.length - 1;
   for (; i >= 0; i -= 1) {
     const line = clipped(older[i]);
     if (used + line.length > budgetChars) break;
-    parts.unshift(line);
+    parts.push(line);
     used += line.length;
   }
+  parts.reverse();
 
   const elided = i + 1;
   if (elided > 0) {
@@ -256,24 +257,36 @@ function fallbackWindow(
       "them. Do not assume the surviving turns are the start of the work.",
   });
 
-  let window = [...head, note(), ...(keptUser ? [keptUser] : []), ...tail];
+  // Token totals are kept incrementally: the head and note are fixed, so only
+  // the tail's sum moves as blocks are dropped. Re-estimating the whole
+  // window each iteration was O(n^2) across the loop.
+  const noteMessage = note();
+  const fixedTokens =
+    estimateContextTokens(head) +
+    estimateMessageTokens(noteMessage) +
+    (keptUser ? estimateMessageTokens(keptUser) : 0);
+  let tailTokens = estimateContextTokens(tail);
+  let window = [...head, noteMessage, ...(keptUser ? [keptUser] : []), ...tail];
   // Still over budget: drop the oldest blocks of the kept tail, one boundary
   // at a time, never the newest turn itself. User boundaries are used when
   // the tail holds user turns; a single-user agentic tail drops whole
   // assistant/tool-call steps instead.
-  while (estimateContextTokens(window) > budget && tail.length > 1) {
+  while (fixedTokens + tailTokens > budget && tail.length > 1) {
+    let dropCount = 0;
     if (tailHasUser) {
       let nextUser = 1;
       while (nextUser < tail.length && tail[nextUser].role !== "user") nextUser += 1;
       if (nextUser >= tail.length) break;
-      tail = tail.slice(nextUser);
+      dropCount = nextUser;
     } else {
       let nextAssistant = 1;
       while (nextAssistant < tail.length && tail[nextAssistant].role !== "assistant") nextAssistant += 1;
       if (nextAssistant >= tail.length) break;
-      tail = tail.slice(nextAssistant);
+      dropCount = nextAssistant;
     }
-    window = [...head, note(), ...(keptUser ? [keptUser] : []), ...tail];
+    for (let k = 0; k < dropCount; k += 1) tailTokens -= estimateMessageTokens(tail[k]);
+    tail = tail.slice(dropCount);
+    window = [...head, noteMessage, ...(keptUser ? [keptUser] : []), ...tail];
   }
 
   return { messages: window, dropped: messages.length - window.length };

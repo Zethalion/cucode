@@ -4,7 +4,7 @@ The store as it runs today. It is **v2**: the prompt carries an index of one
 line per record, `recall` returns the full text, search is ranked by word, and
 facts can be replaced or given an expiry date. The design and its reasoning are
 in [Memory system design (v2)](memory-design.md); the stages not yet built
-(links, embedding search, a review list) are listed there.
+(links, embedding search) are listed there.
 
 Sessions end, facts should not. cucode keeps a persistent memory store that is
 injected into the system prompt of every session.
@@ -168,8 +168,9 @@ behaviour remains the floor rather than the only door.
 /memory search <text>         ranked word search over every kind
 /memory stale                 records set aside: expired, marked, or superseded
 /memory revive <id>           carry a set-aside record again
+/memory review [days]         active records never retrieved and unchanged for days+ (default 90)
 /memory replace <id> "<text>" retire a fact; it stays on disk for audit
-/memory stats                 counts by kind and last change
+/memory stats                 counts by kind, active count, retrieval totals, topic groups, last change
 /memory path                  show the database and snapshot paths
 /memory export                regenerate MEMORY.md without touching the DB
 /memory on | off              include memory in the system prompt
