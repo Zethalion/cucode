@@ -98,4 +98,27 @@ describe("thinking-level picker", () => {
     expect(screen.clickRegions.some((r) => r.thinkPickOption !== undefined)).toBe(false);
     expect(screen.lines.map(strip).join("\n")).not.toContain("thinking level");
   });
+
+  test("a mods-length list windows to nine rows centred on the selection", () => {
+    const mods = ["auto", "none", ...Array.from({ length: 35 }, (_, i) => `mod${i}`)];
+    // Selection deep in the list: the window follows it and clamps at the end.
+    const pick = renderThinkPick(30, mods, 100);
+    const text = pick.lines.map(strip).join("\n");
+    expect(text).toContain("▸ mod28");
+    expect(text).not.toContain("mod0");
+    // The title counts what scrolled off, so the user knows the list is longer.
+    expect(text).toContain("thinking level ↑ +26 +2 ↓");
+    // Option rows carry absolute indices: clicking the row picks its level.
+    expect(pick.optionRows.map((r) => r.option)).toEqual(mods.slice(26, 35).map((_, i) => 26 + i));
+    const tail = renderThinkPick(36, mods, 100);
+    expect(tail.optionRows.at(-1)!.option).toBe(36);
+    expect(tail.lines.map(strip).join("\n")).toContain("↑ +28");
+  });
+
+  test("the engine's own default effort is marked on its row", () => {
+    const pick = renderThinkPick(0, levels, 100, "high");
+    const text = pick.lines.map(strip).join("\n");
+    expect(text).toContain("high (engine default)");
+    expect(text).not.toContain("max (engine default)");
+  });
 });

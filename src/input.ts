@@ -13,7 +13,7 @@ import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
 import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveModelPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
-import { ScreenSelection, SelectionBox, collapsedBoxScrollMax, extractSelectedText } from "./ui";
+import { ScreenSelection, SelectionBox, collapsedBoxScrollMax, extractSelectedText, thinkPickWindow } from "./ui";
 import { config, info, start } from "./main";
 import { thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 
@@ -72,7 +72,7 @@ export let shellPick: { index: number } | null = null;
 // Open thinking-level picker, opened by clicking the status row's think
 // segment. The levels are snapshotted at open time from the provider's
 // detected capabilities (or the default list before detection).
-export let thinkPick: { index: number; levels: string[] } | null = null;
+export let thinkPick: { index: number; levels: string[]; defaultLevel: string | null } | null = null;
 export function handleMouse(key: {
   kind: "mouse";
   button: number;
@@ -593,7 +593,7 @@ export function openThinkPick(): void {
   const levels = thinkingAllowedValues(thinkingCapabilities);
   const current = config.thinkingLevel.trim().toLowerCase();
   const at = levels.indexOf(current);
-  thinkPick = { index: at >= 0 ? at : 0, levels };
+  thinkPick = { index: at >= 0 ? at : 0, levels, defaultLevel: thinkingCapabilities?.defaultLevel ?? null };
   shellPick = null;
   drawNow();
 }
@@ -634,9 +634,12 @@ export function handleThinkPickKey(key: Key): void {
     return;
   }
   if (key.kind === "char") {
+    // Digits pick the row on screen, not the level's absolute index: a mods
+    // serve's list scrolls, and "3" means the third visible row.
     const digit = Number(key.ch);
-    if (/^[1-9]$/.test(key.ch) && digit <= levels.length) {
-      applyThinkChoice(digit - 1);
+    const { first } = thinkPickWindow(thinkPick.index, levels.length);
+    if (/^[1-9]$/.test(key.ch) && first + digit <= levels.length) {
+      applyThinkChoice(first + digit - 1);
       return;
     }
   }

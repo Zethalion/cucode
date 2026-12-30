@@ -134,7 +134,7 @@ compaction service. See [Plugins](plugins.md).
                    are in: code mode moves `showReasoning`, chat mode moves
                    `chatShowReasoning` (hidden by default, see
                    [Chat mode and personas](#chat-mode-and-personas))
-/thinking [level]  show or set provider thinking level (auto, none, detected levels; numeric 1-100 when supported)
+/thinking [level]  show or set provider thinking level (auto, none, detected levels; numeric 1-100 when supported). Detected levels come from the serve's chat template: an `efforts` mapping, or the Qwen 3.8 mods list (`reason_mods`, with the template's own `default_effort` reported as the engine default). The status-bar think picker shows nine rows at a time and scrolls with ↑↓ when a serve states more.
 /nick <name|reset>  display name for your messages in the chat (default "user"; shown in a fixed 8-cell column)
 /reasoning include|exclude  include or exclude reasoning in context
 /outside [status|strict|allow|forget]  writes outside the workspace ask first; show, change or forget that

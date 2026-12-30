@@ -1050,7 +1050,7 @@ export function handleSlash(line: string): void {
             `Current thinking level: ${config.thinkingLevel}`,
             `Available: ${allowed.join(", ")}${caps?.supportsNumericBudget ? " or numeric 1-100" : ""}`,
             caps
-              ? `Provider budgets: ${budgets || "none"}${caps.defaultBudget !== null ? `; default=${caps.defaultBudget}` : ""}`
+              ? `Provider budgets: ${budgets || "none"}${caps.defaultBudget !== null ? `; default=${caps.defaultBudget}` : ""}${caps.defaultLevel ? `; engine default=${caps.defaultLevel}` : ""}`
               : "Provider thinking capabilities not detected yet.",
           ].join("\n"),
         );

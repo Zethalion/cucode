@@ -417,7 +417,7 @@ export interface ScreenState {
   /** Open tool-shell picker popup (from clicking the status shell segment). */
   shellPick?: { index: number } | null;
   /** Open thinking-level picker popup (from clicking the status think segment). */
-  thinkPick?: { index: number; levels: readonly string[] } | null;
+  thinkPick?: { index: number; levels: readonly string[]; defaultLevel?: string | null } | null;
   usedTokens: number;
   streaming: boolean;
   /** Background shell jobs still running; drives the animated status spinner. */
@@ -2238,11 +2238,39 @@ export function thinkingLevelColor(level: string): string {
  * with auto in bright white. Arrows, digits and clicks choose; Enter applies
  * and saves, Esc cancels.
  */
+/**
+ * The thinking-level picker. A Qwen 3.8 mods serve states 30+ levels, more
+ * than the box (and the digit shortcuts) can show, so the list is a sliding
+ * nine-row window centred on the selection; ↑↓ move through the whole list and
+ * the optionRows carry absolute indices, so a click picks the level it shows.
+ * `defaultLevel`, when the template named one, is marked on its row: it is what
+ * the engine resolves when the request sends no effort at all.
+ */
+export const THINK_PICK_ROWS = 9;
+
+/**
+ * Which slice of the level list the picker shows: a nine-row window centred on
+ * the selection, clamped at both ends. Rendering, the digit shortcuts and the
+ * click regions all go through this, or they disagree about which row is which
+ * level when a mods serve states more than fit.
+ */
+export function thinkPickWindow(
+  index: number,
+  count: number,
+  rows: number = THINK_PICK_ROWS,
+): { first: number; last: number } {
+  const first = Math.min(Math.max(0, index - Math.floor(rows / 2)), Math.max(0, count - rows));
+  return { first, last: Math.min(count, first + rows) - 1 };
+}
+
 export function renderThinkPick(
   index: number,
   levels: readonly string[],
   cols: number,
-): { lines: string[]; left: number; width: number; optionRows: { start: number; end: number }[] } {
+  defaultLevel: string | null = null,
+): { lines: string[]; left: number; width: number; optionRows: { start: number; end: number; option: number }[] } {
+  const { first } = thinkPickWindow(index, levels.length);
+  const shown = levels.slice(first, first + THINK_PICK_ROWS);
   const width = Math.max(24, Math.min(50, cols - 4));
   const left = Math.max(0, Math.floor((cols - width) / 2));
   const padL = " ".repeat(left);
@@ -2253,19 +2281,21 @@ export function renderThinkPick(
     const pad = Math.max(0, inner - visibleLength(clipped));
     return `${padL}\x1b[36m│${RESET} ${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
   };
-  const title = " thinking level ";
+  const scrolled = `${first > 0 ? ` ↑ +${first}` : ""}${first + shown.length < levels.length ? ` +${levels.length - first - shown.length} ↓` : ""}`;
+  const title = ` thinking level${scrolled} `;
   const option = (i: number, level: string): string => {
     const marker = index === i ? "\x1b[97m▸\x1b[0m " : "  ";
     const name = `${thinkingLevelColor(level)}${level}${RESET}`;
-    return row(`${marker}${name}`);
+    const tag = level === defaultLevel ? ` \x1b[90m(engine default)${RESET}` : "";
+    return row(`${marker}${name}${tag}`);
   };
   const lines = [
-    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
-    ...levels.map((level, i) => option(i, level)),
-    row(`\x1b[90m↑↓ select · 1-${Math.min(9, levels.length)} pick · Enter set · Esc close${RESET}`),
+    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - displayWidth(title)))}┐${RESET}${padR}`,
+    ...shown.map((level, i) => option(first + i, level)),
+    row(`\x1b[90m↑↓ select · 1-${shown.length} pick · Enter set · Esc close${RESET}`),
     `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
   ];
-  const optionRows = levels.map((_, i) => ({ start: i + 1, end: i + 1 }));
+  const optionRows = shown.map((_, i) => ({ start: i + 1, end: i + 1, option: first + i }));
   return { lines, left, width, optionRows };
 }
 
@@ -4326,7 +4356,7 @@ export function renderScreen(state: ScreenState): {
   // gives up those rows. The thinking-level picker takes the same slot as the
   // tool-shell picker, so only one of them is open at a time.
   const thinkPickRender = state.thinkPick
-    ? renderThinkPick(state.thinkPick.index, state.thinkPick.levels, cols)
+    ? renderThinkPick(state.thinkPick.index, state.thinkPick.levels, cols, state.thinkPick.defaultLevel ?? null)
     : null;
   const shellPickRender = state.thinkPick
     ? null
@@ -4446,17 +4476,19 @@ export function renderScreen(state: ScreenState): {
     const pickTop = lines.length; // 0-based row of the picker's top border
     for (const line of pickLines) lines.push(line);
     if (thinkPickRender) {
-      // Thinking-level option rows: clicking one selects that level.
-      thinkPickRender.optionRows.forEach((row, option) => {
+      // Thinking-level option rows: clicking one selects that level. The
+      // window's rows carry their absolute option index; a long mods list
+      // scrolls, so the row's position is not the level's index.
+      for (const row of thinkPickRender.optionRows) {
         clickRegions.push({
           start: pickTop + row.start + 1,
           end: pickTop + row.end + 1,
           xStart: pick.left + 1,
           xEnd: pick.left + pick.width,
           entryIndex: -1,
-          thinkPickOption: option,
+          thinkPickOption: row.option,
         });
-      });
+      }
     } else {
       // Shell-picker option rows are lines 1 and 2 of the box; clicking one picks it.
       for (const [offset, option] of [

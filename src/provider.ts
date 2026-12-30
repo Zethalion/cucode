@@ -165,16 +165,39 @@ export async function detectProviderModel(
 
 /**
  * Thinking capabilities detected from a provider /props chat_template.
- * Named levels come from the template's `efforts` mapping; numeric budgets
- * are accepted when the template tests `reasoning_effort is number`.
+ * Named levels come from the template's `efforts` mapping, or - the Qwen 3.8
+ * dialect - from `set reason_mods = [...]`, whose own default is named by
+ * `set default_effort = '…'`; numeric budgets are accepted when the template
+ * tests `reasoning_effort is number`.
  */
 export interface ThinkingCapabilities {
   levels: string[];
   budgets: Record<string, number>;
   defaultBudget: number | null;
+  /** The level the template falls back to when none is sent (mods dialect). */
+  defaultLevel: string | null;
   supportsThinkingToggle: boolean;
   supportsNumericBudget: boolean;
   model: string | null;
+}
+
+/**
+ * The Qwen 3.8 "reason mods" dialect: instead of an `efforts = {name: budget}`
+ * mapping, the template validates the effort against a list
+ * (`set reason_mods = ['low', …]`) and raises for anything else, so the list
+ * IS the level set. `default_effort` names what the engine uses when the
+ * request sends none. Persona mods (xomni, joker, …) ride along: they are
+ * real efforts the template accepts, not decoration.
+ */
+function parseReasonMods(template: string): { levels: string[]; defaultLevel: string | null } {
+  const list = template.match(/set\s+reason_mods\s*=\s*\[([^\]]*)\]/);
+  const levels = list
+    ? [...new Set([...list[1].matchAll(/['"]([A-Za-z0-9_-]+)['"]/g)].map((m) => m[1].toLowerCase()))]
+    : [];
+  // `default_effort` must not catch `default_effort_instruct`: the regex
+  // anchors on the = that only follows the plain name.
+  const def = template.match(/set\s+default_effort\s*=\s*['"]([A-Za-z0-9_-]+)['"]/);
+  return { levels, defaultLevel: def ? def[1].toLowerCase() : null };
 }
 
 function parseEffortsMapping(template: string): Record<string, number> {
@@ -208,7 +231,10 @@ export function extractThinkingCapabilities(json: unknown): ThinkingCapabilities
   const template = typeof record.chat_template === "string" ? record.chat_template : "";
   if (!template) return null;
   const budgets = parseEffortsMapping(template);
-  const levels = Object.keys(budgets);
+  const mods = parseReasonMods(template);
+  // The `efforts` mapping wins when a template carries both: it is the
+  // budget-bearing form, and its names are what that engine resolves.
+  const levels = Object.keys(budgets).length ? Object.keys(budgets) : mods.levels;
   const supportsThinkingToggle = /\benable_thinking\b/.test(template);
   const supportsNumericBudget = /reasoning_effort\s+is\s+number/.test(template);
   if (!levels.length && !supportsThinkingToggle && !supportsNumericBudget) return null;
@@ -216,6 +242,7 @@ export function extractThinkingCapabilities(json: unknown): ThinkingCapabilities
     levels,
     budgets,
     defaultBudget: parseDefaultBudget(template),
+    defaultLevel: Object.keys(budgets).length ? null : mods.defaultLevel,
     supportsThinkingToggle,
     supportsNumericBudget,
     model: extractModelName(json),

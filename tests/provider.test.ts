@@ -149,6 +149,35 @@ describe("extractThinkingCapabilities", () => {
     expect(extractThinkingCapabilities({ chat_template: "plain" })).toBeNull();
     expect(extractThinkingCapabilities(null)).toBeNull();
   });
+
+  test("reads the Qwen 3.8 reason_mods dialect (a list, not an efforts map)", () => {
+    const template = `
+{#- SET MANUALLY: set reasoning_effort='xxx' :: set enable_thinking=true or false -#}
+{%- set reason_mods = ['xomni', 'omni', 'off', 'ultra', 'xhigh', 'medium', 'low', 'coder'] %}
+{%- set default_effort_instruct = 'medium' %}
+{%- set default_effort = 'xhigh' %}
+{%- if resolved_reasoning_effort not in reason_mods %}{{- raise_exception('Unexpected reasoning effort') }}{%- endif %}
+`;
+    const caps = extractThinkingCapabilities({ chat_template: template, model_alias: "qwen3.8" });
+    expect(caps).not.toBeNull();
+    // The list IS the level set; the instruct default must not shadow the real one.
+    expect(caps!.levels).toEqual(["xomni", "omni", "off", "ultra", "xhigh", "medium", "low", "coder"]);
+    expect(caps!.defaultLevel).toBe("xhigh");
+    expect(caps!.supportsThinkingToggle).toBe(true);
+    expect(caps!.supportsNumericBudget).toBe(false);
+    expect(caps!.defaultBudget).toBeNull();
+  });
+
+  test("the efforts mapping wins when a template carries both dialects", () => {
+    const template = `
+{%- set efforts = {'low': 50, 'high': 100} -%}
+{%- set reason_mods = ['low', 'high', 'joker'] %}
+{%- set default_effort = 'joker' %}
+`;
+    const caps = extractThinkingCapabilities({ chat_template: template });
+    expect(caps!.levels).toEqual(["low", "high"]);
+    expect(caps!.defaultLevel).toBeNull();
+  });
 });
 
 describe("detectThinkingCapabilities", () => {
