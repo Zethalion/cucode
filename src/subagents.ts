@@ -22,6 +22,7 @@
 import { streamChat, type ChatMessage } from "./api";
 import type { Config } from "./config";
 import { workerBudget } from "./capacity";
+import { projectRulesForWorker } from "./projectdocs";
 
 /** How many tool rounds a worker gets before it must report. */
 export const SUBAGENT_DEFAULT_STEPS = 12;
@@ -191,8 +192,16 @@ function release(): void {
 }
 
 /** The worker's system line: what it is, what it owes, and what it may touch. */
-export function subagentBrief(cwd: string, scope?: string, maxReportChars = SUBAGENT_REPORT_CHARS): string {
+export function subagentBrief(
+  cwd: string,
+  scope?: string,
+  maxReportChars = SUBAGENT_REPORT_CHARS,
+  rules = "",
+): string {
   const ground = scope && scope.trim() ? `\nWhere to look: ${scope.trim()}` : "";
+  const ruleBlock = rules.trim()
+    ? `\nProject rules from AGENTS.md - follow them while reading; they bound what counts as the answer.\n${rules.trim()}`
+    : "";
   return (
     "You are a subagent inside cucode: a fresh, temporary conversation working one reading task, " +
     "with no memory of the conversation that sent you.\n" +
@@ -202,7 +211,7 @@ export function subagentBrief(cwd: string, scope?: string, maxReportChars = SUBA
     `When you know the answer, stop calling tools and write the report: dense prose with exact file paths, ` +
     `line numbers and short quoted excerpts, under ${maxReportChars} characters. No preamble, no restating ` +
     `the task. If the answer is not there, say what you searched and what you found instead.` +
-    `\nWorking directory: ${cwd}${ground}`
+    `\nWorking directory: ${cwd}${ground}${ruleBlock}`
   );
 }
 
@@ -231,7 +240,15 @@ export async function runSubagent(req: SubagentRequest, deps: SubagentDeps): Pro
   deps.onEvent?.({ type: "acquired" });
   try {
     const messages: ChatMessage[] = [
-      { role: "system", content: subagentBrief(deps.cwd, req.scope, maxReportChars) },
+      {
+        role: "system",
+        content: subagentBrief(
+          deps.cwd,
+          req.scope,
+          maxReportChars,
+          deps.config.projectDocsEnabled ? projectRulesForWorker(deps.cwd) : "",
+        ),
+      },
       { role: "user", content: req.task.trim() },
     ];
     let step = 0;

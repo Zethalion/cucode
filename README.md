@@ -79,6 +79,7 @@ Start with [Getting started](docs/getting-started.md), or browse the
 | Compaction trigger | 80% of max context, keeping 8,192 recent tokens |
 | Cross-session memory | injected, 4,000-character budget |
 | Skills | index injected (name + description only), bodies loaded on demand |
+| Project files | `AGENTS.md` (rules) and `HANDOVER.md` (work file) in the workspace root ingested automatically |
 
 Everything here is editable through the `ESC` config menu, slash commands, or
 environment variables, see [Configuration](docs/configuration.md).

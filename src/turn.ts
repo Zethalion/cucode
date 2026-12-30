@@ -4,7 +4,7 @@
 // write lands on AppState or moves with the zone, so there are no seams.
 
 import { isShellNotice, parseFileReferences } from "./dispatch";
-import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, tabs } from "./sessions";
+import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, syncProjectDocs, tabs } from "./sessions";
 import { invokePluginHook, pluginCompaction, surfaceFor } from "./surfaces";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import type { ToolCall } from "./api";
@@ -154,6 +154,12 @@ export function submitPrompt(text: string, st: AppState = state): void {
   }
 
   const userMessage: ChatMessage = { role: "user", content };
+  // Ingest/refresh the workspace AGENTS.md / HANDOVER.md BEFORE this user
+  // message lands: while the session has no user turn the head is still
+  // rewritable, so a fresh session carries the files in the system prompt
+  // (added before the first prompt ships, like thinking-level detection).
+  // Once a user turn exists the head is frozen and a change rides the tail.
+  syncProjectDocs(st);
   st.messages.push(userMessage);
   const attachmentPaths = refs.map((ref) => ref.path);
   invokePluginHook("promptSubmit", { state: st, text, attachmentPaths });

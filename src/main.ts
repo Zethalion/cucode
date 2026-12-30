@@ -402,6 +402,13 @@ export interface AppState {
    * stream). The resume lands once the turn settles instead of being dropped.
    */
   resumeAfterTurn?: boolean;
+  /**
+   * Snapshot of the workspace's AGENTS.md / HANDOVER.md content this tab has
+   * already ingested (see syncProjectDocs in sessions.ts). An empty string
+   * means nothing ingested yet; a mismatch at turn start means the files
+   * changed and the current state must ride to the model again.
+   */
+  projectDocsText?: string;
   filePopup: FilePopupState | null;
   suggestions: SuggestionPopupState | null;
   /** Expanded image preview shown over the chat; any click or Esc closes it. */

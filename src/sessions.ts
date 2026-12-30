@@ -13,6 +13,13 @@ import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
 import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, normalizeEntry, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
 import { renderSkillIndexBlock } from "./skills";
+import {
+  discoverProjectDocs,
+  ensureProjectDocsNoteMessages,
+  projectDocsNoteText,
+  projectDocsSnapshot,
+  renderProjectDocsBlock,
+} from "./projectdocs";
 import { AgentMode, CucodeMode, ensureModeNoteMessages, normalizeCucodeMode, normalizeMode } from "./mode";
 import { ensureDefaultPersona, getPersona, personaMemoryScope, personaSystemPrompt } from "./personas";
 import { applyMemoryStore, type MemoryStore } from "./memoryscope";
@@ -73,6 +80,7 @@ export function createState(name?: string, startScreen = false): AppState {
     modelPause: null,
     resumePending: false,
     resumeAfterTurn: false,
+    projectDocsText: "",
     filePopup: null,
     suggestions: null,
     imagePopup: null,
@@ -193,6 +201,7 @@ export interface PromptBlocks {
   skillsBlock?: string;
   disabledTools?: string[];
   profileAddendum?: string;
+  projectDocsBlock?: string;
 }
 
 export function precomputePromptBlocks(): PromptBlocks {
@@ -201,6 +210,7 @@ export function precomputePromptBlocks(): PromptBlocks {
     skillsBlock: renderSkillIndexBlock(config, process.cwd()),
     disabledTools: disabledToolNames(config),
     profileAddendum: profileById(config.modelProfileId)?.addendum ?? "",
+    projectDocsBlock: renderProjectDocsBlock(discoverProjectDocs(process.cwd())),
   };
 }
 
@@ -225,6 +235,13 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
   // or /skill: command loads one. The scan reads just each file's frontmatter head.
   const skillsBlock = precomputed?.skillsBlock ?? renderSkillIndexBlock(config, process.cwd());
   if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
+  // Project instruction files (AGENTS.md rules + HANDOVER.md work state) ride
+  // right after the skills index. Only while the head is still rewritable:
+  // syncProjectDocs moves later changes to a tail system message instead.
+  const docsBlock =
+    precomputed?.projectDocsBlock ??
+    (config.projectDocsEnabled ? renderProjectDocsBlock(discoverProjectDocs(process.cwd())) : "");
+  if (docsBlock) text = `${text}\n\n${docsBlock}`;
   // A tool the user switched off is simply absent from the request's tool
   // array, but the base prompt still names tools by name (glob/grep, edit_file,
   // the memory and skill tools). Say which ones are gone so the model does not
@@ -352,6 +369,45 @@ export function ensureModeNote(st: AppState = state): void {
   if (ensureModeNoteMessages(st.messages, st.mode)) {
     st.tokensUsed = estimateContextTokens(st.messages);
   }
+}
+
+/**
+ * Sync the workspace's AGENTS.md / HANDOVER.md into this tab, following the
+ * prompt-cache rules exactly. While the session has no user turn yet the head
+ * is still rewritable, so a change (or a first discovery) is absorbed into the
+ * system message before the first prompt goes out - the same window
+ * thinking-level detection uses. Once the conversation started the head is
+ * frozen, so a change rides to the model as a system message appended at the
+ * end of the conversation instead (the mode/tool-switch tail pattern): adds
+ * only at the tail, never disturbs the cached prefix. The comparison is a
+ * content snapshot per tab; run it at turn start and after /system-style
+ * rebuilds. Returns true when anything was ingested or refreshed.
+ */
+export function syncProjectDocs(st: AppState = state): boolean {
+  const enabled = st.cucodeMode === "code" && config.projectDocsEnabled;
+  const docs = enabled ? discoverProjectDocs(process.cwd()) : [];
+  const snapshot = projectDocsSnapshot(docs);
+  if (snapshot === st.projectDocsText) return false;
+  st.projectDocsText = snapshot;
+  if (!st.messages.some((message) => message.role === "user")) {
+    // Fresh session: the block belongs in the head, before any prompt ships.
+    // (An empty block rebuilds an identical head; applySystemPrompt skips it.)
+    applySystemPrompt(st, true);
+    return true;
+  }
+  // Conversation started: the head is frozen, so the current file set rides as
+  // a tail system message - or an existing note is dropped when the files went
+  // away (deleted, knob off, or the tab moved to chat mode).
+  if (
+    ensureProjectDocsNoteMessages(
+      st.messages,
+      projectDocsNoteText(docs),
+    )
+  ) {
+    st.tokensUsed = estimateContextTokens(st.messages);
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -577,6 +633,12 @@ export function restoreCompactSnapshot(st: AppState = state): boolean {
     ? snapshot.messages
     : [{ role: "system", content: config.systemPrompt }];
   st.messages[0] = { role: "system", content: systemPromptText(st) };
+  // The head just rebuilt carries the current project docs: seed the snapshot
+  // so the first prompt after a compact-snapshot restore does not also stack a
+  // tail note for files the head already holds.
+  st.projectDocsText = config.projectDocsEnabled
+    ? projectDocsSnapshot(discoverProjectDocs(process.cwd()))
+    : "";
   ensureModeNote(st);
   st.tokensUsed = estimateContextTokens(st.messages);
   st.enginePrompt = undefined;

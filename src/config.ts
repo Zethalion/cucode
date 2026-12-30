@@ -219,6 +219,17 @@ export interface Config {
    * session start — the model pulls one with the skill tool on demand. */
   skillsEnabled: boolean;
   /**
+   * When true, AGENTS.md and HANDOVER.md in the workspace root are ingested
+   * automatically: AGENTS.md as the rules file (restrictive/permissive),
+   * HANDOVER.md as the living work file the model keeps updated during
+   * multi-session tasks. Fresh sessions ingest into the system prompt head
+   * before the first prompt goes out; once the conversation started, a file
+   * change rides to the model as a system message appended at the end of the
+   * conversation, so the provider's cached prefix is never disturbed.
+   * Code mode only; persona chat surfaces keep their own prompt.
+   */
+  projectDocsEnabled: boolean;
+  /**
    * Per-skill state keyed by skill name; a missing entry means "enabled".
    * Managed from the config menu's Skills tab.
    */
@@ -432,6 +443,7 @@ const DEFAULTS: Config = {
   visionOverviewPx: 512,
   visionPrompt: "",
   skillsEnabled: true,
+  projectDocsEnabled: true,
   skillStates: {},
   toolStates: {},
   settingsScope: "global",
@@ -898,6 +910,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   }
   if (process.env.CUCODE_SKILLS !== undefined) {
     config.skillsEnabled = envBool("CUCODE_SKILLS", config.skillsEnabled);
+  }
+  if (process.env.CUCODE_PROJECT_DOCS !== undefined) {
+    config.projectDocsEnabled = envBool("CUCODE_PROJECT_DOCS", config.projectDocsEnabled);
   }
   // CUCODE_DISABLE_TOOLS="grep,shell" switches built-ins off for one run
   // without touching either settings file; CUCODE_SETTINGS_SCOPE picks the

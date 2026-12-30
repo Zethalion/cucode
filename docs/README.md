@@ -16,6 +16,7 @@ start and feature overview. Start with [Getting started](getting-started.md).
 | [Cross-session memory](memory.md) | The sqlite memory store, the generated `MEMORY.md`, prompt injection, the CLI |
 | [Memory design](memory-design.md) | Memory schema, retrieval, injection, and storage design |
 | [Skills](skills.md) | On-demand instruction packs: the three-state index, folders, file format, the `skill` tool |
+| [Project instruction files](project-docs.md) | Automatic `AGENTS.md` (rules) and `HANDOVER.md` (work file) ingestion, head vs tail routing, subagent rules |
 | [MCP tool servers](mcp.md) | Connecting external MCP servers over stdio or HTTP(S), `/mcp`, the MCP menu tab |
 | [Plugins](plugins.md) | Built-in and external plugins: discovery folders, manifests, contributions, hooks, `/plugins`, plugin state and the config menu Plugins tab |
 | [Tools and files](tools-and-files.md) | Tool schemas, the workspace boundary and its permission prompt, `@` file attachments and the match popup |

@@ -192,6 +192,7 @@ export type MenuFieldKey =
   | "visionOverviewPx"
   | "visionPrompt"
   | "skillsEnabled"
+  | "projectDocsEnabled"
   | "skillsDir"
   | "skillState"
   | "toolState"

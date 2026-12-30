@@ -1070,6 +1070,13 @@ export function openMenu(): void {
             hint: "The instructions every session starts with (/system). Space or a click opens an edit window with the whole text selected, ready to copy/paste; Enter there applies it back to this row, Enter in the menu saves. Memory is appended on top.",
           },
           {
+            key: "projectDocsEnabled",
+            label: "Project docs",
+            value: config.projectDocsEnabled ? "on" : "off",
+            cycle: ["on", "off"],
+            hint: "on (the default): AGENTS.md and HANDOVER.md in the workspace root are ingested automatically. AGENTS.md rides as binding project rules; HANDOVER.md as the living work file the model keeps updated through multi-session tasks. A fresh session gets both in the system prompt before its first prompt; in a running conversation a file change appends at the end instead, never disturbing the provider's cached prefix. Env override: CUCODE_PROJECT_DOCS=off.",
+          },
+          {
             key: "reasoningInContext",
             label: "Reasoning ctx",
             value: config.reasoningInContext ? "include" : "exclude",
@@ -2114,6 +2121,12 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
+  const docsValue = get("projectDocsEnabled").trim().toLowerCase();
+  if (docsValue !== "on" && docsValue !== "off") {
+    menu.notice = "Project docs must be 'on' or 'off'.";
+    drawNow();
+    return;
+  }
   // Skill rows all share the skillState key; the label carries the skill
   // name. Rebuild the whole map from the menu so states of skills that were
   // deleted from disk fall out instead of lingering as orphans.
@@ -2254,6 +2267,7 @@ export function saveMenu(): void {
   config.thinkingLevel = thinkingValue;
   config.allowOutsideWorkspace = outsideValue === "on";
   config.skillsEnabled = skillsValue === "on";
+  config.projectDocsEnabled = docsValue === "on";
   config.skillStates = skillStates;
   const toolsWereOff = disabledToolNames(config);
   config.toolStates = toolStates;
