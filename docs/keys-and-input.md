@@ -4,7 +4,7 @@
 
 | Key | Action |
 | --- | ------ |
-| `Enter` | send the current prompt; in the `@` popup, insert the selected file and send; in an empty input box after a stopped turn (interrupted stream, dismissed `ask_user`, guardrail stop), resume the model from the context already on the wire |
+| `Enter` | send the current prompt; in the `@` popup, insert the selected file and send; in an empty input box after a stopped turn (interrupted stream, dismissed `ask_user`, guardrail stop, or an empty model reply after one silent retry), resume the model from the context already on the wire |
 | `Shift+Enter` | insert a newline into the input without submitting; the box grows one row per newline, up to 10 rows, then scrolls with the cursor (needs a terminal that can tell the two keys apart: cucode auto-enables the kitty keyboard protocol on terminals that answer its startup query, where Shift+Enter then arrives as its own code; on plain terminals both keys send the same byte and Enter wins) |
 | Paste / `Ctrl-V` | multi-line pastes land in the input as one block (bracketed paste); `Ctrl-V` also reads the system clipboard; press `Enter` to send |
 | `ESC` | close the innermost open window (config menu, memory manager, shell/resume picker, `@` popup, next-steps popup, shell output pane); while streaming press twice to interrupt the reply; otherwise open / close the config menu |
@@ -104,3 +104,8 @@ conversation does the next `ESC` arm the interrupt. During manual compaction
 config menu as usual. `Ctrl-C` interrupts a streaming reply and quits when
 idle. An interrupted reply keeps its partial text in context; pressing `Enter`
 in the empty input box resumes the model from that partial turn.
+ (the engine cut its stream mid-thinking or
+bled the answer into the reasoning channel) is retried once silently; if it
+repeats, cucode names the stall in the status line and the same empty-`Enter`
+resume applies. A session saved while a stop still awaits resume keeps that
+affordance across restart and `/resume`.

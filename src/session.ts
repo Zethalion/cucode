@@ -72,6 +72,13 @@ export interface SessionRecord extends SessionMeta {
    * a dismissed one stays dismissed (the saved field is then null).
    */
   suggestions?: SuggestionPopupState | null;
+  /**
+   * True when the session was saved mid-stop: the last turn ended without the
+   * model finishing (interrupted stream, dismissed ask, guardrail stop, empty
+   * reply). Persisted so a restored session still offers empty-Enter resume
+   * even though the flag normally lives only for the life of the process.
+   */
+  resumePending?: boolean;
 }
 
 const SESSION_DIR = join(process.env.CUCODE_HOME || homedir(), ".cucode", "sessions");
@@ -311,6 +318,7 @@ function parseSessionRecord(parsed: Partial<SessionRecord>): SessionRecord | nul
     cucodeMode: normalizeCucodeMode(parsed.cucodeMode),
     persona: typeof parsed.persona === "string" ? parsed.persona : null,
     suggestions: readSuggestions(parsed.suggestions),
+    resumePending: parsed.resumePending === true,
   };
 }
 

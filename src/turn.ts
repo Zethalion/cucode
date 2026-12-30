@@ -927,6 +927,9 @@ export async function runTurn(st: AppState = state): Promise<void> {
   let steps = 0;
   let toolCallCount = 0;
   let stopReason = "";
+  // One free retry per turn for a reply that carries neither prose nor tool
+  // calls (see the empty-reply guard in the no-tool-calls branch).
+  let emptyReplies = 0;
 
   drawNow();
 
@@ -1266,7 +1269,29 @@ export async function runTurn(st: AppState = state): Promise<void> {
           steps += 1;
           continue;
         }
+        // A reply with neither prose nor tool calls is not an answer. Local
+        // engines produce one when the stream is cut mid-thinking
+        // (finish_reason "length" before the content channel opens) or when
+        // the answer bleeds into the reasoning channel: ending the turn there
+        // stops the work in silence, which reads as cucode freezing. Retry the
+        // request once per turn, then name the stall and arm empty-Enter
+        // resume so the next press continues from the context already on the
+        // wire instead of the user having to type "resume" by hand.
+        if (!result.loopAborted && !result.content.trim() && emptyReplies < 2) {
+          emptyReplies += 1;
+          if (emptyReplies < 2) {
+            info("Model returned an empty reply; retrying the request once.");
+            steps += 1;
+            continue;
+          }
+        }
         if (result.loopAborted) st.resumePending = true;
+        else if (emptyReplies >= 2) {
+          stopReason =
+            result.finishReason === "length"
+              ? "Model hit the output cap before writing any text - Enter resumes."
+              : "Model stopped with an empty reply - Enter resumes.";
+        }
         break;
       }
 

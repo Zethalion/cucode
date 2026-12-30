@@ -546,6 +546,7 @@ export function sessionRecordFor(st: AppState = state): SessionRecord {
     cucodeMode: st.cucodeMode,
     persona: st.persona,
     suggestions: st.suggestions,
+    resumePending: st.resumePending === true,
   };
 
   st.session.updatedAt = updatedAt;
@@ -650,6 +651,15 @@ export function restoreSession(record: SessionRecord, st: AppState = state): voi
   st.messages = record.messages.length
     ? record.messages
     : [{ role: "system", content: config.systemPrompt }];
+  // A stop that was still awaiting resume when the session was saved keeps its
+  // empty-Enter affordance across restarts. The flag is only trusted while the
+  // wire still ends where a resume can pick it up: an assistant partial (with
+  // or without dangling tool calls) or a tool result the model never answered.
+  // Anything else means it went stale.
+  const lastWireRole = record.messages[record.messages.length - 1]?.role;
+  st.resumePending =
+    record.resumePending === true &&
+    (lastWireRole === "assistant" || lastWireRole === "tool");
   // The saved system message is a snapshot; memory may have moved on since it was written.
   st.messages[0] = { role: "system", content: systemPromptText(st) };
   if (surface?.agentModes !== false) ensureModeNote(st);
