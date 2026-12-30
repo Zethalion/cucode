@@ -107,6 +107,28 @@ test("the gemma4-26b profile matches 26B ids and applies card sampling", () => {
   expect(config.topP).toBe(0.95);
 });
 
+test("the qwen38-next card documents every thinking level and tags the extended ones", () => {
+  const p = profileById("qwen38-next");
+  const levels = p?.thinkingLevels ?? {};
+  // The DavidAU template's full ladder: 41 modes, every one explained.
+  expect(Object.keys(levels).length).toBe(41);
+  for (const name of ["low", "medium", "xhigh", "ultra", "off", "coder", "holodeck", "xspoon"]) {
+    expect(levels[name]?.length).toBeGreaterThan(0);
+  }
+  // The template's own effort ladder stays untagged; the bolted-on personas
+  // (and their x-variants) are the extensions the picker marks "extended".
+  const extended = p?.extendedThinkingLevels ?? [];
+  expect(extended.length).toBe(38);
+  expect(extended).not.toContain("low");
+  expect(extended).not.toContain("medium");
+  expect(extended).not.toContain("xhigh");
+  expect(extended).toContain("ultra");
+  expect(extended).toContain("coder");
+  expect(extended).toContain("xspoon");
+  // Names load lowercase, the same shape the engine reports levels in.
+  expect(Object.keys(levels).every((name) => name === name.toLowerCase())).toBe(true);
+});
+
 test("the mistral5-nemochonk profile matches NemoChonk ids and arms the parser", () => {
   const p = profileForModel("nemochonk-ultra-uncensored");
   expect(p?.id).toBe("mistral5-nemochonk");

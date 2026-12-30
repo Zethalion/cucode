@@ -15,6 +15,7 @@ import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopu
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, collapsedBoxScrollMax, extractSelectedText, thinkPickWindow } from "./ui";
 import { config, info, start } from "./main";
+import { profileForModel } from "./modelProfiles";
 import { thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 
 
@@ -72,7 +73,15 @@ export let shellPick: { index: number } | null = null;
 // Open thinking-level picker, opened by clicking the status row's think
 // segment. The levels are snapshotted at open time from the provider's
 // detected capabilities (or the default list before detection).
-export let thinkPick: { index: number; levels: string[]; defaultLevel: string | null } | null = null;
+// `descriptions` and `extended` come from the active model profile's card:
+// the picker's browser pane explains the highlighted level with them.
+export let thinkPick: {
+  index: number;
+  levels: string[];
+  defaultLevel: string | null;
+  descriptions: Record<string, string>;
+  extended: string[];
+} | null = null;
 export function handleMouse(key: {
   kind: "mouse";
   button: number;
@@ -593,7 +602,18 @@ export function openThinkPick(): void {
   const levels = thinkingAllowedValues(thinkingCapabilities);
   const current = config.thinkingLevel.trim().toLowerCase();
   const at = levels.indexOf(current);
-  thinkPick = { index: at >= 0 ? at : 0, levels, defaultLevel: thinkingCapabilities?.defaultLevel ?? null };
+  // The active model profile's card carries what each level does; a picker
+  // over a serve with no card (or no card entries) just lists bare names.
+  const card = profileForModel(config.model);
+  const descriptions = card?.thinkingLevels ?? {};
+  const extended = card?.extendedThinkingLevels ?? [];
+  thinkPick = {
+    index: at >= 0 ? at : 0,
+    levels,
+    defaultLevel: thinkingCapabilities?.defaultLevel ?? null,
+    descriptions,
+    extended,
+  };
   shellPick = null;
   drawNow();
 }

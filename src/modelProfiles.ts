@@ -109,6 +109,20 @@ export interface ModelProfile {
    */
   reasoningField?: "reasoning_content" | "reasoning" | "thinking";
   /**
+   * What each thinking level this model serves actually does, keyed by the
+   * level name as the engine reports it. The browser popup (Tab on
+   * `/thinking`, or the status-row picker) reads this to explain the
+   * highlighted row; levels with no entry show only their name.
+   */
+  thinkingLevels?: Record<string, string>;
+  /**
+   * The level names that are model-family extensions rather than the
+   * provider's native effort ladder (auto/none/low/medium/high/xhigh/max).
+   * The picker tags these rows "extended" so a mods serve's persona list
+   * reads as what it is: extra modes the chat template bolted on.
+   */
+  extendedThinkingLevels?: string[];
+  /**
    * Provenance: what was measured, when, and why a knob sits where it does.
    * Read by people (`/profile`, the JSON file) and never sent to a provider.
    */
@@ -198,6 +212,28 @@ function parseProfile(file: string, text: string): { profile: ModelProfile | nul
     const v = str(doc.reasoningField);
     if (!(REASONING_FIELDS as readonly string[]).includes(v)) problems.push(`"reasoningField" takes ${REASONING_FIELDS.join(" / ")}`);
     else profile.reasoningField = v as ModelProfile["reasoningField"];
+  }
+  if (doc.thinkingLevels !== undefined) {
+    if (!doc.thinkingLevels || typeof doc.thinkingLevels !== "object" || Array.isArray(doc.thinkingLevels)) {
+      problems.push('"thinkingLevels" must be an object of level names to descriptions');
+    } else {
+      const levels: Record<string, string> = {};
+      for (const [name, value] of Object.entries(doc.thinkingLevels as Record<string, unknown>)) {
+        if (typeof value !== "string" || !value.trim()) {
+          problems.push(`thinkingLevels."${name}" must be a non-empty description`);
+          continue;
+        }
+        levels[name.trim().toLowerCase()] = value.trim();
+      }
+      profile.thinkingLevels = levels;
+    }
+  }
+  if (doc.extendedThinkingLevels !== undefined) {
+    if (!Array.isArray(doc.extendedThinkingLevels) || doc.extendedThinkingLevels.some((v) => typeof v !== "string" || !v.trim())) {
+      problems.push('"extendedThinkingLevels" must be an array of level names');
+    } else {
+      profile.extendedThinkingLevels = (doc.extendedThinkingLevels as string[]).map((v) => v.trim().toLowerCase());
+    }
   }
   if (doc.notes !== undefined) {
     if (!Array.isArray(doc.notes) || doc.notes.some((n) => typeof n !== "string")) problems.push('"notes" must be an array of strings');

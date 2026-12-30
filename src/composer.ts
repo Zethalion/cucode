@@ -1,6 +1,6 @@
 import { state } from "./sessions";
 import { slashCommandsForSurface } from "./surfaces";
-import { copyToClipboard, selection } from "./input";
+import { copyToClipboard, openThinkPick, selection } from "./input";
 // (phase 7) moved to input.ts:
 // The composer: keys and mouse over the input box and the system-prompt
 // editor (selection model, word motion, slash completion, history recall).
@@ -222,6 +222,16 @@ export function completeSlashCommand(): void {
   if (!state.input.startsWith("/")) return;
 
   const typed = state.input.slice(1);
+
+  // `/thinking` autotab opens the level browser instead of cycling the command
+  // name: with 40-odd modes on a mods serve, the list with its explanations is
+  // the completion. The picker is chosen from there (arrows/digits/Enter), so
+  // the cycle never has to walk a wall of names.
+  if (/^thinking\s*$/i.test(typed)) {
+    openThinkPick();
+    return;
+  }
+
   const skillMatch = /^skill:/i.exec(typed);
   const nickMatch = /^nick:/i.exec(typed);
   const cycle = state.slashCycle;

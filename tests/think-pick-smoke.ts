@@ -46,10 +46,24 @@ const screenNow = async (): Promise<string> => {
 // Click the think word wherever it sits on the status row. The redrawn
 // screen has no newlines (row updates use cursor positioning), so derive
 // the column from the parsed ctx width: speed(11) + sep(5) + ctx + sep(5).
+// A status-row info note lives 4000 + 40ms/char (see info()), so a fixed
+// sleep can sample the row while the note still covers it. Poll instead:
+// the readout is back the moment the note expires.
+const waitStatusRow = async (): Promise<string> => {
+  for (let i = 0; i < 40; i += 1) {
+    const scr = await screenNow();
+    if (/ctx [\d,]+\/[\d,]+/.test(scr)) return scr;
+    await wait(250);
+  }
+  return screenNow();
+};
 const clickThinkSegment = async (): Promise<void> => {
-  const scr = await screenNow();
+  const scr = await waitStatusRow();
   const ctxMatch = scr.match(/ctx [\d,]+\/[\d,]+/);
-  if (!ctxMatch) throw new Error("no ctx segment on status row");
+  if (!ctxMatch) {
+    console.log("DEBUG screen tail:", JSON.stringify(scr.split(/[\r\n]+/).slice(-4)));
+    throw new Error("no ctx segment on status row");
+  }
   const col = "— tok/s avg".length + 5 + ctxMatch[0].length + 5 + 2;
   proc.terminal!.write(`\x1b[<0;${col};30M\x1b[<0;${col};30m`);
   await wait(300);
@@ -77,8 +91,9 @@ check("choice 5 saves high to config", saved.thinkingLevel === "high");
 check("info line confirms", clean(output).includes("Thinking level set to high."));
 // The info line trails the status row until its notice expires; wait for the
 // plain readout to return before sampling it.
-await wait(4300); // note expires after 4s; readout returns before sampling
-check("status row follows", (await screenNow()).includes("think high"));
+// The info note trails the status row for 4000 + 40ms/char (~6.2s here);
+// waitStatusRow polls until the plain readout is back instead of guessing.
+check("status row follows", (await waitStatusRow()).includes("think high"));
 check("status row paints high in orange", output.includes("\x1b[38;2;255;165;0mthink high"));
 
 // Reopen: the picker must be pre-selected on high now; Enter keeps it.
@@ -95,8 +110,6 @@ proc.terminal!.write("\r");
 await wait(350);
 const maxSaved = JSON.parse(readFileSync(join(profile, ".cucode", "config.json"), "utf8"));
 check("wheel moves to max and Enter applies", maxSaved.thinkingLevel === "max");
-// The max info line trails the status row; wait for the plain readout.
-await wait(4300); // note expires after 4s; readout returns before sampling
 
 // And flip back to auto with digit 1.
 await clickThinkSegment();
@@ -104,8 +117,7 @@ proc.terminal!.write("1");
 await wait(350);
 const autoSaved = JSON.parse(readFileSync(join(profile, ".cucode", "config.json"), "utf8"));
 check("digit 1 flips back to auto", autoSaved.thinkingLevel === "auto");
-await wait(4300); // note expires after 4s; readout returns before sampling
-check("status row follows auto", (await screenNow()).includes("think auto"));
+check("status row follows auto", (await waitStatusRow()).includes("think auto"));
 check("status row paints auto bright white", output.includes("\x1b[97mthink auto"));
 
 proc.terminal!.write("/quit\r");

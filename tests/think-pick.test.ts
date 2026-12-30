@@ -121,4 +121,43 @@ describe("thinking-level picker", () => {
     expect(text).toContain("high (engine default)");
     expect(text).not.toContain("max (engine default)");
   });
+
+  test("the card's browser pane explains the highlighted level on a pink band", () => {
+    const info = {
+      descriptions: { high: "Think carefully through every assumption before answering." },
+      extended: ["high"],
+    };
+    const pick = renderThinkPick(4, levels, 100, null, info);
+    const raw = pick.lines.join("\n");
+    const text = pick.lines.map(strip).join("\n");
+    // The pane names the level and states what it does, wrapped over band rows.
+    expect(text).toContain("high");
+    expect(text).toContain("what this level does");
+    expect(text).toContain("extended mode");
+    expect(text).toContain("Think carefully through every assumption");
+    // Chat-persona-window format: the tool-box band with an accent ribbon, not
+    // the picker's own │ border. Pink, so it never reads as shell output.
+    expect(raw).toContain("\x1b[35m▍\x1b[39m");
+    expect(raw).toContain("\x1b[48;5;236m");
+    expect(text).toContain("the pink band explains the ▸ row");
+  });
+
+  test("a native level carries no extended tag, and no card means no pane", () => {
+    const info = { descriptions: { high: "Think hard." }, extended: ["coder"] };
+    const native = renderThinkPick(4, levels, 100, null, info).lines.map(strip).join("\n");
+    expect(native).toContain("what this level does");
+    expect(native).not.toContain("extended mode");
+    // No card entries: the plain list, exactly as before the browser existed.
+    const plain = renderThinkPick(4, levels, 100).lines.map(strip).join("\n");
+    expect(plain).not.toContain("what this level does");
+    expect(plain).not.toContain("the pink band");
+  });
+
+  test("short terminals keep the plain list and give the rows back to chat", () => {
+    const info = { descriptions: { high: "Think hard about every assumption." }, rows: 20 };
+    const short = renderThinkPick(4, levels, 100, null, info).lines.map(strip).join("\n");
+    expect(short).not.toContain("what this level does");
+    const tall = renderThinkPick(4, levels, 100, null, { ...info, rows: 30 });
+    expect(tall.lines.map(strip).join("\n")).toContain("what this level does");
+  });
 });

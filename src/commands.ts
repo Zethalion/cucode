@@ -357,7 +357,7 @@ export function handleSlash(line: string): void {
         "  /stats             session stats popup (speed, cache hits)",
         "  /reasoning include|exclude  include or exclude reasoning in context",
         "  /think show|hide    show or hide reasoning in the transcript",
-        "  /thinking [level]  show or set provider thinking level (auto, none, detected levels)",
+        "  /thinking [level]  show or set provider thinking level (auto, none, detected levels); Tab opens the level browser",
         "  /nick <name|reset>  label for your messages in the chat",
         "  /shellmode auto|confirm  shell confirmation mode",
         "  /mode [plan|build]  plan: read-only (no write_file/edit_file/shell); build: read-write (default)",
@@ -1052,6 +1052,7 @@ export function handleSlash(line: string): void {
             caps
               ? `Provider budgets: ${budgets || "none"}${caps.defaultBudget !== null ? `; default=${caps.defaultBudget}` : ""}${caps.defaultLevel ? `; engine default=${caps.defaultLevel}` : ""}`
               : "Provider thinking capabilities not detected yet.",
+            "Tab on /thinking opens the level browser: the list with what each level does.",
           ].join("\n"),
         );
         return;

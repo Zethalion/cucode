@@ -416,8 +416,16 @@ export interface ScreenState {
   speedMode?: "avg" | "live";
   /** Open tool-shell picker popup (from clicking the status shell segment). */
   shellPick?: { index: number } | null;
-  /** Open thinking-level picker popup (from clicking the status think segment). */
-  thinkPick?: { index: number; levels: readonly string[]; defaultLevel?: string | null } | null;
+  /** Open thinking-level picker popup (from clicking the status think segment
+   *  or Tab-completing `/thinking`). `descriptions`/`extended` come from the
+   *  active model profile's card and drive the pink browser pane. */
+  thinkPick?: {
+    index: number;
+    levels: readonly string[];
+    defaultLevel?: string | null;
+    descriptions?: Record<string, string>;
+    extended?: readonly string[];
+  } | null;
   usedTokens: number;
   streaming: boolean;
   /** Background shell jobs still running; drives the animated status spinner. */
@@ -2247,6 +2255,17 @@ export function thinkingLevelColor(level: string): string {
  * the engine resolves when the request sends no effort at all.
  */
 export const THINK_PICK_ROWS = 9;
+/** Rows the browser pane may spend on the highlighted level's description. */
+export const THINK_PICK_DESC_ROWS = 3;
+
+/** Card data the picker shows beside the list: what each level does, and
+ *  which names are family extensions rather than the provider's own ladder. */
+export interface ThinkPickInfo {
+  descriptions?: Record<string, string>;
+  extended?: readonly string[];
+  /** Terminal height; the pane is skipped when the screen is too short for it. */
+  rows?: number;
+}
 
 /**
  * Which slice of the level list the picker shows: a nine-row window centred on
@@ -2263,15 +2282,31 @@ export function thinkPickWindow(
   return { first, last: Math.min(count, first + rows) - 1 };
 }
 
+/**
+ * The thinking-level picker. A Qwen 3.8 mods serve states 30+ levels, more
+ * than the box (and the digit shortcuts) can show, so the list is a sliding
+ * nine-row window centred on the selection; ↑↓ move through the whole list and
+ * the optionRows carry absolute indices, so a click picks the level it shows.
+ * `defaultLevel`, when the template named one, is marked on its row: it is what
+ * the engine resolves when the request sends no effort at all.
+ *
+ * `info` comes from the model profile's card. When it describes the highlighted
+ * level, a browser pane grows under the list in the chat persona window's
+ * format - accent-ribbon band rows on the input-box grey - explaining what the
+ * ▸ row's level does, tagged "extended" when the card lists it as a family
+ * extra rather than a native effort level. A serve with no card keeps the
+ * plain list.
+ */
 export function renderThinkPick(
   index: number,
   levels: readonly string[],
   cols: number,
   defaultLevel: string | null = null,
+  info: ThinkPickInfo = {},
 ): { lines: string[]; left: number; width: number; optionRows: { start: number; end: number; option: number }[] } {
   const { first } = thinkPickWindow(index, levels.length);
   const shown = levels.slice(first, first + THINK_PICK_ROWS);
-  const width = Math.max(24, Math.min(50, cols - 4));
+  const width = Math.max(24, Math.min(64, cols - 4));
   const left = Math.max(0, Math.floor((cols - width) / 2));
   const padL = " ".repeat(left);
   const padR = " ".repeat(Math.max(0, cols - left - width));
@@ -2283,16 +2318,47 @@ export function renderThinkPick(
   };
   const scrolled = `${first > 0 ? ` ↑ +${first}` : ""}${first + shown.length < levels.length ? ` +${levels.length - first - shown.length} ↓` : ""}`;
   const title = ` thinking level${scrolled} `;
+  const extended = new Set((info.extended ?? []).map((l) => l.trim().toLowerCase()));
   const option = (i: number, level: string): string => {
     const marker = index === i ? "\x1b[97m▸\x1b[0m " : "  ";
     const name = `${thinkingLevelColor(level)}${level}${RESET}`;
-    const tag = level === defaultLevel ? ` \x1b[90m(engine default)${RESET}` : "";
+    const at = level.trim().toLowerCase();
+    const tag =
+      at === defaultLevel
+        ? ` \x1b[90m(engine default)${RESET}`
+        : extended.has(at)
+          ? ` \x1b[35mextended${RESET}`
+          : "";
     return row(`${marker}${name}${tag}`);
   };
+  // The browser pane, in the chat persona window's format: band rows with an
+  // accent ribbon on the input-box grey. Shell boxes wear yellow; this one is
+  // pink, so the pane reads as explanation, not as tool output.
+  const PINK_RIBBON = "\x1b[35m▍\x1b[39m";
+  const level = levels[index];
+  const description = level ? info.descriptions?.[level.trim().toLowerCase()] : undefined;
+  // The box is 12 rows without the pane and up to 17 with it; below 26 screen
+  // rows the transcript would be squeezed out, so short terminals keep the
+  // plain list.
+  const showPane = description !== undefined && (info.rows === undefined || info.rows >= 26);
+  const pane: string[] = [];
+  if (showPane && description && level) {
+    const band = (text: string): string =>
+      `${padL}${toolBoxLine(`${text}\x1b[0m`, width, PINK_RIBBON, INPUT_BG)}${padR}`;
+    const tag = extended.has(level!.trim().toLowerCase())
+      ? ` \x1b[35m· extended mode${RESET}`
+      : "";
+    pane.push(band(`${TOOL_BOX_HEAD}${level}${RESET}\x1b[90m · what this level does${tag}`));
+    const wrapped = wrapText(description, width - 5).slice(0, THINK_PICK_DESC_ROWS);
+    for (const line of wrapped) pane.push(band(`\x1b[38;5;251m${line}${RESET}`));
+  }
+  const help = `\x1b[90m↑↓ select · 1-${shown.length} pick · Enter set · Esc close${RESET}`;
+  const paneHint = `\x1b[90mthe pink band explains the ▸ row${RESET}`;
   const lines = [
     `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - displayWidth(title)))}┐${RESET}${padR}`,
-    ...shown.map((level, i) => option(first + i, level)),
-    row(`\x1b[90m↑↓ select · 1-${shown.length} pick · Enter set · Esc close${RESET}`),
+    ...shown.map((lv, i) => option(first + i, lv)),
+    ...pane,
+    ...(showPane ? [row(help), row(paneHint)] : [row(help)]),
     `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
   ];
   const optionRows = shown.map((_, i) => ({ start: i + 1, end: i + 1, option: first + i }));
@@ -4356,7 +4422,11 @@ export function renderScreen(state: ScreenState): {
   // gives up those rows. The thinking-level picker takes the same slot as the
   // tool-shell picker, so only one of them is open at a time.
   const thinkPickRender = state.thinkPick
-    ? renderThinkPick(state.thinkPick.index, state.thinkPick.levels, cols, state.thinkPick.defaultLevel ?? null)
+    ? renderThinkPick(state.thinkPick.index, state.thinkPick.levels, cols, state.thinkPick.defaultLevel ?? null, {
+        descriptions: state.thinkPick.descriptions ?? undefined,
+        extended: state.thinkPick.extended ?? undefined,
+        rows,
+      })
     : null;
   const shellPickRender = state.thinkPick
     ? null

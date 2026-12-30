@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { navigateHistory } from "../src/composer";
+import { completeSlashCommand, navigateHistory } from "../src/composer";
+import { config } from "../src/config";
+import { handleThinkPickKey, thinkPick } from "../src/input";
 import { state } from "../src/sessions";
 import { suggestionText } from "../src/pickers";
 
@@ -96,5 +98,32 @@ describe("an accepted suggestion adds to the prompt", () => {
 
   test("with nothing typed the suggestion is the whole prompt", () => {
     expect(suggestionText("   ", "Fix the composer history recall")).toBe("Fix the composer history recall");
+  });
+});
+
+describe("Tab on /thinking opens the level browser", () => {
+  test("the command autotabs to the picker instead of cycling names", () => {
+    // Pin the model so the active card is deterministic, whatever the live
+    // config happens to point at.
+    config.model = "qwen3.8-flash-next-iq3_s-abliterated-524k";
+    fresh("/thinking", []);
+    completeSlashCommand();
+    expect(thinkPick).not.toBeNull();
+    // The browser carries the active card's data: descriptions for the pane and
+    // the extended tags for the list.
+    expect(Object.keys(thinkPick!.descriptions).length).toBe(41);
+    expect(thinkPick!.extended.length).toBe(38);
+    // The input stays exactly where the user typed it: the picker is the answer.
+    expect(state.input).toBe("/thinking");
+    handleThinkPickKey({ kind: "esc" }); // close it again for the next test
+    expect(thinkPick).toBeNull();
+  });
+
+  test("a partial command still cycles normally", () => {
+    fresh("/thi", []);
+    completeSlashCommand();
+    expect(thinkPick).toBeNull();
+    // The cycle walks matches alphabetically; "think" comes before "thinking".
+    expect(state.input).toBe("/think");
   });
 });
