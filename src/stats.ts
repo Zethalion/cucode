@@ -1,8 +1,14 @@
 // Session statistics: per-request performance samples and the text rows
 // behind the ctx status-bar popup. The turn loop records one sample per
 // finished request (provider timings when present, our measurements
-// otherwise); everything here is pure computation with no state or
-// rendering, so it stays testable on its own.
+// otherwise). Aggregation stays pure; the optional global wall-time rows read
+// the persistent store only when a provider and model are supplied.
+
+import {
+  readWallTimeStats,
+  summarizeWallTime,
+  wallTimeEntryFor,
+} from "./walltime";
 
 export interface TurnSample {
   /** Wall-clock ms at request completion (Date.now). */
@@ -163,9 +169,12 @@ const statRow = (label: string, value: string): string =>
 export function buildStatsRows(st: {
   turnSamples: TurnSample[];
   tokensUsed: number;
+  providerUrl?: string;
+  model?: string;
+  wallTimeFile?: string;
 }): string[] {
   const s = summarizeTurnStats(st.turnSamples);
-  return [
+  const rows = [
     statRow("requests", numText(s.count)),
     statRow("span", spanText(s.windowMs)),
     statRow("prefill avg", tpsText(s.avgPrefill)),
@@ -182,6 +191,20 @@ export function buildStatsRows(st: {
     statRow("cache avg", pctText(s.avgCacheHit)),
     statRow("ctx used", numText(st.tokensUsed)),
   ];
+  if (st.providerUrl && st.model) {
+    const entries = readWallTimeStats(st.wallTimeFile);
+    const current = wallTimeEntryFor(entries, st.providerUrl, st.model);
+    const global = summarizeWallTime(entries);
+    rows.push(
+      statRow("last wall", msText(current?.lastMs ?? null)),
+      statRow("pair wall avg", msText(current && current.count > 0 ? current.totalMs / current.count : null)),
+      statRow("pair wall n", numText(current?.count ?? null)),
+      statRow("global last", msText(global.latest?.lastMs ?? null)),
+      statRow("global avg", msText(global.averageMs)),
+      statRow("global n", numText(global.count)),
+    );
+  }
+  return rows;
 }
 
 /** State needed by the full-size Stats tab, beyond the compact popup rows. */
@@ -207,7 +230,7 @@ export interface FullStatsState {
  */
 export function buildFullStatsRows(
   st: FullStatsState,
-  config: { model: string; maxContext: number },
+  config: { model: string; maxContext: number; providerUrl?: string; wallTimeFile?: string },
 ): string[] {
   return [
     statRow("session", st.session.name),
@@ -215,6 +238,7 @@ export function buildFullStatsRows(
     statRow("created", st.session.createdAt),
     statRow("updated", st.session.updatedAt),
     statRow("model", config.model),
+    ...(config.providerUrl ? [statRow("provider", config.providerUrl)] : []),
     statRow("max ctx", numText(config.maxContext)),
     statRow("mode", st.mode ?? "build"),
     statRow("status", st.streaming ? "streaming" : "idle"),
@@ -225,6 +249,11 @@ export function buildFullStatsRows(
     statRow("pending shell", numText(st.pendingShell?.length ?? 0)),
     statRow("generated tok", numText(st.genTokensTotal ?? 0)),
     statRow("infer time", msText(st.inferMsTotal ?? 0)),
-    ...buildStatsRows(st),
+    ...buildStatsRows({
+      ...st,
+      providerUrl: config.providerUrl,
+      model: config.model,
+      wallTimeFile: config.wallTimeFile,
+    }),
   ];
 }

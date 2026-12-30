@@ -673,7 +673,9 @@ export function drawNow(): void {
     sessionPopup: state.sessionPopup,
     modelPopup: state.modelPopup,
     jumpPopup: state.jumpPopup,
-    statsRows: state.statsPopup ? buildStatsRows(state) : null,
+    statsRows: state.statsPopup
+      ? buildStatsRows({ ...state, providerUrl: config.providerUrl, model: config.model })
+      : null,
     undoPopup: state.undoPopup,
     memoryPopup: state.memoryPopup,
     promptEdit: state.promptEdit,

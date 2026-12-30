@@ -21,6 +21,7 @@ import { allToolDefinitions, mcpConns } from "./menu";
 import { applyProfile, profileForModel } from "./modelProfiles";
 import { parseSuggestions } from "./pickers";
 import { appendTurnSample } from "./stats";
+import { recordWallTime } from "./walltime";
 import { detectProviderModel } from "./provider";
 import { redactSecrets } from "./redact";
 import { addEntry, bumpTranscript, drawNow, popupBudget, requestRender } from "./render";
@@ -1112,6 +1113,17 @@ export async function runTurn(st: AppState = state): Promise<void> {
         });
         info("Context overflow: dropped the oldest turns to fit the provider window; retrying the request.");
       }
+      }
+
+      // Wall time covers the whole provider request, including prefill and
+      // streaming, rather than only the engine's decode timing. Capture it
+      // before response post-processing so local UI work is not included.
+      if (st.requestStartAt !== null && !result.abortedByUser) {
+        recordWallTime({
+          providerUrl: config.providerUrl,
+          model: config.model,
+          wallMs: performance.now() - st.requestStartAt,
+        });
       }
 
       debugCall(config, "api", "response", {
