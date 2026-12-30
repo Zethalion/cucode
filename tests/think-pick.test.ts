@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
 import { renderScreen, renderThinkPick, statusSegments, thinkingLevelColor, type ScreenState } from "../src/ui";
+import { displayWidth } from "../src/text";
 
 const config = loadConfig();
 
@@ -89,8 +90,29 @@ describe("thinking-level picker", () => {
     expect(options.map((r) => r.thinkPickOption)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(options[0]!.start).not.toBe(options[1]!.start);
     expect(options[5]!.end).toBeLessThan(screen.lines.length);
-    // The shell picker shares the slot, so it is not drawn alongside.
+    const firstOptionRow = screen.lines.findIndex((line) => strip(line).includes("▸ medium")) + 1;
+    expect(options[0]!.start).toBe(firstOptionRow - 3);
+    // Only one status-row picker is drawn alongside the other.
     expect(screen.lines.map(strip).join("\n")).not.toContain("tool shell");
+  });
+
+  test("the open picker floats immediately above the input without moving it", () => {
+    const closed = renderScreen(base);
+    const open = renderScreen({ ...base, thinkPick: { index: 0, levels } });
+    expect(open.lines.length).toBe(closed.lines.length);
+    expect(open.lines.at(-2)).toBe(closed.lines.at(-2)); // input row stays put
+    expect(open.lines[1]).toBe(closed.lines[1]); // chat outside the box stays put
+    expect(open.lines.map(strip).join("\n")).toContain("thinking level");
+    const bottomBorderRow = open.lines.findIndex((line) => strip(line).includes("└")) + 1;
+    const inputRow = open.lines.findIndex((line) => strip(line).includes("❯")) + 1;
+    expect(bottomBorderRow).toBe(inputRow - 1);
+  });
+
+  test("every box row has the same display width as the borders", () => {
+    const pick = renderThinkPick(0, levels, 100);
+    expect(pick.boxLines.map((line) => displayWidth(strip(line)))).toEqual(
+      pick.boxLines.map(() => pick.width),
+    );
   });
 
   test("no picker regions when closed", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
-import { renderScreen, statusSegments, type ScreenState } from "../src/ui";
+import { renderScreen, renderShellPick, statusSegments, type ScreenState } from "../src/ui";
+import { displayWidth } from "../src/text";
 
 const config = loadConfig();
 
@@ -59,6 +60,26 @@ describe("tool-shell picker", () => {
     // Rows are distinct and inside the screen.
     expect(options[0]!.start).not.toBe(options[1]!.start);
     expect(options[1]!.end).toBeLessThan(screen.lines.length);
+    const firstOptionRow = screen.lines.findIndex((line) => strip(line).includes("▸ Git Bash")) + 1;
+    expect(options[0]!.start).toBe(firstOptionRow);
+  });
+
+  test("the open picker floats immediately above the input without moving it", () => {
+    const closed = renderScreen(base);
+    const open = renderScreen({ ...base, shellPick: { index: 0 } });
+    expect(open.lines.length).toBe(closed.lines.length);
+    expect(open.lines.at(-2)).toBe(closed.lines.at(-2)); // input row stays put
+    expect(open.lines[1]).toBe(closed.lines[1]); // chat outside the box stays put
+    const bottomBorderRow = open.lines.findIndex((line) => strip(line).includes("└")) + 1;
+    const inputRow = open.lines.findIndex((line) => strip(line).includes("❯")) + 1;
+    expect(bottomBorderRow).toBe(inputRow - 1);
+  });
+
+  test("every box row has the same display width as the borders", () => {
+    const pick = renderShellPick(0, 100);
+    expect(pick.boxLines.map((line) => displayWidth(strip(line)))).toEqual(
+      pick.boxLines.map(() => pick.width),
+    );
   });
 
   test("no picker regions when closed", () => {

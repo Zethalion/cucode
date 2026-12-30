@@ -2183,16 +2183,17 @@ export function statusSegments(state: ScreenState): {
 export function renderShellPick(
   index: number,
   cols: number,
-): { lines: string[]; left: number; width: number } {
+): { lines: string[]; boxLines: string[]; left: number; width: number; optionRows: { start: number; end: number; option: number }[] } {
   const width = Math.max(24, Math.min(50, cols - 4));
   const left = Math.max(0, Math.floor((cols - width) / 2));
   const padL = " ".repeat(left);
   const padR = " ".repeat(Math.max(0, cols - left - width));
   const inner = width - 2;
+  const textWidth = inner - 2; // one padding cell on each side of the text
   const row = (text: string, color: string): string => {
-    const clipped = fitVisible(text, inner);
-    const pad = Math.max(0, inner - visibleLength(clipped));
-    return `${padL}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
+    const clipped = fitVisible(text, textWidth);
+    const pad = Math.max(0, textWidth - visibleLength(clipped));
+    return `\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET} \x1b[36m│${RESET}`;
   };
   const title = " tool shell ";
   const option = (i: number, name: string, hint: string): string =>
@@ -2200,14 +2201,19 @@ export function renderShellPick(
       `${index === i ? "▸ " : "  "}${name}\x1b[90m  ${hint}${RESET}`,
       index === i ? "\x1b[35;1m" : "\x1b[97m",
     );
-  const lines = [
-    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
+  const boxLines = [
+    `\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}`,
     option(0, "Git Bash", "bash (git)"),
     option(1, "PowerShell", "pwsh"),
     row(`\x1b[90m↑↓ select · 1/2 pick · Enter set · Esc close${RESET}`, "\x1b[90m"),
-    `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
+    `\x1b[36m└${"─".repeat(inner)}┘${RESET}`,
   ];
-  return { lines, left, width };
+  const lines = boxLines.map((line) => `${padL}${line}${padR}`);
+  const optionRows = [
+    { start: 1, end: 1, option: 0 },
+    { start: 2, end: 2, option: 1 },
+  ];
+  return { lines, boxLines, left, width, optionRows };
 }
 
 // Thinking-level colours: blue for none, then green, yellow, orange, red and
@@ -2294,7 +2300,7 @@ export function renderThinkPick(
   cols: number,
   defaultLevel: string | null = null,
   info: ThinkPickInfo = {},
-): { lines: string[]; left: number; width: number; optionRows: { start: number; end: number; option: number }[] } {
+): { lines: string[]; boxLines: string[]; left: number; width: number; optionRows: { start: number; end: number; option: number }[] } {
   const { first } = thinkPickWindow(index, levels.length);
   const shown = levels.slice(first, first + THINK_PICK_ROWS);
   const width = Math.max(24, Math.min(64, cols - 4));
@@ -2302,10 +2308,11 @@ export function renderThinkPick(
   const padL = " ".repeat(left);
   const padR = " ".repeat(Math.max(0, cols - left - width));
   const inner = width - 2;
+  const textWidth = inner - 2; // one padding cell on each side of the text
   const row = (styled: string): string => {
-    const clipped = fitVisible(styled, inner);
-    const pad = Math.max(0, inner - visibleLength(clipped));
-    return `${padL}\x1b[36m│${RESET} ${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
+    const clipped = fitVisible(styled, textWidth);
+    const pad = Math.max(0, textWidth - visibleLength(clipped));
+    return `\x1b[36m│${RESET} ${clipped}${" ".repeat(pad)}${RESET} \x1b[36m│${RESET}`;
   };
   const scrolled = `${first > 0 ? ` ↑ +${first}` : ""}${first + shown.length < levels.length ? ` +${levels.length - first - shown.length} ↓` : ""}`;
   const title = ` thinking level${scrolled} `;
@@ -2335,7 +2342,7 @@ export function renderThinkPick(
   const pane: string[] = [];
   if (showPane && description && level) {
     const band = (text: string): string =>
-      `${padL}${toolBoxLine(`${text}\x1b[0m`, width, PINK_RIBBON, INPUT_BG)}${padR}`;
+      toolBoxLine(`${text}\x1b[0m`, width, PINK_RIBBON, INPUT_BG);
     const tag = extended.has(level!.trim().toLowerCase())
       ? ` \x1b[35m· extended mode${RESET}`
       : "";
@@ -2345,15 +2352,16 @@ export function renderThinkPick(
   }
   const help = `\x1b[90m↑↓ select · 1-${shown.length} pick · Enter set · Esc close${RESET}`;
   const paneHint = `\x1b[90mthe pink band explains the ▸ row${RESET}`;
-  const lines = [
-    `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - displayWidth(title)))}┐${RESET}${padR}`,
+  const boxLines = [
+    `\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - displayWidth(title)))}┐${RESET}`,
     ...shown.map((lv, i) => option(first + i, lv)),
     ...pane,
     ...(showPane ? [row(help), row(paneHint)] : [row(help)]),
-    `${padL}\x1b[36m└${"─".repeat(inner)}┘${RESET}${padR}`,
+    `\x1b[36m└${"─".repeat(inner)}┘${RESET}`,
   ];
+  const lines = boxLines.map((line) => `${padL}${line}${padR}`);
   const optionRows = shown.map((_, i) => ({ start: i + 1, end: i + 1, option: first + i }));
-  return { lines, left, width, optionRows };
+  return { lines, boxLines, left, width, optionRows };
 }
 
 /**
@@ -2373,22 +2381,23 @@ export function renderAskUser(
   const padL = " ".repeat(left);
   const padR = " ".repeat(Math.max(0, cols - left - width));
   const inner = width - 2;
+  const textWidth = inner - 2; // one padding cell on each side of the text
   const row = (text: string, color: string): string => {
-    const clipped = fitVisible(text, inner);
-    const pad = Math.max(0, inner - visibleLength(clipped));
-    return `${padL}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET}\x1b[36m│${RESET}${padR}`;
+    const clipped = fitVisible(text, textWidth);
+    const pad = Math.max(0, textWidth - visibleLength(clipped));
+    return `${padL}\x1b[36m│${RESET} ${color}${clipped}${" ".repeat(pad)}${RESET} \x1b[36m│${RESET}${padR}`;
   };
   // Wrap, never clip: an option the person cannot read in full is not a
   // choice. A wrapped option's continuation rows line up under its own text,
   // and the whole block belongs to that option for the click target below.
   const block = (marker: string, text: string): string[] => {
     const pad = " ".repeat(marker.length);
-    return wrapText(text, Math.max(8, inner - marker.length)).map((line, i) => (i === 0 ? `${marker}${line}` : `${pad}${line}`));
+    return wrapText(text, Math.max(8, textWidth - marker.length)).map((line, i) => (i === 0 ? `${marker}${line}` : `${pad}${line}`));
   };
   const title = " ask ";
   const lines: string[] = [
     `${padL}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padR}`,
-    ...wrapText(stripControls(question), inner).map((line) => row(`\x1b[1m${line}${RESET}`, "\x1b[97m")),
+    ...wrapText(stripControls(question), textWidth).map((line) => row(`\x1b[1m${line}${RESET}`, "\x1b[97m")),
   ];
   const optionRows: { start: number; end: number }[] = [];
   options.forEach((option, i) => {
@@ -4409,9 +4418,8 @@ export function renderScreen(state: ScreenState): {
     ? renderJobMonitor(state.jobs, cols)
     : { lines: [] as string[], clear: null };
   const jobLines = jobStrip.lines;
-  // The status-row pickers sit directly above the input box; the transcript
-  // gives up those rows. The thinking-level picker takes the same slot as the
-  // tool-shell picker, so only one of them is open at a time.
+  // Status-row pickers are rendered later as overlays, so opening either one
+  // does not move the chat or input box.
   const thinkPickRender = state.thinkPick
     ? renderThinkPick(state.thinkPick.index, state.thinkPick.levels, cols, state.thinkPick.defaultLevel ?? null, {
         descriptions: state.thinkPick.descriptions ?? undefined,
@@ -4424,10 +4432,8 @@ export function renderScreen(state: ScreenState): {
     : state.shellPick
       ? renderShellPick(state.shellPick.index, cols)
       : null;
-  const pick = thinkPickRender ?? shellPickRender;
-  const pickLines = pick ? pick.lines : [];
-  // The ask_user popup takes the shell picker's slot: the model's question
-  // with its choices, directly above the input box, transcript rows yielded.
+  // The ask_user popup keeps its reserved slot directly above the input box;
+  // transcript rows yield for the model's question and choices.
   const ask = state.askUser
     ? renderAskUser(state.askUser.question, state.askUser.options, state.askUser.index, cols)
     : null;
@@ -4436,7 +4442,7 @@ export function renderScreen(state: ScreenState): {
   const area = Math.max(
     0,
     rows - 1 - headerCount - popupLines.length - inputBox.lines.length - queueLines.length - jobLines.length -
-      pickLines.length - askLines.length,
+      askLines.length,
   );
   const transcriptDetails =
     state.transcript ?? fitTranscript(state.entries, cols, state.config, area, transcriptViewFor(state));
@@ -4492,8 +4498,7 @@ export function renderScreen(state: ScreenState): {
   }
 
   const beforeInput =
-    rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length - pickLines.length -
-    askLines.length;
+    rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length - askLines.length;
   const popupStart = Math.max(lines.length, beforeInput - popupLines.length);
   while (lines.length < popupStart) lines.push("");
   if (suggestionPopup) {
@@ -4533,41 +4538,6 @@ export function renderScreen(state: ScreenState): {
     });
   }
   for (const line of queueLines) lines.push(line);
-  if (pick) {
-    const pickTop = lines.length; // 0-based row of the picker's top border
-    for (const line of pickLines) lines.push(line);
-    if (thinkPickRender) {
-      // Thinking-level option rows: clicking one selects that level. The
-      // window's rows carry their absolute option index; a long mods list
-      // scrolls, so the row's position is not the level's index.
-      for (const row of thinkPickRender.optionRows) {
-        clickRegions.push({
-          start: pickTop + row.start + 1,
-          end: pickTop + row.end + 1,
-          xStart: pick.left + 1,
-          xEnd: pick.left + pick.width,
-          entryIndex: -1,
-          thinkPickOption: row.option,
-        });
-      }
-    } else {
-      // Shell-picker option rows are lines 1 and 2 of the box; clicking one picks it.
-      for (const [offset, option] of [
-        [1, 0],
-        [2, 1],
-      ] as const) {
-        clickRegions.push({
-          start: pickTop + offset + 1,
-          end: pickTop + offset + 1,
-          xStart: pick.left + 1,
-          xEnd: pick.left + pick.width,
-          entryIndex: -1,
-          shellPickOption: option,
-        });
-      }
-    }
-  }
-
   if (ask && state.askUser) {
     const askTop = lines.length; // 0-based row of the ask box's top border
     for (const line of askLines) lines.push(line);
@@ -4687,6 +4657,48 @@ export function renderScreen(state: ScreenState): {
         statsBox: true,
       });
     }
+  }
+
+  // Status-row pickers float over the transcript instead of taking row slots,
+  // bottom-aligned immediately above the input box. Paint only the box's cells,
+  // leaving the chat visible on both sides, and put their hit regions ahead of
+  // the underlying transcript regions.
+  const overlayPick = thinkPickRender ?? shellPickRender;
+  if (overlayPick) {
+    const box = overlayPick;
+    const areaTop = headerCount + 1;
+    const areaBottom = inputStart; // 1-based rows 2 .. inputStart
+    const top = Math.max(areaTop, areaBottom - box.boxLines.length + 1);
+    const overlayRegions: ClickRegion[] = [];
+    for (let i = 0; i < box.boxLines.length; i += 1) {
+      const row = top + i; // 1-based
+      if (row > areaBottom || row > rows - 2) break;
+      lines[row - 1] = paintRange(
+        lines[row - 1] ?? "",
+        box.left + 1,
+        box.width,
+        box.boxLines[i],
+      );
+      const option = box.optionRows.find(
+        (candidate) => i >= candidate.start && i <= candidate.end,
+      );
+      const optionRegion = thinkPickRender
+        ? option
+          ? { thinkPickOption: option.option }
+          : { thinkPick: true }
+        : option
+          ? { shellPickOption: option.option }
+          : { shellPick: true };
+      overlayRegions.push({
+        start: row,
+        end: row,
+        xStart: box.left + 1,
+        xEnd: box.left + box.width,
+        entryIndex: -1,
+        ...optionRegion,
+      });
+    }
+    clickRegions.unshift(...overlayRegions);
   }
 
   return {
