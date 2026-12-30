@@ -194,7 +194,7 @@ import {
   type SuggestionPopupState,
   type TranscriptRender,
 } from "./ui";
-import { decodeKeys, type Key } from "./keys";
+import { decodeKeys, endsInPartialEscape, type Key } from "./keys";
 import type { TurnSample } from "./stats";
 import {
   displayWidth,
@@ -660,6 +660,14 @@ let pasteFrag = "";
 // delay on the submitting keypress only.
 let crFrag = "";
 let crFragTimer: ReturnType<typeof setTimeout> | null = null;
+// Held stdin tail when an escape sequence straddles chunk boundaries: a lone
+// trailing ESC, or an ESC[ whose final byte has not arrived yet. Decoding the
+// fragment eagerly reads as a spurious Esc plus literal "[C" characters - the
+// config menu closes mid-arrow and the leaked bytes land in the composer. The
+// tail waits 25ms for its continuation (same seam as crFrag); a genuine lone
+// Esc press lands as one keypress 25ms late, a delay on that key only.
+let escFrag = "";
+let escFragTimer: ReturnType<typeof setTimeout> | null = null;
 export let useAltScreen = Boolean((process.stdout as any).isTTY);
 let cleaned = false;
 
@@ -931,6 +939,14 @@ function attachInput(): void {
           crFragTimer = null;
         }
       }
+      if (escFrag) {
+        text = escFrag + text;
+        escFrag = "";
+        if (escFragTimer) {
+          clearTimeout(escFragTimer);
+          escFragTimer = null;
+        }
+      }
       // Bracketed paste: a paste can straddle stdin chunk boundaries, so an
       // unterminated ESC[200~ tail is held and re-fed with the next chunk.
       if (pasteFrag) {
@@ -952,6 +968,24 @@ function attachInput(): void {
           handleKey({ kind: "enter" });
         }, 25);
         crFragTimer.unref?.();
+      }
+
+      // An escape sequence cut by the chunk boundary: hold its tail so the next
+      // chunk completes it instead of decoding a fake Esc + literal brackets.
+      const escTail = endsInPartialEscape(text);
+      if (escTail !== null) {
+        escFrag = escTail;
+        text = text.slice(0, text.length - escTail.length);
+        escFragTimer = setTimeout(() => {
+          // No continuation arrived: it was a real lone Esc (or a truncated
+          // sequence someone stopped typing); flush the held tail as keys.
+          escFragTimer = null;
+          if (escFrag) {
+            for (const key of decodeKeys(escFrag)) handleKey(key);
+            escFrag = "";
+          }
+        }, 25);
+        escFragTimer.unref?.();
       }
 
       for (const key of decodeKeys(text)) handleKey(key);

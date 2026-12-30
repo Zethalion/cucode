@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decodeKeys } from "../src/keys";
+import { decodeKeys, endsInPartialEscape } from "../src/keys";
 
 describe("decodeKeys modifiers", () => {
   test("plain up stays up", () => {
@@ -109,4 +109,30 @@ test("bare control bytes: CR submits, LF is the newline, CRLF is one Enter", () 
     { kind: "enter" },
     { kind: "char", ch: "b" },
   ]);
+});
+
+describe("endsInPartialEscape", () => {
+  test("a chunk ending mid-escape is held", () => {
+    expect(endsInPartialEscape("\x1b")).toBe("\x1b");
+    expect(endsInPartialEscape("\x1b[")).toBe("\x1b[");
+    expect(endsInPartialEscape("\x1b[1;5")).toBe("\x1b[1;5");
+    expect(endsInPartialEscape("a\x1b[C\x1b[")).toBe("\x1b[");
+    expect(endsInPartialEscape("\x1bO")).toBe("\x1bO");
+  });
+  test("complete sequences and plain text are not held", () => {
+    expect(endsInPartialEscape("")).toBeNull();
+    expect(endsInPartialEscape("abc")).toBeNull();
+    expect(endsInPartialEscape("\x1b[C")).toBeNull();
+    expect(endsInPartialEscape("\x1b[1;5H")).toBeNull();
+    expect(endsInPartialEscape("\x1b[200~pasted")).toBeNull();
+    expect(endsInPartialEscape("a\r")).toBeNull();
+  });
+  test("a held tail plus its continuation decodes as one key", () => {
+    const chunk1 = "\x1b[?1;2c\x1b["; // a reply, then a Down cut in half
+    const held = endsInPartialEscape(chunk1);
+    expect(held).toBe("\x1b[");
+    // The head decodes on its own; the held tail joins the next chunk as one key.
+    expect(decodeKeys(chunk1.slice(0, chunk1.length - held!.length))).toEqual([]);
+    expect(decodeKeys(held! + "B")).toEqual([{ kind: "down" }]);
+  });
 });

@@ -24,7 +24,7 @@ export const SHELL_GRACE_MS = Math.max(
 import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
 import { loadSkill } from "./skills";
 import { SUBAGENT_LOG_CHARS, SUBAGENT_TOOLS, newSubagentWorker, runSubagent, subagentBudget, type SubagentResult, type SubagentWorker } from "./subagents";
-import { displayToolArguments } from "./ui";
+import { displayToolArguments } from "./text";
 import { diffBlock } from "./diff";
 import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
 
@@ -358,9 +358,18 @@ export function enabledToolDefinitions(config: Config, mode: AgentMode = "build"
   });
 }
 
-/** The built-ins a config switches off, in registry order. */
+/**
+ * The built-ins a config switches off, in registry order. TOOL_DEFINITIONS is
+ * read inside the call, not from a module-level derived const: the prompt
+ * builder reaches this during a circular-import pass (tools -> ui -> plugins ->
+ * a plugin -> main -> sessions, whose top-level applySystemPrompt runs before
+ * this module's body has finished), and a derived const would still sit in the
+ * temporal dead zone at that moment.
+ */
 export function disabledToolNames(config: Config): string[] {
-  return BUILTIN_TOOL_NAMES.filter((name) => !toolEnabled(config, name));
+  return TOOL_DEFINITIONS.filter((tool) => !toolEnabled(config, tool.function.name)).map(
+    (tool) => tool.function.name,
+  );
 }
 
 /**

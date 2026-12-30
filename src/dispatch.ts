@@ -100,7 +100,10 @@ export function handleKey(key: Key): void {
     }
   }
 
-  if (state.startScreen) {
+  // The config menu (and windows stacked on it) own the keyboard while up;
+  // the start screen sits behind them, so its arrow/digit handling must not
+  // swallow keys the menu is waiting for.
+  if (state.startScreen && !state.menu) {
     const surfaces = startScreenSurfaces();
     if (key.kind === "up" || key.kind === "down") {
       const step = key.kind === "down" ? 1 : -1;

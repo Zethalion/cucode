@@ -36,6 +36,33 @@ export type Key =
       motion: boolean;
     };
 
+/**
+ * True when `text` ends inside an escape sequence that may continue in the next
+ * stdin chunk: a bare ESC, an ESC[ whose final byte has not arrived, or a
+ * bracketed-paste opener without its terminator. decodeKeys cannot tell these
+ * from a real lone Esc, and guessing wrong closes the config menu mid-arrow.
+ * A short grace timer (see main.ts) distinguishes a split sequence (next chunk
+ * arrives within milliseconds) from a genuine lone Esc press.
+ */
+export function endsInPartialEscape(text: string): string | null {
+  if (!text) return null;
+  // Bracketed paste opener without its close: already handled by pasteFrag.
+  const esc = text.lastIndexOf("\x1b");
+  if (esc === -1) return null;
+  const tail = text.slice(esc);
+  if (tail === "\x1b") return tail;
+  if (tail === "\x1b[") return tail;
+  if (tail === "\x1bO") return tail; // SS3 designator alone; final byte still pending
+  if (tail.startsWith("\x1b[")) {
+    // CSI is complete once a final byte (a letter, or ~ for the paste marks) lands.
+    if (/[A-Za-z~]$/.test(tail)) return null;
+    return tail;
+  }
+  // ESC O <final> is a complete SS3 sequence; other two-byte ESC pairs (Alt+key)
+  // are complete too.
+  return null;
+}
+
 export function decodeKeys(text: string): Key[] {
   const keys: Key[] = [];
 

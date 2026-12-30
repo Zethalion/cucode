@@ -173,3 +173,25 @@ export function snapToCluster(text: string, cursor: number): number {
   return cursor;
 }
 
+/**
+ * Make a raw JSON tool-argument blob readable in the transcript.
+ *
+ * JSON string values escape newlines as the two-character sequence \n, which
+ * reads as noise when the whole argument blob is shown in the chat. Unescape
+ * \n and \r\n into real line breaks so multi-line values (file content, shell
+ * scripts) render across lines. Literal backslashes are protected first, so a
+ * value that genuinely contains "\n" (JSON-escaped as \\n) still displays the
+ * two characters \n instead of a spurious line break.
+ *
+ * Lives here (a zero-import leaf) rather than in ui.ts: tools.ts needs it, and
+ * importing ui would drag the whole render/plugin chain into tools' own module
+ * evaluation - a cycle that once ran sessions' top-level prompt build while
+ * tools.ts sat mid-initialization (TDZ on its const registry).
+ */
+export function displayToolArguments(raw: string): string {
+  return raw
+    .replace(/\\\\/g, "\u0000")
+    .replace(/\\r\\n|\\n|\\r/g, "\n")
+    .replace(/\u0000/g, "\\");
+}
+

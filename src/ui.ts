@@ -3,7 +3,7 @@ import { dsmlDialectFor, dsmlWireEnabled } from "./modelProfiles";
 import type { MemoryRow } from "./memory";
 import { redactSecrets } from "./redact";
 import { highlightCodeLine, langForPath } from "./highlight";
-import { charWidth, clusterWidth, displayWidth, graphemeClusters, stripControls } from "./text";
+import { charWidth, clusterWidth, displayToolArguments, displayWidth, graphemeClusters, stripControls } from "./text";
 import { IMAGE_THUMB_H, IMAGE_THUMB_W, decodeKey, peekImage, renderHalfBlocks } from "./image";
 import type { ImageCrop } from "./image";
 import {
@@ -757,21 +757,11 @@ function wrapText(text: string, width: number): string[] {
 }
 
 /**
- * Turn a tool call's raw JSON arguments into transcript-friendly text.
- *
- * JSON string values escape newlines as the two-character sequence \n, which
- * reads as noise when the whole argument blob is shown in the chat. Unescape
- * \n and \r\n into real line breaks so multi-line values (file content, shell
- * scripts) render across lines. Literal backslashes are protected first, so a
- * value that genuinely contains "\n" (JSON-escaped as \\n) still displays the
- * two characters \n instead of a spurious line break.
+ * displayToolArguments lives in text.ts (the zero-import leaf, so tools.ts can
+ * use it without dragging the render/plugin chain into its module evaluation);
+ * ui re-exports it so existing importers keep resolving from here.
  */
-export function displayToolArguments(raw: string): string {
-  return raw
-    .replace(/\\\\/g, "\u0000")
-    .replace(/\\r\\n|\\n|\\r/g, "\n")
-    .replace(/\u0000/g, "\\");
-}
+export { displayToolArguments };
 
 /**
  * Render a tool call for the transcript as `name(key="value", key=2)`.
