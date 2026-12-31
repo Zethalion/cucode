@@ -58,8 +58,16 @@ entirely. The gate is checked before each provider request and again at turn
 end, so a final answer that pushes the context past the trigger is compacted
 immediately instead of waiting for the next prompt. When the fire point is
 passed, cucode summarizes the older turns
-and keeps the most recent `compactKeepTokens` tokens. The transcript the
-summarizer is sent is capped so that request fits the very window being
+and keeps the most recent `compactKeepTokens` tokens. The notes request rides
+the conversation it is compacting: the same frozen system head, the same tool
+definitions, the older turns as real messages, and the ask appended as one more
+user turn. A local engine parks a KV checkpoint per conversation in a bounded
+RAM pool, and that shape is the only one under which the parked prefix is still
+readable — a summarizer prompt of its own (own system text, a flattened
+transcript, no tools) tokenizes as a second conversation, takes a slot of its
+own, evicts the parked checkpoint, and the next live turn re-reads its whole
+prompt. A caller that cannot supply the live tool set still gets a flattened
+transcript: capped so that request fits the very window being
 compacted for (the trigger in tokens, at roughly four characters each): its
 newest turns are kept, each message clipped if it is a huge tool dump, and the
 model is told how many older turns were elided. The summary is written
@@ -96,7 +104,15 @@ conversation while the model's own history is gone, and a resume would
 otherwise write the shrunken window as the permanent session.
 
 The summarizer request is bounded in shape, not in wall-clock time: thinking is
-disabled for it and its reasoning channel is capped, but there is no timeout
+disabled for it and its reasoning channel is capped. Both bounds are per call
+(`streamChat` options) rather than a copied config: the replay-degrade ladder
+and the pinned reasoning-field name are remembered per config object, so a copy
+restarts the ladder at level 0 and sends a different wire shape from the
+conversation the engine just parked — a second conversation, which is the cache
+miss the ride exists to avoid. Neither bound moves the cached prefix:
+`enable_thinking` is a chat template kwarg on the generation prompt at the very
+tail, and the reasoning cap is a client-side watchdog that never reaches the
+wire. There is no timeout
 aborting a slow summarizer. A manual abort or provider refusal lands in the
 no-summary fallback cut below, so compaction still shrinks the context below
 the trigger instead of leaving the session stuck at the fire point with no

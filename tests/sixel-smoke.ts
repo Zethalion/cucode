@@ -102,7 +102,8 @@ const sixelPainted = /\x1b\[\d+;2H\x1bP0;1;0q"1;1;/.test(output); // positioned 
 const palette = output.includes("#0;2;49;0;0"); // the fixture's dark-red source color, 0-100 scale
 const terminated = output.includes("\x1b\\");
 const boxKept = output.includes("image \u00b7");
-const noHalfBlocks = !output.includes("\u2580");
+// The startup wordmark also uses U+2580; only the image region is relevant here.
+const noHalfBlocks = !output.slice(output.indexOf("image ·")).includes("\u2580");
 
 // Flicker regression: typing a character while the image is on screen must
 // not clear the screen or repaint the sixel - only the touched rows update.

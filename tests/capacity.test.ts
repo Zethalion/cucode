@@ -8,7 +8,7 @@ import {
   isLocalProvider,
   measureProviderConcurrency,
   workerBudget,
-} from "../src/capacity";
+} from "../src/plugins/capacity";
 
 describe("batch capability", () => {
   test("batchProbeUrls covers slots, metrics and props", () => {

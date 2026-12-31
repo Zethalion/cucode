@@ -9,8 +9,8 @@ import {
   setCellPixels,
   previewScale,
   quantizeMedianCut,
-} from "../src/graphics";
-import type { PixelData } from "../src/image";
+} from "../src/plugins/graphics";
+import type { PixelData } from "../src/plugins/image";
 
 function solid(w: number, h: number, rgb: [number, number, number]): PixelData {
   const rgba = new Uint8Array(w * h * 4);

@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Readable } from "node:stream";
-import { appVersion } from "./about";
+import { appVersion } from "../about";
 import {
   estimateContextTokens,
   fitMessagesToWindow,
@@ -19,8 +19,8 @@ import {
   type ChatMessage,
   type StreamResult,
   type ToolCall,
-} from "./api";
-import { loadConfig, mcpToolEnabled, type Config } from "./config";
+} from "../api";
+import { loadConfig, mcpToolEnabled, type Config } from "../config";
 import {
   callMcpTool,
   closeMcpConnection,
@@ -29,17 +29,18 @@ import {
   mcpToolDefinitions,
   type McpConnection,
   type McpServerConfig,
-} from "./mcp";
-import { createSession, readSessionById, saveSession, type SessionRecord } from "./session";
+} from "../mcp";
+import { createSession, readSessionById, saveSession, type SessionRecord } from "../session";
 import {
   enabledToolDefinitions,
   readFileForPrompt,
   runTool,
   type OutsideAnswer,
   type OutsidePolicy,
-} from "./tools";
-import type { Entry } from "./ui";
-import type { AgentMode } from "./mode";
+} from "../tools";
+import type { Entry } from "../ui";
+import { pluginToolDefinitions } from "../surfaces";
+import type { AgentMode } from "../mode";
 
 const ACP_PROTOCOL_VERSION = 1;
 
@@ -548,11 +549,18 @@ export class AcpServer {
   private toolDefinitions(session: AcpSession): any[] {
     if (session.record.cucodeMode === "chat") return [];
     const mode: AgentMode = session.record.mode === "plan" ? "plan" : "build";
+    const cucodeMode = session.record.cucodeMode === "chat" ? "chat" : "code";
     const builtin = enabledToolDefinitions(this.config, mode);
+    const plugin = pluginToolDefinitions(cucodeMode, {
+      config: this.config,
+      cwd: session.cwd,
+      mode,
+      cucodeMode,
+    });
     const external = [...session.mcp.values()]
       .flatMap((connection) => mcpToolDefinitions(connection))
       .filter((tool) => mcpToolEnabled(this.config, tool.function.name));
-    return [...builtin, ...external];
+    return [...builtin, ...plugin, ...external];
   }
 
   private async executeTool(

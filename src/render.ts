@@ -3,7 +3,7 @@ import { headerTabs, sessionTabScroll, sessionViewTabs, state, tabScroll, tabs }
 import { runTurn, runningShellJobCount, shellJobs, workerJobs } from "./turn";
 import { selection, shellPick, speedMode, thinkPick } from "./input";
 import type { SubagentLogEntry } from "./subagents";
-import { buildFullStatsRows, buildStatsRows } from "./stats";
+import { buildStatsRows } from "./stats";
 // (phase 7) moved to input.ts:
 // The TUI screen layer: transcript windowing and its render cache, the
 // status-row notice, the graphics capability probe, and the frame
@@ -12,13 +12,14 @@ import { buildFullStatsRows, buildStatsRows } from "./stats";
 // belong to code still in main.ts.
 
 import { actionCall } from "./debug";
-import { CELL_SIZE_QUERY, DA1_QUERY, ImageMode, KITTY_DELETE_VIEWPORT, KITTY_QUERY, ProbeResult, collectSixelMarkers, createProbeResult, decideMode, expandKittyMarkers, imageMode, kittyRecord, kittyTransmitFrames, placementFor, previewScale, setCellPixels, setImageMode, sixelData, sixelRecord } from "./graphics";
-import { IMAGE_THUMB_H, IMAGE_THUMB_W, PixelData, decodeKey, imageKnown, loadImage, peekImage } from "./image";
+import { CELL_SIZE_QUERY, DA1_QUERY, ImageMode, KITTY_DELETE_VIEWPORT, KITTY_QUERY, ProbeResult, collectSixelMarkers, createProbeResult, decideMode, expandKittyMarkers, imageMode, kittyRecord, kittyTransmitFrames, placementFor, previewScale, setCellPixels, setImageMode, sixelData, sixelRecord } from "./plugins/graphics";
+import { IMAGE_THUMB_H, IMAGE_THUMB_W, PixelData, decodeKey, imageKnown, loadImage, peekImage } from "./plugins/image";
 import { decodeKeys } from "./keys";
 import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
-import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderSysView, renderTranscriptDetailed, renderStatsView, rowUpdate, shellJobLabel, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
+import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderSysView, renderTranscriptDetailed, rowUpdate, shellJobLabel, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
 import type { AppState } from "./main";
+import { pluginSessionViewLines } from "./surfaces";
 import { cleanup, config, cursorBlinkOn, info, quit, rawMode, useAltScreen } from "./main";
 import { join, resolve } from "node:path";
 
@@ -212,10 +213,12 @@ function workerViewEntries(st: AppState, id: number): { entries: Entry[]; revisi
 }
 
 export function getTranscriptRender(c: number, area: number): TranscriptRender {
-  const statsView = state.sessionView === "stats";
   const sysView = state.sessionView === "sys";
-  const view = statsView || sysView ? null : jobViewEntries(state);
-  const statsRows = statsView ? buildFullStatsRows(state, config) : [];
+  const pluginLines = !sysView && state.sessionView !== "chat"
+    ? pluginSessionViewLines(state.sessionView, { state, config, cwd: process.cwd(), width: c })
+    : undefined;
+  const pluginView = pluginLines !== undefined;
+  const view = sysView || pluginView ? null : jobViewEntries(state);
   const sysMessages = sysView
     ? state.messages.filter((message) => message.role === "system")
     : [];
@@ -238,16 +241,16 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
     config.showReasoning,
     config.chatShowReasoning,
   );
-  const key = statsView
-    ? `${state.uid}|stats|${c}|${knobs}|${statsRows.join("\n")}`
+  const key = pluginView
+    ? `${state.uid}|plugin:${state.sessionView}|${c}|${pluginLines.join("\n")}`
     : sysView
       ? `${state.uid}|sys|${c}|${config.debugRawSys ? 1 : 0}|${Number.isFinite(sysFallbackTimestamp) ? sysFallbackTimestamp : ""}|${JSON.stringify(sysMessages)}`
       : view
         ? `${state.uid}|job|${state.jobViewKind}|${state.jobView}|${view.revision}|${c}|${knobs}`
         : `${state.uid}|${state.entriesRev}|${c}|${knobs}`;
   if (!transcriptCache || transcriptCache.key !== key) {
-    const full = statsView
-      ? renderStatsView(statsRows, c)
+    const full = pluginView
+      ? { lines: pluginLines, regions: [], ranges: [], width: c, showBar: false }
       : sysView
         ? renderSysView(sysMessages, config.debugRawSys, c, sysFallbackTimestamp)
         : {
@@ -260,8 +263,11 @@ export function getTranscriptRender(c: number, area: number): TranscriptRender {
   const cache = transcriptCache;
   if (area <= 0 || cache.full.lines.length <= area) return cache.full;
   if (!cache.narrow) {
-    const narrower = statsView
-      ? renderStatsView(statsRows, Math.max(1, c - 2))
+    const narrowPluginLines = pluginView
+      ? pluginSessionViewLines(state.sessionView, { state, config, cwd: process.cwd(), width: Math.max(1, c - 2) })
+      : undefined;
+    const narrower = pluginView
+      ? { lines: narrowPluginLines ?? pluginLines, regions: [], ranges: [], width: Math.max(1, c - 2), showBar: true }
       : sysView
         ? {
             ...renderSysView(
@@ -308,7 +314,7 @@ export function maybeEvict(): void {
   // While a synthetic pane or a full-size view is on screen the render
   // cache holds content that is not the conversation: its ranges say nothing
   // about which session entries scrolled away.
-  if (state.jobView !== null || state.sessionView === "stats" || state.sessionView === "sys") return;
+  if (state.jobView !== null || state.sessionView !== "chat") return;
   const cache = transcriptCache;
   if (!cache) return;
   const { lines, ranges } = cache.full;
@@ -373,7 +379,7 @@ export function scrollUp(delta: number): void {
   const max = maxScrollOffset();
   // Synthetic panes and full-size views hold their own content: no session
   // history to page while they are on screen.
-  if (state.jobView !== null || state.sessionView === "stats" || state.sessionView === "sys") {
+  if (state.jobView !== null || state.sessionView !== "chat") {
     state.scrollOffset = Math.min(max, state.scrollOffset + delta);
     drawNow();
     return;

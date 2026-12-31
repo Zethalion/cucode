@@ -103,7 +103,8 @@ const transmitted = /\x1b_Ga=t,d=c,f=32,i=\d+,s=\d+,m=0/.test(output);
 const placed = /\x1b_Ga=p,p=1,i=\d+,c=\d+,r=\d+\x1b\\/.test(output);
 const cleared = output.includes("\x1b_Ga=d,d=3\x1b\\");
 const boxKept = output.includes("image \u00b7");
-const noHalfBlocks = !output.includes("\u2580"); // kitty mode replaces the glyphs
+// The startup wordmark also uses U+2580; only the image region is relevant here.
+const noHalfBlocks = !output.slice(output.indexOf("image ·")).includes("\u2580");
 
 const beforeQuit = output.length;
 proc.stdin.write("/quit\n");

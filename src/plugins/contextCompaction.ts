@@ -10,6 +10,10 @@
 import { ChatMessage, estimateContextTokens, estimateMessageTokens, streamChat } from "../api";
 import { Config, compactTriggerTokensFor, config, saveConfig } from "../config";
 import { debugCall } from "../debug";
+// Type only: menu owns the plugin registry, so a value import here would be a
+// module cycle (plugins.ts -> this file -> menu.ts -> plugins.ts). The runtime
+// helper is pulled in lazily where it is needed.
+import type { ToolDefinition } from "../menu";
 import { invokePluginHook, surfaceFor } from "../surfaces";
 import type { CompactOutcome, PluginCompaction } from "../surfaces";
 import type { AppState } from "../main";
@@ -336,6 +340,7 @@ export async function compactMessages(
   personaName?: string,
   compactionPrompts?: { system: string; user: string },
   signal?: AbortSignal,
+  live?: { tools: readonly ToolDefinition[] },
 ): Promise<CompactOutcome> {
   const untouched: CompactOutcome = { messages, summary: "", failure: "", dropped: 0 };
   if (messages.length <= 1) return untouched;
@@ -370,7 +375,25 @@ export async function compactMessages(
   }
 
   const originalSystem = messages[0];
-  const transcript = summarizerTranscript(older, summarizerBudgetChars(config));
+
+  // The notes request rides the live conversation instead of opening one of
+  // its own. A local engine parks a KV checkpoint per conversation in a
+  // bounded RAM pool sized for the ONE conversation the agent thread keeps
+  // re-parking, and the old shape - own system text, the older turns flattened
+  // into a single transcript message, no tools - tokenized as a different
+  // conversation: it took a slot of its own and evicted the main thread's
+  // parked checkpoint. The next live turn then re-read its whole prompt
+  // (measured on a 380k-token session: 1,025 s of prefill per miss, 89 minutes
+  // of a 5-hour session spent re-reading 2.2M tokens). The auto-titler already
+  // proved the other shape - same frozen head, same tools, the side request
+  // appended as one user turn, so the engine continues the conversation it
+  // parked and reads only the new tail. `messages.slice(0, start)` is
+  // byte-identical to the live prompt up to the cut, so the parked checkpoints
+  // cover it, and the summarizer sees the real turns instead of a clipped
+  // transcript.
+  const ride = live?.tools ? messages.slice(0, start) : null;
+  const rideTools = live?.tools ?? [];
+  const transcript = ride ? null : summarizerTranscript(older, summarizerBudgetChars(config));
 
   let summary = "";
   let failure = "";
@@ -378,22 +401,29 @@ export async function compactMessages(
   debugCall(config, "compaction", "summary_request", {
       olderMessages: older.length,
       keepTokens,
-      transcriptLength: transcript.text.length,
-      elidedTurns: transcript.elided,
+      ridePrefixMessages: ride ? ride.length : 0,
+      transcriptLength: transcript?.text.length ?? 0,
+      elidedTurns: transcript?.elided ?? 0,
     });
     const compactionSystemPrompt = compactionPrompts?.system ?? (chatMode
       ? `You are compacting a persona chat conversation${personaName ? ` with ${personaName}` : ""} into continuity notes for the same persona. These notes replace the transcript: anything you omit is lost to the persona that continues.`
       : "You are compacting a coding-assistant conversation into the handoff notes for the next session of the same work. These notes replace the transcript: anything you omit is lost to the agent that continues.");
-    const compactionUserPrompt = compactionPrompts?.user ?? (chatMode
+    // Where the history to compact actually is. Riding means the turns above
+    // ARE the history - real messages, unclipped - so there is no transcript
+    // to paste; the standalone shape still flattens one, for callers that
+    // cannot hand over the live tool set.
+    const historyTail = transcript
+      ? "\n\nThe transcript below may be clipped per message and may open with an elision marker: summarize what is there, and say plainly that older history was cut. No filler prose, no hedging." +
+        `\n\nConversation to compact:\n\n${transcript.text}`
+      : "\n\nThe history to compact is the conversation above - everything except its most recent turns, which stay in full. There is no transcript below: read the turns themselves. Answer in prose notes; do not call a tool.";
+    const defaultUserPrompt = chatMode
       ? `${config.compactInstructions}\n\n` +
         "Write the continuity notes for the persona chat. Keep details that change what the persona says or remembers next: persona identity and tone, relationship context, user facts/preferences, open topics, unresolved questions, and continuity notes. Do not turn it into coding handoff notes. Cover, in this order, skipping sections that are empty:\n" +
         "1. Persona - identity, tone, boundaries.\n" +
         "2. Relationship - how the persona and user talk, nicknames, context.\n" +
         "3. User facts - preferences, decisions, personal details stated.\n" +
         "4. Open topics - what is unresolved or in flight.\n" +
-        "5. Continuity - what the persona should remember next.\n" +
-        "The transcript below may be clipped per message and may open with an elision marker: summarize what is there, and say plainly that older history was cut. No filler prose, no hedging.\n\n" +
-        `Conversation to compact:\n\n${transcript.text}`
+        "5. Continuity - what the persona should remember next.\n"
       : `${config.compactInstructions}\n\n` +
         "Write the handoff notes. Density beats brevity: every detail that could change the next action stays, and file paths, identifiers, commands, commit hashes, version numbers, and error messages are kept verbatim. Cover, in this order, skipping sections that are empty:\n" +
         "1. Task - what was asked, and how the ask evolved.\n" +
@@ -402,16 +432,25 @@ export async function compactMessages(
         "4. State - what works or fails right now; test and build results; exact error text.\n" +
         "5. Pending - what was in flight when this cut, and the next concrete step.\n" +
         "6. Traps - environment facts, flaky behavior, and dead ends worth not repeating.\n" +
-        "Turns may quote the assistant's working notes in [reasoning] blocks: mine them for decisions, state, and traps instead of dropping them. The transcript below may be clipped per message and may open with an elision marker: summarize what is there, and say plainly that older history was cut. No filler prose, no hedging.\n\n" +
-        `Conversation to compact:\n\n${transcript.text}`);
-    // The summarizer is asked for notes, not thinking: disable thinking and
-    // bound the reasoning channel so a verbose local engine cannot spend
-    // minutes on this call before emitting anything.
-    const summaryConfig: Config = {
-      ...config,
-      thinkingLevel: "none",
-      maxReasoningChars: SUMMARY_REASONING_CHARS,
-    };
+        "Turns may quote the assistant's working notes in [reasoning] blocks: mine them for decisions, state, and traps instead of dropping them.";
+    // A surface that brings its own `user` wording used to lose the history
+    // outright: its text replaced the whole prompt, including the transcript
+    // sentence and the transcript, so a persona compaction asked for notes
+    // about nothing. The history now always lands at the end of the ask.
+    const compactionUserPrompt = `${compactionPrompts?.user ?? defaultUserPrompt}${historyTail}`;
+    // The summarizer is asked for notes, not thinking: skip the thinking
+    // channel and bound the reasoning stream so a verbose local engine cannot
+    // spend minutes on this call before emitting anything. Both dials are
+    // per-call (see StreamOptions) instead of a copied config: a copy restarts
+    // the replay-degrade ladder at level 0 and re-renders the head with
+    // different sampling, which is a different conversation to the engine -
+    // the same cache miss, moved.
+    const notesRequest: ChatMessage[] = ride
+      ? [...ride, { role: "user", content: `${compactionSystemPrompt}\n\n${compactionUserPrompt}` }]
+      : [
+          { role: "system", content: compactionSystemPrompt },
+          { role: "user", content: compactionUserPrompt },
+        ];
     const summaryController = new AbortController();
     const onExternalAbort = (): void => summaryController.abort();
     if (signal) {
@@ -421,13 +460,16 @@ export async function compactMessages(
     let interrupted = false;
     try {
       const result = await streamChat({
-        config: summaryConfig,
-        messages: [
-          { role: "system", content: compactionSystemPrompt },
-          { role: "user", content: compactionUserPrompt },
-        ],
-        tools: [],
+        // The live config object itself: the replay-degrade ladder and the
+        // pinned reasoning-field name are remembered per config object, and
+        // the notes request has to send the wire shape the parked conversation
+        // was built with.
+        config,
+        messages: notesRequest,
+        tools: ride ? rideTools : [],
         chatMode,
+        thinkingLevel: "none",
+        maxReasoningChars: SUMMARY_REASONING_CHARS,
         signal: summaryController.signal,
       });
 
@@ -511,6 +553,7 @@ export async function compactNow(st: AppState): Promise<void> {
   const { info, chatNote } = await import("../main");
   const sessions = await import("../sessions");
   const { drawNow } = await import("../render");
+  const { allToolDefinitions } = await import("../menu");
   if (st.compacting) {
     info("Compaction is already in progress.");
     return;
@@ -541,6 +584,9 @@ export async function compactNow(st: AppState): Promise<void> {
       st.persona ?? undefined,
       surface?.compaction?.(st, config),
       controller.signal,
+      // The live tool set, so the notes request is the same conversation to the
+      // engine instead of a new one (see compactMessages).
+      { tools: allToolDefinitions(st.mode, st.cucodeMode) },
     );
     st.messages = outcome.messages;
     st.enginePrompt = undefined;
@@ -749,6 +795,12 @@ const compactionFields: MenuField[] = [
 ];
 
 export function activate(ctx: PluginContext): void {
+  ctx.registerConfigSchemas([
+    { key: "compactTriggerPercent", kind: "number", default: 80, min: 1, max: 100, integer: true, env: "CUCODE_COMPACT_TRIGGER_PERCENT" },
+    { key: "compactKeepTokens", kind: "number", default: 8_192, min: 0, integer: true, env: "CUCODE_COMPACT_KEEP_TOKENS" },
+    { key: "compactInstructions", kind: "string", default: "Keep the current task direction, decisions, file paths, commands, and important facts. Drop redundant chatter and repeated tool output.", env: "CUCODE_COMPACT_INSTRUCTIONS" },
+    { key: "compactShowSummary", kind: "boolean", default: true, env: "CUCODE_COMPACT_SHOW_SUMMARY" },
+  ]);
   ctx.registerCompaction(compactionContribution);
   ctx.registerCommand({
     name: "compact",

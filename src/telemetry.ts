@@ -9,24 +9,24 @@ import { state, tabs } from "./sessions";
 import type { AppState } from "./main";
 import { config, info, startModelDetection } from "./main";
 import { drawNow, requestRender } from "./render";
-import { appVersion, fetchLatestRelease, isNewer } from "./about";
 import { estimateContextTokens, type ProviderTimings } from "./api";
 import { saveConfig } from "./config";
 import {
   detectContextSize,
   detectThinkingCapabilities,
   type ThinkingCapabilities,
-} from "./provider";
+} from "./plugins/providerCapability";
 import {
   delegationMode as providerDelegationMode,
   detectBatchCapability,
   workerBudget,
   type BatchCapability,
   type DelegationMode,
-} from "./capacity";
+} from "./plugins/capacity";
 import { debugCall } from "./debug";
-import { sessionAverage } from "./speedworker";
+import { sessionAverage } from "./plugins/speedworker";
 import { Worker } from "node:worker_threads";
+import { pluginProviderCapability, startPluginWorkers } from "./surfaces";
 
 export let speedWorker: Worker | null = null;
 
@@ -46,9 +46,10 @@ let speedTarget: AppState | null = null;
 let lastSpeedTarget: AppState | null = null;
 
 export function startSpeedWorker(): void {
+  if (config.pluginStates?.["speed-status"] === false) return;
   if (speedWorker || speedWorkerBroken) return;
   try {
-    const worker = new Worker(new URL("./speedworker.ts", import.meta.url));
+    const worker = new Worker(new URL("./plugins/speedworker.ts", import.meta.url));
     worker.on("message", (update: { speed: number; realtime: number; final: boolean }) => {
       // Final values still apply after the turn ends: the worker's closing
       // update is processed after the turn's `finally` block cleared
@@ -221,25 +222,6 @@ export function foldRequestSpeed(
   st.inferMsTotal += decodeMs;
   st.speedSession = sessionAverage(st.genTokensTotal, st.inferMsTotal, 0, 0);
 }
-export let updateCheck: { status: "checking" | "current" | "newer" | "none" | "failed" } = {
-  status: "checking",
-};
-let updateLatest = "";
-
-export function updateText(): string {
-  switch (updateCheck.status) {
-    case "checking":
-      return "checking GitHub…";
-    case "current":
-      return `up to date (v${updateLatest || appVersion()})`;
-    case "newer":
-      return `NEW v${updateLatest} (you have v${appVersion()})`;
-    case "none":
-      return "no releases published yet";
-    case "failed":
-      return "check failed (offline?)";
-  }
-}
 export async function startContextDetection(): Promise<void> {
   const probedUrl = config.providerUrl;
   // Adopt the served model first so batch/thinking probes name the model the
@@ -302,9 +284,13 @@ export function delegationSlots(): number {
 export async function startBatchDetection(): Promise<void> {
   const probedUrl = config.providerUrl;
   const probedModel = config.model.trim();
-  const cap = await detectBatchCapability(probedUrl, probedModel);
+  const contributed = await pluginProviderCapability(config);
+  const cap = contributed === undefined
+    ? await detectBatchCapability(probedUrl, probedModel)
+    : contributed ?? { parallel: 0, parked: 0, method: "unknown" as const };
   if (config.providerUrl !== probedUrl) return;
   batchCapability = cap;
+  await startPluginWorkers({ state, config, cwd: process.cwd() });
   const changed =
     cap.parallel !== config.providerParallel || cap.parked !== config.providerParked ||
     cap.method !== config.providerBatchMethod;
@@ -385,26 +371,6 @@ export function startDeferredStartupDetection(force = false): Promise<void> {
     .then(() => startThinkingDetection())
     .then(() => undefined);
   return startupDetectionPromise;
-}
-
-export function startUpdateCheck(): void {
-  updateCheck = { status: "checking" };
-  void fetchLatestRelease().then((result) => {
-    if (result.status === "none") {
-      // Reachable but nothing published: a fact, not a failure.
-      updateCheck = { status: "none" };
-    } else if (result.status === "error") {
-      updateCheck = { status: "failed" };
-    } else {
-      updateLatest = result.tag.replace(/^v/, "");
-      updateCheck = { status: isNewer(updateLatest, appVersion()) ? "newer" : "current" };
-    }
-    // A menu left open while the answer arrives shows it right away.
-    const about = state.menu?.groups.find((g) => g.name === "About");
-    const field = about?.fields.find((f) => f.label === "Updates");
-    if (field) field.value = updateText();
-    if (state.menu) drawNow();
-  });
 }
 
 

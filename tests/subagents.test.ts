@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { loadConfig, type Config } from "../src/config";
 import { runSubagent, subagentBudget, subagentLoad, SUBAGENT_TOOLS } from "../src/subagents";
 import { enabledToolDefinitions, runTool } from "../src/tools";
+import { pluginToolDefinitions } from "../src/surfaces";
+import { ensureBuiltinPluginsActivated } from "../src/plugins";
+
+ensureBuiltinPluginsActivated();
 
 const encoder = new TextEncoder();
 
@@ -236,8 +240,14 @@ describe("subagents", () => {
 
   test("three slots offer two workers, and the tool appears with them", async () => {
     expect(subagentBudget(mockConfig(1, 4))).toBe(3);
-    const names = (parallel: number) =>
-      enabledToolDefinitions(mockConfig(1, parallel)).map((tool) => tool.function.name);
+    const names = (parallel: number): string[] => {
+      const config = mockConfig(1, parallel);
+      return [
+        ...enabledToolDefinitions(config).map((tool) => tool.function.name),
+        ...pluginToolDefinitions("code", { config, cwd: "/tmp", mode: "build", cucodeMode: "code" })
+          .map((tool) => tool.function.name),
+      ];
+    };
     expect(names(1)).not.toContain("subagent");
     expect(names(2)).toContain("subagent");
     // A worker never gets a write tool, whatever the slot count.

@@ -9,111 +9,21 @@ import { invokePluginHook, pluginCommandsFor, pluginCompaction, surfaceFor } fro
 import { pluginInfos, pluginListText, reloadPlugins } from "./plugins";
 import { normalizeCucodeMode } from "./mode";
 import { CHAT_SLASH_COMMANDS, SLASH_COMMANDS } from "./helptext";
-import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaMemoryScope, normalizePersonaName, personaMemoryScope, setPersonaMemoryScope, updatePersonaSoul, type PersonaMemoryScope } from "./personas";
+import { ARCHETYPES, archetypeById, createPersona, getPersona, listPersonas, normalizeArchetype, normalizePersonaMemoryScope, normalizePersonaName, personaMemoryScope, setPersonaMemoryScope, updatePersonaSoul, type PersonaMemoryScope } from "./plugins/personaProfiles";
 import { estimateContextTokens, systemMessage } from "./api";
 import { existsSync } from "node:fs";
-import { CONFIG_FILE, configFileProblem, loadConfig, mcpToolEnabled, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
+import { CONFIG_FILE, configFileProblem, loadConfig, projectConfigFile, saveConfig, settingsFileFor, toolEnabled } from "./config";
 import { BUILTIN_TOOL_NAMES, TOOL_DEFINITIONS } from "./tools";
-import { ACTION_LOG_FILE, DEBUG_CHANNELS, DEBUG_FILE, DebugChannel, actionLines, clearActionLog, clearDebugLog, debugCall, debugLines } from "./debug";
-import { McpServerConfig, mcpToolName } from "./mcp";
 import { MEMORY_DB_PATH, MEMORY_KINDS, MEMORY_MD_PATH, activeMemories, activeStore, addMemory, countMemories, deleteMemory, getMemory, inactiveMemories, listMemories, memoryEvents, memoryIndexReport, memoryPaths, memoryReview, memorySchemaVersion, memoryStats, noteMemory, parseMemoryArgs, renderMemoryBlock, searchMemories, setMemorySource, setPinned, setStale, syncMemoryMd, updateMemory } from "./memory";
-import { allToolDefinitions, closeMcpOne, connectMcpOne, mcpConns, mcpStatusLine, openMemoryManager, openMenu } from "./menu";
-import { applyProfile, listProfiles, profileById, profileForModel, profileProblems, reloadProfiles } from "./modelProfiles";
-import { chooseCucodeMode, openJumpPopup, openModelPopup, openPersonaPick, openUndoPopup, performUndo, refreshModelPopup, resumeSession, setFileIndex } from "./pickers";
-import { listProviderModels } from "./provider";
-import {
-  PROVIDER_PROFILE_KINDS,
-  clearProviderSelection,
-  providerId,
-  providerProfileKindLabel,
-  reconcileProviderSelection,
-  selectProviderProfile,
-  type ProviderProfile,
-  type ProviderProfileKind,
-} from "./providerProfiles";
+import { allToolDefinitions, openMemoryManager, openMenu } from "./menu";
+import { chooseCucodeMode, openJumpPopup, openPersonaPick, resumeSession, setFileIndex } from "./pickers";
+import { clearProviderSelection } from "./providerProfiles";
 import { bumpTranscript, addEntry, drawNow, rows } from "./render";
-import { discoverSkills, loadSkill } from "./skills";
 import { clearSessionEntries, readAllSessions, sessionFilePath, sessionLogLines, sessionLogPath, sessionsForMode } from "./session";
 import { startDeferredStartupDetection, thinkingAllowedValues, thinkingCapabilities } from "./telemetry";
 import { displayWidth, setAmbiguousWide, stripControls } from "./text";
-import { undoHistory } from "./undo";
-import { applyMouseCapture, config, info, quit, setConfig, startModelDetection } from "./main";
+import { applyMouseCapture, config, info, quit, setConfig, type AppState } from "./main";
 
-
-const PROVIDER_USAGE =
-  "Usage: /provider [list] · /provider use <profile> [server] [model] · " +
-  "/provider add <id> <local|custom|other> [url] [model] · /provider remove <profile>\n" +
-  "/provider server add <profile> <server> <url> [apiKey|-] [model,model] · " +
-  "/provider server remove <profile> <server>\n" +
-  "/provider model add <profile> <server> <model> · /provider model remove <profile> <server> <model>";
-
-/** Persist profile edits and keep the active connection pointed at a real entry. */
-function persistProviderProfiles(): void {
-  reconcileProviderSelection(config);
-  if (config.activeProviderProfile) {
-    const profile = config.providerProfiles.find((candidate) => candidate.id === config.activeProviderProfile);
-    const server = profile?.servers.find((candidate) => candidate.id === config.activeProviderServer)
-      ?? profile?.servers[0];
-    const model = server?.models.includes(config.model) ? config.model : undefined;
-    const error = selectProviderProfile(
-      config,
-      config.activeProviderProfile,
-      server?.id,
-      model,
-    );
-    if (error) clearProviderSelection(config);
-  }
-  saveConfig(config);
-}
-
-/** Load a skill into the active conversation for the next model turn. */
-function runSkillCommand(name: string): void {
-  if (!name) {
-    info("Usage: /skill:<name>  load a skill; Tab after the colon completes names.");
-    return;
-  }
-  if (!config.skillsEnabled) {
-    info("Skills are switched off (config menu, Skills tab: Skills index off); no skill was loaded.");
-    return;
-  }
-
-  const cwd = process.cwd();
-  const skill = discoverSkills(config, cwd).find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
-  if (!skill || skill.state === "disabled") {
-    info(loadSkill(name, config, cwd));
-    return;
-  }
-
-  let loaded: string;
-  try {
-    loaded = loadSkill(name, config, cwd);
-  } catch (error) {
-    info(`Could not load skill "${name}": ${(error as Error).message}`);
-    return;
-  }
-
-  // A slash command is a user action, so the loaded instructions ride as a
-  // user message rather than a synthetic tool call. The next prompt therefore
-  // carries the full skill body, just as a skill tool result would.
-  const text = `[skill "${skill.name}" loaded by /skill:]\n${loaded}`;
-  addEntry(
-    {
-      kind: "tool",
-      text,
-      fileRead: true,
-      toolName: "skill",
-      filePath: skill.path,
-      collapsed: true,
-    },
-    state,
-  );
-  state.messages.push({ role: "user", content: text });
-  state.tokensUsed = estimateContextTokens(state.messages);
-  logAction("skill_loaded", { name: skill.name, path: skill.path });
-  saveCurrentSession();
-  info(`Loaded skill "${skill.name}". Send a prompt to use it.`);
-  drawNow();
-}
 
 function currentMemoryPersona(): string {
   const surface = surfaceFor(state.cucodeMode);
@@ -293,6 +203,446 @@ const PLUGIN_USAGE =
   "Usage: /plugins [list] · /plugins reload · /plugins enable <id> · /plugins disable <id>\n" +
   "Plugins are managed by id from the config menu's Plugins tab too.";
 
+export function runMemoryCommand(rest: string, state: AppState): void {
+    const memoryPersona = currentMemoryPersona();
+    const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
+    const arg = rest.slice(sub.length).trim();
+    const usage =
+      [
+        "Usage: /memory [command]",
+        "  (none)                summary and paths",
+        "  manage                open the memory manager popup",
+        "  index               what the prompt carries: the index lines and their cost",
+        "  list [kind]           list memories (newest/pinned first)",
+        "  show <id>             show one memory with its history",
+        '  add "<text>" [--kind=note|preference|decision|fact|reference] [--title=] [--tags=a,b]',
+        '                        [--summary=] [--topic=] [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]',
+        '  note <id> "<text>"    append a line to a memory',
+        "  set <id> field=value  edit kind|title|content|tags|source|pinned",
+        "  pin <id> | unpin <id> keep a memory at the top of the injected index",
+        "  del <id>              delete a memory",
+        "  search <text>         search every memory, all kinds",
+        "  stale                 records set aside: expired, marked, or superseded",
+        "  revive <id>           carry a set-aside record again",
+        "  review [days]         active records never retrieved and unchanged for days+",
+        '  replace <id> "<text>"  retire a fact; it stays on disk for audit',
+        "  stats | path | export regenerate MEMORY.md",
+        "  on | off              include memory in the system prompt",
+        "  local | global        coding memory: this folder's db, or the shared one",
+        "  limit <chars>         injection budget",
+      ].join("\n");
+
+    if (sub === "local" || sub === "global") {
+      // Surfaces that own their memory namespace refuse this switch; the
+      // hint says where the store is actually chosen.
+      const surface = surfaceFor(state.cucodeMode);
+      if (surface?.memoryScopeSwitch === false) {
+        info(surface.memoryScopeHint?.(sub) ?? `${surface.label} keeps memory with its own namespace.`);
+        return;
+      }
+      config.memoryScope = sub;
+      saveConfig(config);
+      const store = syncMemoryStore(state);
+      state.memoryBlockIds = null;
+      applySystemPrompt(state, true);
+      saveCurrentSession(state);
+      info(`Coding memory is now ${sub}: ${store.dbPath}`);
+      drawNow();
+      return;
+    }
+
+    if (sub === "manage") {
+      openMemoryManager();
+      return;
+    }
+
+    if (!sub) {
+      const paths = memoryPaths();
+      info(
+        [
+          `memories: ${countMemories(memoryPersona)} (injection: ${config.memoryEnabled ? "on" : "off"}, budget ${config.memoryMaxChars} chars)`,
+          `db:  ${paths.db}`,
+          `md:  ${paths.md} (generated snapshot)`,
+          usage,
+        ].join("\n"),
+      );
+      return;
+    }
+
+    if (sub === "list") {
+      if (arg && arg !== "all" && !(MEMORY_KINDS as readonly string[]).includes(arg)) {
+        info(`Unknown memory kind "${arg}". use: ${MEMORY_KINDS.join("|")}`);
+        return;
+      }
+      const rows = listMemories(arg || undefined, memoryPersona);
+      if (!rows.length) {
+        info(arg ? `No memories of kind "${arg}".` : "No memories yet. Add one with /memory add \"...\".");
+      } else {
+        info(
+          [
+            `${rows.length} memor${rows.length === 1 ? "y" : "ies"}${arg ? ` [${arg}]` : ""}:`,
+            ...rows
+              .slice(0, 30)
+              .map(
+                (r) =>
+                  `  #${String(r.id).padEnd(4)}${r.pinned ? " PIN" : "   "} ${r.kind.padEnd(11)} ${
+                    r.title ? `${r.title}: ` : ""
+                  }${r.content.replace(/\s+/g, " ").slice(0, 100)}`,
+              ),
+            rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
+      }
+      return;
+    }
+
+    if (sub === "search") {
+      if (!arg) {
+        info("Usage: /memory search <text>");
+        return;
+      }
+      const rows = searchMemories(arg, undefined, { persona: memoryPersona });
+      info(
+        rows.length
+          ? [
+              `${rows.length} match(es) for "${arg}":`,
+              ...rows
+                .slice(0, 30)
+                .map(
+                  (r) =>
+                    `  #${String(r.id).padEnd(4)}${r.pinned ? " PIN" : "   "} ${r.kind.padEnd(11)} ${
+                      r.title ? `${r.title}: ` : ""
+                    }${r.content.replace(/\s+/g, " ").slice(0, 100)}`,
+                ),
+            ].join("\n")
+          : `No memories match "${arg}".`,
+      );
+      return;
+    }
+
+    if (sub === "index") {
+      // What the prompt actually pays for memory, in the same terms the
+      // setting is written in: lines, characters, and what did not fit.
+      const chat = surfaceFor(state.cucodeMode)?.chatMode ?? false;
+      const report = memoryIndexReport(config.memoryMaxChars, memoryPersona, chat);
+      info(
+        [
+          `the prompt carries ${report.lines} index line(s), ${report.chars} of ${config.memoryMaxChars} chars; ` +
+            `${activeMemories(memoryPersona).length} of ${countMemories(memoryPersona)} records are active (schema v${memorySchemaVersion()}, ` +
+            `injection ${config.memoryEnabled ? "on" : "off"}).`,
+          "",
+          renderMemoryBlock(config.memoryMaxChars, activeMemories(memoryPersona), chat) ||
+            "(nothing injected: memory is off, the budget is too small, or the store is empty)",
+        ].join("\n"),
+      );
+      return;
+    }
+
+    if (sub === "stale") {
+      const rows = inactiveMemories(memoryPersona);
+      info(
+        rows.length
+          ? [
+              `${rows.length} record(s) set aside - on disk, not in the prompt:`,
+              ...rows
+                .slice(0, 30)
+                .map(
+                  (r) =>
+                    `  #${String(r.id).padEnd(4)} ${r.kind.padEnd(11)} ${(r.summary || r.content).replace(/\s+/g, " ").slice(0, 90)}`,
+                ),
+              rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
+              "  /memory revive <id> carries one again",
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : "Nothing set aside: no expired, marked or superseded records.",
+      );
+      return;
+    }
+
+    if (sub === "revive") {
+      const id = Number(arg);
+      if (!Number.isInteger(id) || id <= 0) {
+        info("Usage: /memory revive <id>");
+        return;
+      }
+      try {
+        const revived = setStale(id, false);
+        memoryChanged("revive", { id });
+        const today = new Date().toISOString().slice(0, 10);
+        info(
+          revived.valid_until && revived.valid_until < today
+            ? `Memory #${id} is no longer marked stale, but its date (${revived.valid_until}) has passed: clear the date too and it is carried again.`
+            : `Memory #${id} is carried again.`,
+        );
+      } catch (error) {
+        info(`memory: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (sub === "replace") {
+      const match = /^(\d+)\s+([\s\S]+)$/.exec(arg);
+      if (!match) {
+        info('Usage: /memory replace <id> "<new text>"');
+        return;
+      }
+      const oldId = Number(match[1]);
+      const previous = getMemory(oldId);
+      if (!previous) {
+        info(`No memory #${oldId}.`);
+        return;
+      }
+      try {
+        const parsed = parseMemoryArgs(match[2]);
+        const saved = addMemory({
+          content: parsed.text,
+          kind: parsed.flags.kind ?? previous.kind,
+          title: parsed.flags.title ?? previous.title,
+          tags: parsed.flags.tags ?? previous.tags,
+          source: parsed.flags.source ?? previous.source,
+          persona: memoryPersona || previous.persona,
+          pin: previous.pinned === 1 || parsed.pin,
+          replaces: oldId,
+        });
+        memoryChanged("replace", { id: saved.id, replaces: oldId });
+        info(`Memory #${oldId} replaced by #${saved.id}; #${oldId} stays on disk for audit.`);
+      } catch (error) {
+        info(`memory: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (sub === "show") {
+      const id = Number(arg);
+      if (!Number.isInteger(id) || id <= 0) {
+        info("Usage: /memory show <id>");
+        return;
+      }
+      const found = getMemory(id);
+      if (!found) {
+        info(`No memory #${id}.`);
+        return;
+      }
+      const events = memoryEvents(id);
+      info(
+        [
+          `#${found.id}  [${found.kind}]${found.pinned ? "  pinned" : ""}${found.stale ? "  stale" : ""}${found.replaced_by ? `  replaced by #${found.replaced_by}` : ""}`,
+          found.title ? `title  : ${found.title}` : "",
+          `index  : ${found.summary || "(derived at render time)"}`,
+          `content: ${found.content}`,
+          found.topic ? `topic  : ${found.topic}` : "",
+          found.tags ? `tags   : ${found.tags}` : "",
+          found.source ? `source : ${found.source}` : "",
+          `created: ${found.created}   updated: ${found.updated}`,
+          `${found.valid_until ? `valid until ${found.valid_until}   ` : ""}retrieved ${found.hits}×${found.last_hit ? ` (last ${found.last_hit})` : ""}`,
+          events.length ? "history:" : "",
+          ...events.map((e) => `  ${e.at}  ${e.what}`),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+      return;
+    }
+
+    if (sub === "add") {
+      const parsed = parseMemoryArgs(arg);
+      if (!parsed.text.trim()) {
+        info('Usage: /memory add "<text>" [--kind=...] [--title=...] [--tags=a,b] [--summary=] [--topic=] [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]');
+        return;
+      }
+      try {
+        const replaces = Number(parsed.flags.replaces ?? 0);
+        const saved = addMemory({
+          content: parsed.text,
+          kind: parsed.flags.kind,
+          title: parsed.flags.title,
+          tags: parsed.flags.tags,
+          source: parsed.flags.source ?? (memoryPersona || undefined),
+          persona: memoryPersona,
+          pin: parsed.pin,
+          summary: parsed.flags.summary,
+          topic: parsed.flags.topic,
+          validUntil: parsed.flags.valid_until ?? "",
+          replaces: Number.isInteger(replaces) && replaces > 0 ? replaces : undefined,
+        });
+        memoryChanged("add", { id: saved.id, kind: saved.kind });
+        // Keep it out of the frozen block; land the notice at the end of
+        // the chat so the model still sees it on the next request.
+        memorySavedThisSession(state, saved);
+        info(
+          `${saved.created !== saved.updated ? "Merged into" : "Saved"} memory #${saved.id} [${saved.kind}]` +
+            `${saved.pinned ? " pinned" : ""}: ${saved.summary}`,
+        );
+      } catch (error) {
+        info(`memory: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (sub === "note") {
+      const id = Number((arg.split(/\s+/)[0] ?? "").trim());
+      const text = arg.slice(String(arg.split(/\s+/)[0] ?? "").length).trim();
+      if (!Number.isInteger(id) || id <= 0 || !text) {
+        info('Usage: /memory note <id> "<text>"');
+        return;
+      }
+      try {
+        noteMemory(id, parseMemoryArgs(text).text || text);
+        memoryChanged("note", { id });
+        info(`Noted #${id}.`);
+      } catch (error) {
+        info(`memory: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (sub === "set") {
+      const parts = arg.split(/\s+/);
+      const id = Number(parts[0] ?? "");
+      const patch: Record<string, unknown> = {};
+      for (const token of parts.slice(1)) {
+        const eq = token.indexOf("=");
+        if (eq < 0) {
+          info(`memory: bad arg "${token}" (want field=value)`);
+          return;
+        }
+        const field = token.slice(0, eq).replace(/-/g, "_");
+        if (!["kind", "title", "content", "tags", "source", "pinned"].includes(field)) {
+          info(`memory: bad field "${field}". use: kind, title, content, tags, source, pinned`);
+          return;
+        }
+        const value = token.slice(eq + 1);
+        patch[field] = field === "pinned" ? /^(1|true|yes|on)$/i.test(value) : value;
+      }
+      if (!Number.isInteger(id) || id <= 0 || !Object.keys(patch).length) {
+        info("Usage: /memory set <id> field=value ...");
+        return;
+      }
+      try {
+        updateMemory(id, patch as never);
+        memoryChanged("set", { id, fields: Object.keys(patch) });
+        info(`Updated #${id}.`);
+      } catch (error) {
+        info(`memory: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (sub === "pin" || sub === "unpin") {
+      const id = Number(arg);
+      if (!Number.isInteger(id) || id <= 0) {
+        info(`Usage: /memory ${sub} <id>`);
+        return;
+      }
+      try {
+        setPinned(id, sub === "pin");
+        memoryChanged(sub, { id });
+        info(`${sub === "pin" ? "Pinned" : "Unpinned"} #${id}.`);
+      } catch (error) {
+        info(`memory: ${(error as Error).message}`);
+      }
+      return;
+    }
+
+    if (sub === "del" || sub === "rm") {
+      const id = Number(arg);
+      if (!Number.isInteger(id) || id <= 0) {
+        info("Usage: /memory del <id>");
+        return;
+      }
+      if (!deleteMemory(id)) {
+        info(`No memory #${id}.`);
+        return;
+      }
+      memoryChanged("del", { id });
+      info(`Deleted memory #${id}.`);
+      return;
+    }
+
+    if (sub === "stats") {
+      const s = memoryStats(memoryPersona);
+      info(
+        [
+          `memories: ${s.total}  pinned: ${s.pinned}  active: ${s.active}`,
+          ...Object.entries(s.byKind).map(([kind, n]) => `  ${kind.padEnd(11)} ${n}`),
+          `retrieved: ${s.hits} hit(s)  never retrieved: ${s.neverRetrieved}`,
+          ...Object.entries(s.topics).map(([topic, n]) => `  topic ${topic.padEnd(18)} ${n}`),
+          `last change: ${s.updated || "(never)"}`,
+          `injection: ${config.memoryEnabled ? "on" : "off"} (budget ${config.memoryMaxChars} chars)`,
+          `db: ${MEMORY_DB_PATH}`,
+          `md: ${MEMORY_MD_PATH}`,
+        ].join("\n"),
+      );
+      return;
+    }
+
+    if (sub === "review") {
+      const days = Number(arg) > 0 ? Number(arg) : 90;
+      const rows = memoryReview(days, memoryPersona);
+      info(
+        rows.length
+          ? [
+            `${rows.length} active record(s) never retrieved and unchanged for ${days}+ days:`,
+            ...rows
+              .slice(0, 30)
+              .map(
+                (r) =>
+                  `  #${String(r.id).padEnd(4)} ${r.kind.padEnd(11)} ${(r.summary || r.content).replace(/\s+/g, " ").slice(0, 90)}`,
+              ),
+            rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
+            "  /memory stale <id> sets one aside, /memory del <id> removes it",
+          ]
+            .filter(Boolean)
+            .join("\n")
+          : `No active record has gone unretrieved for ${days}+ days.`,
+      );
+      return;
+    }
+
+    if (sub === "path") {
+      const paths = memoryPaths();
+      info(`Memory db:  ${paths.db}\nMemory md:  ${paths.md} (generated, do not hand-edit)`);
+      return;
+    }
+
+    if (sub === "export" || sub === "sync") {
+      syncMemoryMd();
+      logAction("memory_export", { md: MEMORY_MD_PATH });
+      info(`Regenerated ${MEMORY_MD_PATH} from ${MEMORY_DB_PATH}.`);
+      return;
+    }
+
+    if (sub === "on" || sub === "off") {
+      config.memoryEnabled = sub === "on";
+      saveConfig(config);
+      applySystemPrompt(state, true);
+      saveCurrentSession();
+      logAction("memory_toggle", { enabled: config.memoryEnabled });
+      info(`Cross-session memory injection ${sub === "on" ? "enabled" : "disabled"}.`);
+      return;
+    }
+
+    if (sub === "limit") {
+      const n = parseNonNegativeInt(arg);
+      if (n === null) {
+        info(`Current memory injection budget: ${config.memoryMaxChars} characters.`);
+      } else {
+        config.memoryMaxChars = n;
+        saveConfig(config);
+        applySystemPrompt(state, true);
+        saveCurrentSession();
+        info(`Memory injection budget set to ${n} characters.`);
+      }
+      return;
+    }
+
+    info(usage);
+    return;
+}
+
 export function handleSlash(line: string): void {
   const body = line.slice(1);
   const command = body.split(/\s+/)[0] ?? "";
@@ -308,22 +658,18 @@ export function handleSlash(line: string): void {
     const name = colon[1].toLowerCase();
     const pluginCommand = pluginCommands.find((candidate) => candidate.name.toLowerCase() === name);
     if (pluginCommand) {
-      const handled = pluginCommand.handler(":" + colon[2], state);
+      const handled = pluginCommand.handler(":" + colon[2], state, { config, cwd: process.cwd(), state });
       if (handled) return;
     }
     if (name === "nick") {
       handlePersonaNick(colon[2].trim());
       return;
     }
-    if (name === "skill" && state.cucodeMode === "code") {
-      runSkillCommand(colon[2].trim());
-      return;
-    }
   }
   const lower = command.toLowerCase();
   const pluginCommand = pluginCommands.find((candidate) => candidate.name.toLowerCase() === lower);
   if (pluginCommand) {
-    const handled = pluginCommand.handler(rest, state);
+    const handled = pluginCommand.handler(rest, state, { config, cwd: process.cwd(), state });
     if (handled) return;
   }
   if (!allowed.has(lower)) {
@@ -344,17 +690,11 @@ export function handleSlash(line: string): void {
         "  /clear             reset the conversation",
         "  /config            open the config menu (same as ESC)",
         "  /reload            reload config and settings from disk/environment",
-        "  /model [name]      pick a saved provider/model, or set a model directly",
-        "  /profile [args]    list the model-family profile files, apply one by id ('none'/'auto'/'reload')",
-        "  /provider [args]   manage saved provider profiles, servers and models",
-        "  /models            list the models the provider exposes",
-        "  /mcp [add|remove|on|off|reconnect]  manage MCP tool-server connections",
         "  /plugins [list|reload|enable <id>|disable <id>]  list or toggle installed plugins",
         "  /url <url>         set the provider base URL",
         "  /key <key|clear>   set or clear the API key",
         "  /shell <bash|pwsh> set the tool shell",
         "  /maxctx <n>        set the maximum context size",
-        "  /stats             session stats popup (speed, cache hits)",
         "  /reasoning include|exclude  include or exclude reasoning in context",
         "  /think show|hide    show or hide reasoning in the transcript",
         "  /thinking [level]  show or set provider thinking level (auto, none, detected levels); Tab opens the level browser",
@@ -369,7 +709,6 @@ export function handleSlash(line: string): void {
         "  /outside [status|strict|allow|forget]",
         "                    writes outside the workspace ask; show or change that",
         "  /retries <n>       provider retry count",
-        "  /undo [n]        no n: pick a point to rewind to (f forks there); n: roll back n turns",
         "  /jump            pick a user message and jump to it in the transcript",
         "  /queue [recover|clear]  show, recover, or clear queued messages",
         "  /sessions           list saved sessions",
@@ -377,19 +716,14 @@ export function handleSlash(line: string): void {
         "  /new [name]         open a new session tab (others stay open)",
         "  /save               save the current session",
         "  /session [show|name <name>|log [n]]  inspect, rename, or log current session",
-        "  /actions [show|path|clear]  show, locate, or clear the action log",
-        "  /memory [list|show|add|note|set|pin|unpin|del|search|stats|path|export|on|off|limit]",
-        "                    cross-session memory (sqlite + generated MEMORY.md)",
-        "  /debug [show|on|off|channels <list>|channel <name> on|off|clear]  debug channel logging",
         "  /guard             show guard settings",
         "  /system <text>     set the system prompt",
         "  /status            show current settings",
         "  /tools             list tools",
-        "  /skill:<name>      load a skill into this conversation (Tab completes names)",
         "",
         "Use @path (or @\"path with spaces\") to attach a file to the prompt.",
         "@ opens a file-match popup; Up/Down choose, Enter inserts+sends, Tab inserts, Esc closes.",
-        "Tab completes the current / command; repeated Tabs cycle matches; after /skill: it cycles skill names.",
+        "Tab completes the current / command; repeated Tabs cycle matches; colon commands use completion providers.",
         "Tabs: the header lists open sessions and shell subtasks (labelled by task); click a session tab to switch, click a subtask tab to read its output pane (Esc or a session tab closes it), click × to close (kills a running subtask).",
         "Backspace deletes left of the cursor; Delete deletes right of the cursor.",
         "Keys: ESC config · ESC ESC interrupt stream · Enter send/queue · Shift+Enter newline · ←/→ cursor · Ctrl+←/→ words · ↑/↓ history · PgUp/PgDn scroll · Home/End top/bottom · mouse wheel scroll · LMB drag selects, RMB copies (click or drag) · Ctrl-R recover queued · Ctrl-C interrupt/quit · Ctrl-D quit · next-steps popup: click / ↑↓ / Enter / Esc",
@@ -443,44 +777,6 @@ export function handleSlash(line: string): void {
       });
       info("Conversation cleared.");
       return;
-
-    case "undo": {
-      // Roll the conversation back n prompt turns (default 1): transcript and
-      // wire history rewind, the prompt lands back in the input box ready to
-      // edit and resend, and the .entries log is trimmed to match so
-      // scrollback cannot resurrect undone turns.
-      if (state.compacting) {
-        info("Cannot undo mid-compaction; wait for it to finish.");
-        return;
-      }
-      if (state.streaming) {
-        info("Cannot undo while the model is answering; press Esc first.");
-        return;
-      }
-      const wanted = rest.trim() === "" ? 1 : parsePositiveInt(rest.trim()) ?? 0;
-      if (rest.trim() !== "" && wanted < 1) {
-        info("Usage: /undo [n], n a positive integer (default 1).");
-        return;
-      }
-      const history = undoHistory(state.entries, state.messages);
-      if (history.length === 0) {
-        info("Nothing to undo: this conversation has no prompt turns.");
-        return;
-      }
-      // A bare /undo opens the history picker: pick the point to cut at,
-      // Enter rewinds this chat, f forks a branch there instead.
-      if (rest.trim() === "") {
-        openUndoPopup();
-        return;
-      }
-      if (wanted > history.length) {
-        info(`Cannot undo ${wanted} turns: this conversation has ${history.length}.`);
-        return;
-      }
-      // pagedBase is untouched: the log and the window lost the same tail.
-      performUndo(history[history.length - wanted], wanted);
-      return;
-    }
 
     case "jump":
       if (rest) {
@@ -572,382 +868,6 @@ export function handleSlash(line: string): void {
         return;
       }
       info(PLUGIN_USAGE);
-      return;
-    }
-
-    case "model":
-      if (!rest) {
-        // No argument: choose any saved provider/server/model. Keep the old
-        // provider probe, then refresh the picker if it adopts a served id.
-        info(`Current model: ${config.model}`);
-        openModelPopup();
-        void startModelDetection(true).then((name) => {
-          if (!name) {
-            info("Provider did not report a model; keeping the current one.");
-            return;
-          }
-          if (state.modelPopup) refreshModelPopup();
-        });
-        void startDeferredStartupDetection(true);
-      } else {
-        clearProviderSelection(config);
-        config.model = rest;
-        const profile = profileForModel(rest);
-        if (applyProfile(config, profile)) {
-          applySystemPrompt(state, true);
-          info(profile ? `Model profile "${profile.id}" applied.` : "Model profile cleared (no profile matches this model).");
-        }
-        saveConfig(config);
-        info(`Model set to ${config.model}`);
-        void startDeferredStartupDetection(true);
-      }
-      return;
-
-    case "provider": {
-      const parts = rest.split(/\s+/).filter(Boolean);
-      const sub = (parts[0] ?? "").toLowerCase();
-      if (!sub || sub === "list") {
-        if (!config.providerProfiles.length) {
-          info("No provider profiles. Use /provider add <id> <local|custom|other>.");
-          return;
-        }
-        const lines = config.providerProfiles.map((profile) => {
-          const marker = profile.id === config.activeProviderProfile ? "*" : " ";
-          const servers = profile.servers.length
-            ? profile.servers.map((server) =>
-                `    ${server.id}  ${server.url}  models: ${server.models.join(", ") || "(none)"}`)
-              .join("\n")
-            : "    (no servers)";
-          return `${marker} ${profile.id} [${providerProfileKindLabel(profile.kind)}] ${profile.name}\n${servers}`;
-        });
-        info(lines.join("\n"));
-        return;
-      }
-      if (sub === "use") {
-        const profileId = providerId(parts[1] ?? "");
-        if (!profileId) {
-          info(PROVIDER_USAGE);
-          return;
-        }
-        const serverId = parts[2] ? providerId(parts[2]) : undefined;
-        const error = selectProviderProfile(config, profileId, serverId, parts[3]);
-        if (error) {
-          info(error);
-          return;
-        }
-        persistProviderProfiles();
-        applySystemPrompt(state, true);
-        void startDeferredStartupDetection(true);
-        const profile = config.providerProfiles.find((candidate) => candidate.id === config.activeProviderProfile);
-        info(profile
-          ? `Provider profile "${profile.name}" active: ${config.providerUrl} · ${config.model}`
-          : "Manual provider connection selected.");
-        return;
-      }
-      if (sub === "add") {
-        const id = providerId(parts[1] ?? "");
-        const kind = (parts[2] ?? "other").toLowerCase() as ProviderProfileKind;
-        const url = parts[3] ?? "";
-        const model = parts[4] ?? "";
-        if (!id || !PROVIDER_PROFILE_KINDS.includes(kind) || Boolean(url) !== Boolean(model)) {
-          info(PROVIDER_USAGE);
-          return;
-        }
-        if (id === "manual") {
-          info('Provider profile id "manual" is reserved for a manually edited connection.');
-          return;
-        }
-        if (config.providerProfiles.some((profile) => profile.id === id)) {
-          info(`Provider profile "${id}" already exists.`);
-          return;
-        }
-        const profile: ProviderProfile = { id, name: id, kind, servers: [] };
-        if (url && model) {
-          profile.servers.push({ id: "default", name: "Default", url, apiKey: "", models: [model] });
-        }
-        config.providerProfiles.push(profile);
-        persistProviderProfiles();
-        info(`Provider profile "${id}" created (${providerProfileKindLabel(kind)}).`);
-        return;
-      }
-      if (sub === "remove") {
-        const id = providerId(parts[1] ?? "");
-        const index = config.providerProfiles.findIndex((profile) => profile.id === id);
-        if (index < 0) {
-          info(`No provider profile "${id}".`);
-          return;
-        }
-        config.providerProfiles.splice(index, 1);
-        persistProviderProfiles();
-        info(`Provider profile "${id}" removed.`);
-        return;
-      }
-      if (sub === "server" && (parts[1] === "add" || parts[1] === "remove")) {
-        const action = parts[1];
-        const profile = config.providerProfiles.find((candidate) => candidate.id === providerId(parts[2] ?? ""));
-        const serverId = providerId(parts[3] ?? "");
-        if (!profile || !serverId) {
-          info(PROVIDER_USAGE);
-          return;
-        }
-        if (action === "remove") {
-          const index = profile.servers.findIndex((server) => server.id === serverId);
-          if (index < 0) {
-            info(`No server "${serverId}" in provider profile "${profile.id}".`);
-            return;
-          }
-          profile.servers.splice(index, 1);
-        } else {
-          const url = parts[4] ?? "";
-          const apiKey = parts[5] === "-" ? "" : parts[5] ?? "";
-          const models = [...new Set((parts[6] ?? "").split(",").map((model) => model.trim()).filter(Boolean))];
-          if (!url) {
-            info(PROVIDER_USAGE);
-            return;
-          }
-          if (profile.servers.some((server) => server.id === serverId)) {
-            info(`Server "${serverId}" already exists in provider profile "${profile.id}".`);
-            return;
-          }
-          profile.servers.push({ id: serverId, name: serverId, url, apiKey, models });
-        }
-        persistProviderProfiles();
-        info(`Provider server "${serverId}" ${action === "add" ? "added to" : "removed from"} "${profile.id}".`);
-        return;
-      }
-      if (sub === "model" && (parts[1] === "add" || parts[1] === "remove")) {
-        const action = parts[1];
-        const profile = config.providerProfiles.find((candidate) => candidate.id === providerId(parts[2] ?? ""));
-        const server = profile?.servers.find((candidate) => candidate.id === providerId(parts[3] ?? ""));
-        const model = parts[4] ?? "";
-        if (!profile || !server || !model) {
-          info(PROVIDER_USAGE);
-          return;
-        }
-        if (action === "add") {
-          if (!server.models.includes(model)) server.models.push(model);
-        } else {
-          if (!server.models.includes(model)) {
-            info(`Model "${model}" is not saved on server "${server.id}".`);
-            return;
-          }
-          server.models = server.models.filter((candidate) => candidate !== model);
-        }
-        persistProviderProfiles();
-        info(`Model "${model}" ${action === "add" ? "added to" : "removed from"} ${profile.id}/${server.id}.`);
-        return;
-      }
-      info(PROVIDER_USAGE);
-      return;
-    }
-
-    case "profile": {
-      const word = rest.toLowerCase();
-      if (!rest) {
-        for (const line of listProfiles(config.modelProfileId)) info(line);
-        const guess = profileForModel(config.model);
-        const active =
-          config.modelProfileId === ""
-            ? 'none (auto-binding armed: a matching model is bound at startup)'
-            : config.modelProfileId === "none"
-              ? `none (opted out${guess ? `; this model would match "${guess.id}"` : ""} - "/profile auto" re-arms)`
-              : config.modelProfileId;
-        info(`Active: ${active}; current model matches ${guess ? `profile "${guess.id}"` : "no profile"}.`);
-        // Profiles are files (profiles/*.json, ~/.cucode/profiles, .cucode/profiles):
-        // name the ones that were skipped so a typo in one is not invisible.
-        for (const problem of profileProblems()) {
-          info(`Profile file skipped: ${problem.file} - ${problem.message}`);
-        }
-        return;
-      }
-      if (word === "reload") {
-        // Pick up hand-edits to the profile files without restarting the tab.
-        const loaded = reloadProfiles();
-        const problems = profileProblems();
-        info(`Reloaded ${loaded.length} model profile${loaded.length === 1 ? "" : "s"} from the profiles folders.`);
-        for (const problem of problems) info(`Profile file skipped: ${problem.file} - ${problem.message}`);
-        const bound = profileById(config.modelProfileId);
-        if (bound && applyProfile(config, bound)) {
-          saveConfig(config);
-          applySystemPrompt(state, true);
-          info(`Active profile "${bound.id}" re-applied: the file's knobs changed.`);
-        }
-        return;
-      }
-      if (word === "none" || word === "auto") {
-        // Both words record a decision, so startup auto-binding respects it:
-        // "none" opts out (guidance off, knob values kept as the user left
-        // them), "auto" clears back to the open slot.
-        const target = word === "none" ? "none" : "";
-        if (config.modelProfileId === target) {
-          info(word === "none" ? "Auto-binding already opted out. /profile auto re-arms it." : "Auto-binding already armed.");
-          return;
-        }
-        config.modelProfileId = target;
-        saveConfig(config);
-        applySystemPrompt(state, true);
-        info(
-          word === "none"
-            ? 'Profile guidance off (knob values stay as they are); auto-binding stays opted out until "/profile auto".'
-            : "Auto-binding re-armed: a profile matching the model is bound at startup or model change.",
-        );
-        return;
-      }
-      const next = profileById(rest);
-      if (!next) {
-        info(`No profile "${rest}". /profile lists the names; /profile none opts out of auto-binding.`);
-        return;
-      }
-      if (applyProfile(config, next)) {
-        saveConfig(config);
-        applySystemPrompt(state, true);
-        info(`Model profile "${next.id}" applied: its knobs and prompt guidance are active.`);
-      }
-      return;
-    }
-
-    case "models": {
-      info("Asking the provider for its model list...");
-      const probedUrl = config.providerUrl;
-      void listProviderModels(probedUrl).then((models) => {
-        if (config.providerUrl !== probedUrl) return;
-        if (models === null) {
-          info("Provider did not answer the model list (/models unreachable).");
-        } else if (models.length === 0) {
-          info("Provider answered but lists no models.");
-        } else {
-          info(models.join("\n"));
-        }
-      });
-      return;
-    }
-
-    case "mcp": {
-      const usage =
-        "Usage: /mcp · /mcp add <name> stdio <command> [args...] · /mcp add <name> http <url>\n" +
-        "/mcp remove <name> · /mcp on|off <name> · /mcp reconnect [name]\n" +
-        "/mcp tools <name> · /mcp tool <name> <tool> on|off  (per-tool switches)";
-      const parts = rest.length ? rest.split(/\s+/) : [];
-      const sub = (parts[0] ?? "").toLowerCase();
-      if (!sub || sub === "list") {
-        info(
-          config.mcpServers.length
-            ? config.mcpServers.map(mcpStatusLine).join("\n")
-            : "No MCP connections. /mcp add <name> stdio <command> [args...] or /mcp add <name> http <url>.",
-        );
-        return;
-      }
-      if (sub === "add") {
-        const name = parts[1] ?? "";
-        const transport = (parts[2] ?? "").toLowerCase();
-        const tail = parts.slice(3);
-        if (!name || (transport !== "stdio" && transport !== "http") || !tail.length) {
-          info(usage);
-          return;
-        }
-        if (config.mcpServers.some((s) => s.name === name)) {
-          info(`MCP "${name}" already exists: /mcp remove ${name} first.`);
-          return;
-        }
-        const entry: McpServerConfig =
-          transport === "stdio"
-            ? { name, transport, command: tail[0], args: tail.slice(1), enabled: true }
-            : { name, transport, url: tail[0], enabled: true };
-        config.mcpServers.push(entry);
-        saveConfig(config);
-        connectMcpOne(entry);
-        info(`MCP "${name}" added (${transport}).`);
-        return;
-      }
-      if (sub === "remove" || sub === "rm") {
-        const name = parts[1] ?? "";
-        const at = config.mcpServers.findIndex((s) => s.name === name);
-        if (at === -1) {
-          info(`No MCP connection named "${name}".`);
-          return;
-        }
-        config.mcpServers.splice(at, 1);
-        saveConfig(config);
-        closeMcpOne(name);
-        info(`MCP "${name}" removed.`);
-        return;
-      }
-      if (sub === "on" || sub === "off") {
-        const name = parts[1] ?? "";
-        const entry = config.mcpServers.find((s) => s.name === name);
-        if (!entry) {
-          info(`No MCP connection named "${name}".`);
-          return;
-        }
-        entry.enabled = sub === "on";
-        saveConfig(config);
-        if (entry.enabled) connectMcpOne(entry);
-        else closeMcpOne(name);
-        info(`MCP "${name}" ${entry.enabled ? "enabled" : "disabled"}.`);
-        return;
-      }
-      if (sub === "tools") {
-        const name = parts[1] ?? "";
-        const entry = config.mcpServers.find((s) => s.name === name);
-        if (!entry) {
-          info("Usage: /mcp tools <name> - the tools a server offered, and whether each is switched on.");
-          return;
-        }
-        const conn = mcpConns.get(name);
-        if (!conn || !conn.tools.length) {
-          info(`MCP "${name}" is not connected (status: ${conn?.status ?? "off"}). /mcp reconnect ${name} to ask it for its tools.`);
-          return;
-        }
-        info(
-          [
-            `${conn.tools.length} tool(s) from "${name}" (on/off is per tool, not per server):`,
-            ...conn.tools.map(
-              (t) =>
-                `  ${mcpToolEnabled(config, t.name) ? "on " : "off"} ${t.tool.padEnd(24)} ${t.description
-                  .split("\n")[0]
-                  .slice(0, 72)}`,
-            ),
-            "  /mcp tool <name> <tool> on|off  ·  config menu, MCP tab: tools",
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "tool") {
-        const name = parts[1] ?? "";
-        const tool = parts[2] ?? "";
-        const want = (parts[3] ?? "").toLowerCase();
-        const entry = config.mcpServers.find((s) => s.name === name);
-        if (!entry || !tool || (want !== "on" && want !== "off")) {
-          info("Usage: /mcp tool <name> <tool> on|off");
-          return;
-        }
-        // Accept the bare tool name or the prefixed one the model sees.
-        const prefixed = tool.startsWith(`mcp_${name}_`) ? tool : mcpToolName(name, tool);
-        config.mcpToolStates = { ...config.mcpToolStates, [prefixed]: want === "on" };
-        saveConfig(config);
-        // The tool list is rebuilt per request, so the next one already reflects it.
-        info(`MCP tool "${prefixed}" ${want === "on" ? "enabled" : "disabled"}.`);
-        return;
-      }
-
-      if (sub === "reconnect") {
-        const name = parts[1] ?? "";
-        const targets = name
-          ? config.mcpServers.filter((s) => s.name === name)
-          : config.mcpServers;
-        if (!targets.length) {
-          info(`No MCP connection named "${name}".`);
-          return;
-        }
-        for (const entry of targets) {
-          closeMcpOne(entry.name);
-          if (entry.enabled) connectMcpOne(entry);
-        }
-        info(name ? `Reconnecting MCP "${name}"...` : "Reconnecting all enabled MCP servers...");
-        return;
-      }
-      info(usage);
       return;
     }
 
@@ -1431,577 +1351,6 @@ export function handleSlash(line: string): void {
       return;
     }
 
-    case "actions": {
-      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
-
-      if (!sub || sub === "show") {
-        const lines = actionLines(40);
-        info(
-          [
-            `action log: ${ACTION_LOG_FILE}`,
-            lines.length ? lines.join("\n") : "(empty)",
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "path") {
-        info(`Action log: ${ACTION_LOG_FILE}`);
-        return;
-      }
-
-      if (sub === "clear") {
-        clearActionLog();
-        info("Action log cleared.");
-        return;
-      }
-
-      info("Usage: /actions [show | path | clear]");
-      return;
-    }
-
-    case "debug": {
-      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
-      const arg = rest.slice(sub.length).trim();
-
-      if (!sub || sub === "show") {
-        const lines = debugLines(40);
-        info(
-          [
-            `debug: ${config.debugEnabled ? "on" : "off"}`,
-            `channels: ${config.debugChannels.join(", ") || "(none)"}`,
-            `log: ${DEBUG_FILE}`,
-            lines.length ? lines.join("\n") : "(empty)",
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "on") {
-        config.debugEnabled = true;
-        saveConfig(config);
-        debugCall(config, "config", "debug_on");
-        info("Debug logging enabled.");
-        return;
-      }
-
-      if (sub === "off") {
-        debugCall(config, "config", "debug_off");
-        config.debugEnabled = false;
-        saveConfig(config);
-        info("Debug logging disabled.");
-        return;
-      }
-
-      if (sub === "channels") {
-        if (!arg) {
-          info(`Enabled channels: ${config.debugChannels.join(", ") || "(none)"}`);
-          return;
-        }
-
-        const channels =
-          arg.toLowerCase() === "all"
-            ? [...DEBUG_CHANNELS]
-            : arg
-                .split(",")
-                .map((channel) => channel.trim().toLowerCase())
-                .filter((channel) => channel.length > 0);
-
-        const invalid = channels.filter(
-          (channel) => !DEBUG_CHANNELS.includes(channel as DebugChannel),
-        );
-
-        if (channels.length === 0) {
-          info("At least one debug channel is required.");
-        } else if (invalid.length > 0) {
-          info(`Unknown debug channel(s): ${invalid.join(", ")}`);
-        } else {
-          config.debugChannels = channels;
-          saveConfig(config);
-          debugCall(config, "config", "channels", { channels });
-          info(`Debug channels set to: ${channels.join(", ")}`);
-        }
-        return;
-      }
-
-      if (sub === "channel") {
-        const parts = arg.split(/\s+/);
-        const name = (parts[0] ?? "").toLowerCase();
-        const action = (parts[1] ?? "").toLowerCase();
-
-        if (!DEBUG_CHANNELS.includes(name as DebugChannel)) {
-          info(`Unknown debug channel: ${name || "(none)"}`);
-          return;
-        }
-
-        if (action === "on") {
-          if (!config.debugChannels.includes(name)) config.debugChannels.push(name);
-          saveConfig(config);
-          debugCall(config, "config", "channel_on", { channel: name });
-          info(`Debug channel ${name} enabled.`);
-        } else if (action === "off") {
-          config.debugChannels = config.debugChannels.filter((channel) => channel !== name);
-          saveConfig(config);
-          debugCall(config, "config", "channel_off", { channel: name });
-          info(`Debug channel ${name} disabled.`);
-        } else {
-          info("Usage: /debug channel <name> on|off");
-        }
-        return;
-      }
-
-      if (sub === "clear") {
-        clearDebugLog();
-        info("Debug log cleared.");
-        return;
-      }
-
-      info(
-        "Usage: /debug [show | on | off | channels <list> | channel <name> on|off | clear]",
-      );
-      return;
-    }
-
-    case "memory": {
-      const memoryPersona = currentMemoryPersona();
-      const sub = (rest.split(/\s+/)[0] ?? "").toLowerCase();
-      const arg = rest.slice(sub.length).trim();
-      const usage =
-        [
-          "Usage: /memory [command]",
-          "  (none)                summary and paths",
-          "  manage                open the memory manager popup",
-          "  index               what the prompt carries: the index lines and their cost",
-          "  list [kind]           list memories (newest/pinned first)",
-          "  show <id>             show one memory with its history",
-          '  add "<text>" [--kind=note|preference|decision|fact|reference] [--title=] [--tags=a,b]',
-          '                        [--summary=] [--topic=] [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]',
-          '  note <id> "<text>"    append a line to a memory',
-          "  set <id> field=value  edit kind|title|content|tags|source|pinned",
-          "  pin <id> | unpin <id> keep a memory at the top of the injected index",
-          "  del <id>              delete a memory",
-          "  search <text>         search every memory, all kinds",
-          "  stale                 records set aside: expired, marked, or superseded",
-          "  revive <id>           carry a set-aside record again",
-          "  review [days]         active records never retrieved and unchanged for days+",
-          '  replace <id> "<text>"  retire a fact; it stays on disk for audit',
-          "  stats | path | export regenerate MEMORY.md",
-          "  on | off              include memory in the system prompt",
-          "  local | global        coding memory: this folder's db, or the shared one",
-          "  limit <chars>         injection budget",
-        ].join("\n");
-
-      if (sub === "local" || sub === "global") {
-        // Surfaces that own their memory namespace refuse this switch; the
-        // hint says where the store is actually chosen.
-        const surface = surfaceFor(state.cucodeMode);
-        if (surface?.memoryScopeSwitch === false) {
-          info(surface.memoryScopeHint?.(sub) ?? `${surface.label} keeps memory with its own namespace.`);
-          return;
-        }
-        config.memoryScope = sub;
-        saveConfig(config);
-        const store = syncMemoryStore(state);
-        state.memoryBlockIds = null;
-        applySystemPrompt(state, true);
-        saveCurrentSession(state);
-        info(`Coding memory is now ${sub}: ${store.dbPath}`);
-        drawNow();
-        return;
-      }
-
-      if (sub === "manage") {
-        openMemoryManager();
-        return;
-      }
-
-      if (!sub) {
-        const paths = memoryPaths();
-        info(
-          [
-            `memories: ${countMemories(memoryPersona)} (injection: ${config.memoryEnabled ? "on" : "off"}, budget ${config.memoryMaxChars} chars)`,
-            `db:  ${paths.db}`,
-            `md:  ${paths.md} (generated snapshot)`,
-            usage,
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "list") {
-        if (arg && arg !== "all" && !(MEMORY_KINDS as readonly string[]).includes(arg)) {
-          info(`Unknown memory kind "${arg}". use: ${MEMORY_KINDS.join("|")}`);
-          return;
-        }
-        const rows = listMemories(arg || undefined, memoryPersona);
-        if (!rows.length) {
-          info(arg ? `No memories of kind "${arg}".` : "No memories yet. Add one with /memory add \"...\".");
-        } else {
-          info(
-            [
-              `${rows.length} memor${rows.length === 1 ? "y" : "ies"}${arg ? ` [${arg}]` : ""}:`,
-              ...rows
-                .slice(0, 30)
-                .map(
-                  (r) =>
-                    `  #${String(r.id).padEnd(4)}${r.pinned ? " PIN" : "   "} ${r.kind.padEnd(11)} ${
-                      r.title ? `${r.title}: ` : ""
-                    }${r.content.replace(/\s+/g, " ").slice(0, 100)}`,
-                ),
-              rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          );
-        }
-        return;
-      }
-
-      if (sub === "search") {
-        if (!arg) {
-          info("Usage: /memory search <text>");
-          return;
-        }
-        const rows = searchMemories(arg, undefined, { persona: memoryPersona });
-        info(
-          rows.length
-            ? [
-                `${rows.length} match(es) for "${arg}":`,
-                ...rows
-                  .slice(0, 30)
-                  .map(
-                    (r) =>
-                      `  #${String(r.id).padEnd(4)}${r.pinned ? " PIN" : "   "} ${r.kind.padEnd(11)} ${
-                        r.title ? `${r.title}: ` : ""
-                      }${r.content.replace(/\s+/g, " ").slice(0, 100)}`,
-                  ),
-              ].join("\n")
-            : `No memories match "${arg}".`,
-        );
-        return;
-      }
-
-      if (sub === "index") {
-        // What the prompt actually pays for memory, in the same terms the
-        // setting is written in: lines, characters, and what did not fit.
-        const chat = surfaceFor(state.cucodeMode)?.chatMode ?? false;
-        const report = memoryIndexReport(config.memoryMaxChars, memoryPersona, chat);
-        info(
-          [
-            `the prompt carries ${report.lines} index line(s), ${report.chars} of ${config.memoryMaxChars} chars; ` +
-              `${activeMemories(memoryPersona).length} of ${countMemories(memoryPersona)} records are active (schema v${memorySchemaVersion()}, ` +
-              `injection ${config.memoryEnabled ? "on" : "off"}).`,
-            "",
-            renderMemoryBlock(config.memoryMaxChars, activeMemories(memoryPersona), chat) ||
-              "(nothing injected: memory is off, the budget is too small, or the store is empty)",
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "stale") {
-        const rows = inactiveMemories(memoryPersona);
-        info(
-          rows.length
-            ? [
-                `${rows.length} record(s) set aside - on disk, not in the prompt:`,
-                ...rows
-                  .slice(0, 30)
-                  .map(
-                    (r) =>
-                      `  #${String(r.id).padEnd(4)} ${r.kind.padEnd(11)} ${(r.summary || r.content).replace(/\s+/g, " ").slice(0, 90)}`,
-                  ),
-                rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
-                "  /memory revive <id> carries one again",
-              ]
-                .filter(Boolean)
-                .join("\n")
-            : "Nothing set aside: no expired, marked or superseded records.",
-        );
-        return;
-      }
-
-      if (sub === "revive") {
-        const id = Number(arg);
-        if (!Number.isInteger(id) || id <= 0) {
-          info("Usage: /memory revive <id>");
-          return;
-        }
-        try {
-          const revived = setStale(id, false);
-          memoryChanged("revive", { id });
-          const today = new Date().toISOString().slice(0, 10);
-          info(
-            revived.valid_until && revived.valid_until < today
-              ? `Memory #${id} is no longer marked stale, but its date (${revived.valid_until}) has passed: clear the date too and it is carried again.`
-              : `Memory #${id} is carried again.`,
-          );
-        } catch (error) {
-          info(`memory: ${(error as Error).message}`);
-        }
-        return;
-      }
-
-      if (sub === "replace") {
-        const match = /^(\d+)\s+([\s\S]+)$/.exec(arg);
-        if (!match) {
-          info('Usage: /memory replace <id> "<new text>"');
-          return;
-        }
-        const oldId = Number(match[1]);
-        const previous = getMemory(oldId);
-        if (!previous) {
-          info(`No memory #${oldId}.`);
-          return;
-        }
-        try {
-          const parsed = parseMemoryArgs(match[2]);
-          const saved = addMemory({
-            content: parsed.text,
-            kind: parsed.flags.kind ?? previous.kind,
-            title: parsed.flags.title ?? previous.title,
-            tags: parsed.flags.tags ?? previous.tags,
-            source: parsed.flags.source ?? previous.source,
-            persona: memoryPersona || previous.persona,
-            pin: previous.pinned === 1 || parsed.pin,
-            replaces: oldId,
-          });
-          memoryChanged("replace", { id: saved.id, replaces: oldId });
-          info(`Memory #${oldId} replaced by #${saved.id}; #${oldId} stays on disk for audit.`);
-        } catch (error) {
-          info(`memory: ${(error as Error).message}`);
-        }
-        return;
-      }
-
-      if (sub === "show") {
-        const id = Number(arg);
-        if (!Number.isInteger(id) || id <= 0) {
-          info("Usage: /memory show <id>");
-          return;
-        }
-        const found = getMemory(id);
-        if (!found) {
-          info(`No memory #${id}.`);
-          return;
-        }
-        const events = memoryEvents(id);
-        info(
-          [
-            `#${found.id}  [${found.kind}]${found.pinned ? "  pinned" : ""}${found.stale ? "  stale" : ""}${found.replaced_by ? `  replaced by #${found.replaced_by}` : ""}`,
-            found.title ? `title  : ${found.title}` : "",
-            `index  : ${found.summary || "(derived at render time)"}`,
-            `content: ${found.content}`,
-            found.topic ? `topic  : ${found.topic}` : "",
-            found.tags ? `tags   : ${found.tags}` : "",
-            found.source ? `source : ${found.source}` : "",
-            `created: ${found.created}   updated: ${found.updated}`,
-            `${found.valid_until ? `valid until ${found.valid_until}   ` : ""}retrieved ${found.hits}×${found.last_hit ? ` (last ${found.last_hit})` : ""}`,
-            events.length ? "history:" : "",
-            ...events.map((e) => `  ${e.at}  ${e.what}`),
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "add") {
-        const parsed = parseMemoryArgs(arg);
-        if (!parsed.text.trim()) {
-          info('Usage: /memory add "<text>" [--kind=...] [--title=...] [--tags=a,b] [--summary=] [--topic=] [--valid-until=YYYY-MM-DD] [--replaces=<id>] [--pin]');
-          return;
-        }
-        try {
-          const replaces = Number(parsed.flags.replaces ?? 0);
-          const saved = addMemory({
-            content: parsed.text,
-            kind: parsed.flags.kind,
-            title: parsed.flags.title,
-            tags: parsed.flags.tags,
-            source: parsed.flags.source ?? (memoryPersona || undefined),
-            persona: memoryPersona,
-            pin: parsed.pin,
-            summary: parsed.flags.summary,
-            topic: parsed.flags.topic,
-            validUntil: parsed.flags.valid_until ?? "",
-            replaces: Number.isInteger(replaces) && replaces > 0 ? replaces : undefined,
-          });
-          memoryChanged("add", { id: saved.id, kind: saved.kind });
-          // Keep it out of the frozen block; land the notice at the end of
-          // the chat so the model still sees it on the next request.
-          memorySavedThisSession(state, saved);
-          info(
-            `${saved.created !== saved.updated ? "Merged into" : "Saved"} memory #${saved.id} [${saved.kind}]` +
-              `${saved.pinned ? " pinned" : ""}: ${saved.summary}`,
-          );
-        } catch (error) {
-          info(`memory: ${(error as Error).message}`);
-        }
-        return;
-      }
-
-      if (sub === "note") {
-        const id = Number((arg.split(/\s+/)[0] ?? "").trim());
-        const text = arg.slice(String(arg.split(/\s+/)[0] ?? "").length).trim();
-        if (!Number.isInteger(id) || id <= 0 || !text) {
-          info('Usage: /memory note <id> "<text>"');
-          return;
-        }
-        try {
-          noteMemory(id, parseMemoryArgs(text).text || text);
-          memoryChanged("note", { id });
-          info(`Noted #${id}.`);
-        } catch (error) {
-          info(`memory: ${(error as Error).message}`);
-        }
-        return;
-      }
-
-      if (sub === "set") {
-        const parts = arg.split(/\s+/);
-        const id = Number(parts[0] ?? "");
-        const patch: Record<string, unknown> = {};
-        for (const token of parts.slice(1)) {
-          const eq = token.indexOf("=");
-          if (eq < 0) {
-            info(`memory: bad arg "${token}" (want field=value)`);
-            return;
-          }
-          const field = token.slice(0, eq).replace(/-/g, "_");
-          if (!["kind", "title", "content", "tags", "source", "pinned"].includes(field)) {
-            info(`memory: bad field "${field}". use: kind, title, content, tags, source, pinned`);
-            return;
-          }
-          const value = token.slice(eq + 1);
-          patch[field] = field === "pinned" ? /^(1|true|yes|on)$/i.test(value) : value;
-        }
-        if (!Number.isInteger(id) || id <= 0 || !Object.keys(patch).length) {
-          info("Usage: /memory set <id> field=value ...");
-          return;
-        }
-        try {
-          updateMemory(id, patch as never);
-          memoryChanged("set", { id, fields: Object.keys(patch) });
-          info(`Updated #${id}.`);
-        } catch (error) {
-          info(`memory: ${(error as Error).message}`);
-        }
-        return;
-      }
-
-      if (sub === "pin" || sub === "unpin") {
-        const id = Number(arg);
-        if (!Number.isInteger(id) || id <= 0) {
-          info(`Usage: /memory ${sub} <id>`);
-          return;
-        }
-        try {
-          setPinned(id, sub === "pin");
-          memoryChanged(sub, { id });
-          info(`${sub === "pin" ? "Pinned" : "Unpinned"} #${id}.`);
-        } catch (error) {
-          info(`memory: ${(error as Error).message}`);
-        }
-        return;
-      }
-
-      if (sub === "del" || sub === "rm") {
-        const id = Number(arg);
-        if (!Number.isInteger(id) || id <= 0) {
-          info("Usage: /memory del <id>");
-          return;
-        }
-        if (!deleteMemory(id)) {
-          info(`No memory #${id}.`);
-          return;
-        }
-        memoryChanged("del", { id });
-        info(`Deleted memory #${id}.`);
-        return;
-      }
-
-      if (sub === "stats") {
-        const s = memoryStats(memoryPersona);
-        info(
-          [
-            `memories: ${s.total}  pinned: ${s.pinned}  active: ${s.active}`,
-            ...Object.entries(s.byKind).map(([kind, n]) => `  ${kind.padEnd(11)} ${n}`),
-            `retrieved: ${s.hits} hit(s)  never retrieved: ${s.neverRetrieved}`,
-            ...Object.entries(s.topics).map(([topic, n]) => `  topic ${topic.padEnd(18)} ${n}`),
-            `last change: ${s.updated || "(never)"}`,
-            `injection: ${config.memoryEnabled ? "on" : "off"} (budget ${config.memoryMaxChars} chars)`,
-            `db: ${MEMORY_DB_PATH}`,
-            `md: ${MEMORY_MD_PATH}`,
-          ].join("\n"),
-        );
-        return;
-      }
-
-      if (sub === "review") {
-        const days = Number(arg) > 0 ? Number(arg) : 90;
-        const rows = memoryReview(days, memoryPersona);
-        info(
-          rows.length
-            ? [
-              `${rows.length} active record(s) never retrieved and unchanged for ${days}+ days:`,
-              ...rows
-                .slice(0, 30)
-                .map(
-                  (r) =>
-                    `  #${String(r.id).padEnd(4)} ${r.kind.padEnd(11)} ${(r.summary || r.content).replace(/\s+/g, " ").slice(0, 90)}`,
-                ),
-              rows.length > 30 ? `  … ${rows.length - 30} more …` : "",
-              "  /memory stale <id> sets one aside, /memory del <id> removes it",
-            ]
-              .filter(Boolean)
-              .join("\n")
-            : `No active record has gone unretrieved for ${days}+ days.`,
-        );
-        return;
-      }
-
-      if (sub === "path") {
-        const paths = memoryPaths();
-        info(`Memory db:  ${paths.db}\nMemory md:  ${paths.md} (generated, do not hand-edit)`);
-        return;
-      }
-
-      if (sub === "export" || sub === "sync") {
-        syncMemoryMd();
-        logAction("memory_export", { md: MEMORY_MD_PATH });
-        info(`Regenerated ${MEMORY_MD_PATH} from ${MEMORY_DB_PATH}.`);
-        return;
-      }
-
-      if (sub === "on" || sub === "off") {
-        config.memoryEnabled = sub === "on";
-        saveConfig(config);
-        applySystemPrompt(state, true);
-        saveCurrentSession();
-        logAction("memory_toggle", { enabled: config.memoryEnabled });
-        info(`Cross-session memory injection ${sub === "on" ? "enabled" : "disabled"}.`);
-        return;
-      }
-
-      if (sub === "limit") {
-        const n = parseNonNegativeInt(arg);
-        if (n === null) {
-          info(`Current memory injection budget: ${config.memoryMaxChars} characters.`);
-        } else {
-          config.memoryMaxChars = n;
-          saveConfig(config);
-          applySystemPrompt(state, true);
-          saveCurrentSession();
-          info(`Memory injection budget set to ${n} characters.`);
-        }
-        return;
-      }
-
-      info(usage);
-      return;
-    }
-
     case "guard": {
       const compaction = pluginCompaction();
       info(
@@ -2066,11 +1415,6 @@ export function handleSlash(line: string): void {
         saveConfig(config);
         info("System prompt updated.");
       }
-      return;
-
-    case "stats":
-      state.statsPopup = true;
-      drawNow();
       return;
 
     case "status": {

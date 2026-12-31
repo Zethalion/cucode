@@ -2,9 +2,9 @@ import { readFileSync, watchFile } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { CONFIG_FILE, loadConfig, saveConfig } from "./config";
-import { invokePluginHook, pluginCompaction } from "./surfaces";
-import { ensureBuiltinPluginsActivated, loadPlugins, reloadPlugins } from "./plugins";
+import { CONFIG_FILE, loadConfig, saveConfig } from "../config";
+import { invokePluginHook, pluginCompaction, pluginToolDefinitions } from "../surfaces";
+import { ensureBuiltinPluginsActivated, loadPlugins, reloadPlugins } from "../plugins";
 import {
   appendSessionEntry,
   clearSessionEntries,
@@ -14,15 +14,15 @@ import {
   saveSession,
   seedSessionEntries,
   type SessionRecord,
-} from "./session";
-import { streamChat, estimateContextTokens, parseContextOverflow, fitMessagesToWindow, systemMessage } from "./api";
-import { enabledToolDefinitions, runTool } from "./tools";
-import { AgentMode, ensureModeNoteMessages, modeIndicator, normalizeMode } from "./mode";
+} from "../session";
+import { streamChat, estimateContextTokens, parseContextOverflow, fitMessagesToWindow, systemMessage } from "../api";
+import { enabledToolDefinitions, runTool } from "../tools";
+import { AgentMode, ensureModeNoteMessages, modeIndicator, normalizeMode } from "../mode";
 import { transcriptToHtml } from "./html";
-import { undoHistory } from "./undo";
-import type { Config } from "./config";
-import type { ChatMessage, ToolCall } from "./api";
-import type { Entry } from "./ui";
+import { undoHistory } from "../undo";
+import type { Config } from "../config";
+import type { ChatMessage, ToolCall } from "../api";
+import type { Entry } from "../ui";
 
 /**
  * cucode-web: the same agent, the same sessions, the same palette, over
@@ -169,6 +169,25 @@ function sendMeta(): void {
   });
 }
 
+/** The tool set this session's live requests send. The compaction summarizer
+ *  must send the identical list to ride the same cached prefix (a different
+ *  tool set renders a different head, which is a different conversation to the
+ *  engine), so both call sites read it from here instead of spelling it out. */
+function sessionTools(st: SessionRecord) {
+  if (st.cucodeMode === "chat") return [];
+  const mode = normalizeMode(st.mode);
+  const cucodeMode = st.cucodeMode === "chat" ? "chat" : "code";
+  return [
+    ...enabledToolDefinitions(config, mode),
+    ...pluginToolDefinitions(cucodeMode, {
+      config,
+      cwd: process.cwd(),
+      mode,
+      cucodeMode,
+    }),
+  ];
+}
+
 async function compactContext(st: SessionRecord): Promise<void> {
   const compaction = pluginCompaction();
   if (!compaction) return;
@@ -180,6 +199,7 @@ async function compactContext(st: SessionRecord): Promise<void> {
     st.persona ?? undefined,
     undefined,
     turn?.controller.signal,
+    { tools: sessionTools(st) },
   );
   st.messages = outcome.messages;
   enginePrompt.delete(st.id);
@@ -226,7 +246,7 @@ async function executeTurn(prompt: string): Promise<void> {
           res = await streamChat({
             config,
             messages: st.messages,
-            tools: st.cucodeMode === "chat" ? [] : enabledToolDefinitions(config, normalizeMode(st.mode)),
+            tools: sessionTools(st),
             signal: controller.signal,
             onReasoning: (chunk) => {
               if (config.showReasoning) broadcast("delta", { kind: "reasoning", text: chunk });

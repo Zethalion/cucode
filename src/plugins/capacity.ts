@@ -7,8 +7,8 @@
  * never from a launch file, a model card or an operator's intent - and every
  * delegation choice below derives from it.
  *
- * Context-window and thinking-capability probing lives in provider.ts; this file
- * is only about how many conversations the server can hold.
+ * Context-window and thinking-capability probing lives in the provider-capability
+ * plugin; this file is only about how many conversations the server can hold.
  */
 
 

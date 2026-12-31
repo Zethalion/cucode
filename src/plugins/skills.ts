@@ -23,7 +23,14 @@
 import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { SKILL_STATES, type Config, type SkillState } from "./config";
+import { SKILL_STATES, config as liveConfig, type Config, type SkillState } from "../config";
+import { estimateContextTokens } from "../api";
+import { logAction, saveCurrentSession } from "../sessions";
+import { addEntry, drawNow } from "../render";
+import { info } from "../main";
+import type { AppState } from "../main";
+import type { PluginContext } from "../plugins";
+import type { MenuField } from "../ui";
 
 export interface SkillRoots {
   global: string;
@@ -218,4 +225,158 @@ export function loadSkill(name: string, config: Config, cwd: string, roots = ski
       : "";
   const body = parseFrontmatter(readFileSync(skill.path, "utf8")).body.trim();
   return `${note}path: ${skill.path}\n\n${body}`;
+}
+
+export const manifest = {
+  id: "skills",
+  name: "Skills",
+  version: "1.0.0",
+  description: "Discovers instruction packs and owns their prompt index, tool, commands, completion, and config rows.",
+  builtIn: true,
+  defaultEnabled: true,
+} as const;
+
+/** Dynamic Skills config rows; discovery happens each time the menu opens. */
+export function skillMenuFields(config: Config, cwd: string): MenuField[] {
+  const roots = skillRoots(cwd);
+  const fields: MenuField[] = [
+    {
+      key: "skillsEnabled",
+      label: "Skills index",
+      value: config.skillsEnabled ? "on" : "off",
+      cycle: ["on", "off"],
+      hint: "on: a compact index of installed skills rides in the system prompt; bodies stay on disk until loaded.",
+    },
+    {
+      key: "skillsDir",
+      label: "Skills home",
+      value: roots.global,
+      readonly: true,
+      hint: "Global skills: drop a folder holding a SKILL.md here.",
+    },
+    {
+      key: "skillsDir",
+      label: "Skills ws",
+      value: roots.workspace,
+      readonly: true,
+      hint: "Workspace skills: same layout, this project only.",
+    },
+  ];
+  const skills = discoverSkills(config, cwd, roots);
+  if (!skills.length) {
+    fields.push({ key: "skillsDir", label: "Skills found", value: "0", readonly: true, hint: "No skills installed." });
+  }
+  for (const skill of skills) {
+    fields.push({
+      key: "skillState",
+      label: skill.name,
+      value: skill.state,
+      cycle: [...SKILL_STATES],
+      hint: `${skill.description} (${skill.source} skill). Space or a click cycles enabled, dormant, or disabled.`,
+    });
+  }
+  return fields;
+}
+
+/** Apply all skill-state rows as one plugin-owned menu save. */
+function saveSkillMenuFields(fields: MenuField[], config: Config): string | undefined {
+  const states: Record<string, SkillState> = {};
+  for (const field of fields) {
+    if (field.key !== "skillState") continue;
+    const value = field.value.trim().toLowerCase();
+    if (!(SKILL_STATES as readonly string[]).includes(value)) {
+      return `Skill "${field.label}" must be enabled, dormant or disabled.`;
+    }
+    states[field.label] = value as SkillState;
+  }
+  config.skillStates = states;
+  return undefined;
+}
+
+/** Load a skill into the active conversation for the next model turn. */
+function runSkillCommand(name: string, state: AppState, config: Config): void {
+  if (!name) {
+    info("Usage: /skill:<name>  load a skill; Tab after the colon completes names.");
+    return;
+  }
+  if (!config.skillsEnabled) {
+    info("Skills are switched off (config menu, Skills tab: Skills index off); no skill was loaded.");
+    return;
+  }
+  const cwd = process.cwd();
+  const skill = discoverSkills(config, cwd).find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+  if (!skill || skill.state === "disabled") {
+    info(loadSkill(name, config, cwd));
+    return;
+  }
+  let loaded: string;
+  try { loaded = loadSkill(name, config, cwd); }
+  catch (error) {
+    info(`Could not load skill "${name}": ${(error as Error).message}`);
+    return;
+  }
+  const text = `[skill "${skill.name}" loaded by /skill:]\n${loaded}`;
+  addEntry({ kind: "tool", text, fileRead: true, toolName: "skill", filePath: skill.path, collapsed: true }, state);
+  state.messages.push({ role: "user", content: text });
+  state.tokensUsed = estimateContextTokens(state.messages);
+  logAction("skill_loaded", { name: skill.name, path: skill.path });
+  saveCurrentSession(state);
+  info(`Loaded skill "${skill.name}". Send a prompt to use it.`);
+  drawNow();
+}
+
+export function activate(ctx: PluginContext): void {
+  ctx.registerConfigSchemas([
+    { key: "skillsEnabled", kind: "boolean", default: true, env: "CUCODE_SKILLS" },
+  ]);
+  ctx.registerPromptSection({
+    id: "skills",
+    surfaces: ["code"],
+    text: (_state, config) => renderSkillIndexBlock(config, process.cwd()),
+  });
+  ctx.registerTool({
+    definition: {
+      type: "function",
+      function: {
+        name: "skill",
+        description: "Load one skill's full instructions on demand by exact name.",
+        parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      },
+    },
+    surfaces: ["code"],
+    purpose: "Load one installed skill's full instructions on demand.",
+    execute: (args, context) => {
+      const name = String(args.name ?? "").trim();
+      if (!name) throw new Error("skill requires a name");
+      if (!context.config.skillsEnabled) {
+        return "[skills are switched off (config menu, Skills tab: Skills index off); no skill was loaded.]";
+      }
+      return loadSkill(name, context.config, context.cwd);
+    },
+  });
+  ctx.registerCommand({
+    name: "skill",
+    description: "load a skill into this conversation; /skill:<name> completes names",
+    surfaces: ["code"],
+    handler: (rest, state, context) => {
+      runSkillCommand(rest.replace(/^:/, "").trim(), state, context?.config ?? liveConfig);
+      return true;
+    },
+  });
+  ctx.registerCompletionProvider({
+    id: "skills",
+    complete: ({ typed, config, cwd }) => {
+      if (!/^skill:/i.test(typed)) return [];
+      const wanted = typed.slice("skill:".length).trim().toLowerCase();
+      return discoverSkills(config, cwd)
+        .filter((skill) => skill.name.toLowerCase().startsWith(wanted))
+        .map((skill) => `skill:${skill.name}`);
+    },
+  });
+  ctx.registerConfigField({
+    group: "Skills",
+    before: "MCP",
+    fields: (config, cwd) => skillMenuFields(config, cwd),
+    save: (fields, config) => saveSkillMenuFields(fields, config),
+  });
 }

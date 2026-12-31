@@ -427,14 +427,42 @@ export function applyProfile(config: Config, profile: ModelProfile | null): bool
       (config as unknown as Record<string, unknown>)[key] = value;
     }
   }
-  // DS4 detection always disables reasoning replay, even when a custom DS4
-  // profile file omits the knob: the DS4 family's reasoning replay is the
-  // expensive path and the shipped profiles store reasoningInContext false.
-  if (isDs4Profile(profile) && config.reasoningInContext !== false) {
-    config.reasoningInContext = false;
+  // Reasoning replay follows the connected model, and `false` belongs to the
+  // DS4 family alone. A thinking engine parks its KV checkpoint at the end of
+  // its own reply and reuses it only when the replayed turns tokenize the same
+  // way, so replaying the reasoning channel is what makes the NEXT turn cheap;
+  // DS4 is the family whose profiles pay for that replay instead. A profile
+  // that states the knob in `set` keeps its own answer - the loop above already
+  // wrote it.
+  const replay = profile.set.reasoningInContext ?? !isDs4Profile(profile);
+  if (config.reasoningInContext !== replay) {
+    config.reasoningInContext = replay;
     changed = true;
   }
   return changed;
+}
+
+/**
+ * Heal a stale reasoning-replay setting against the model actually connected.
+ *
+ * `reasoningInContext: false` is a DS4-family setting, and a config carries it
+ * forward: adopt a DS4 profile, then move to any other model, and the knob
+ * stayed false - silently costing every later turn a re-read of the whole
+ * previous thinking reply (measured: 7 full re-reads of 250k-380k-token
+ * prompts, 89 minutes of a 5-hour session). Profile switches fix themselves
+ * through applyProfile; this is the startup and model-change pass for configs
+ * that already settled on the value, including one set by hand for a DS4 card
+ * that is no longer connected. A profile that states the knob in `set` is that
+ * profile's own decision and wins.
+ */
+export function syncReasoningReplay(config: Config): boolean {
+  const profile = profileById(config.modelProfileId) ?? profileForModel(config.model);
+  // No profile matched the connected model, and the DS4 family is the only one
+  // that ever turns replay off, so a model nobody claims replays.
+  const replay = profile ? profile.set.reasoningInContext ?? !isDs4Profile(profile) : true;
+  if (config.reasoningInContext === replay) return false;
+  config.reasoningInContext = replay;
+  return true;
 }
 
 /**

@@ -11,18 +11,18 @@ import type { Config } from "./config";
  * - named level: enable thinking and forward reasoning_effort
  * - numeric 1-100: enable thinking and forward the numeric budget
  */
-function thinkingTemplateKwargs(config: Config): Record<string, unknown> | undefined {
-  const level = config.thinkingLevel.trim().toLowerCase();
-  if (!level || level === "auto") return undefined;
-  if (level === "none") return { enable_thinking: false };
-  if (/^\d+$/.test(level)) {
-    const budget = Number(level);
+function thinkingTemplateKwargs(level: string): Record<string, unknown> | undefined {
+  const levelName = (level || "").trim().toLowerCase();
+  if (!levelName || levelName === "auto") return undefined;
+  if (levelName === "none") return { enable_thinking: false };
+  if (/^\d+$/.test(levelName)) {
+    const budget = Number(levelName);
     if (budget >= 1 && budget <= 100) {
       return { enable_thinking: true, reasoning_effort: budget };
     }
     return undefined;
   }
-  return { enable_thinking: true, reasoning_effort: level };
+  return { enable_thinking: true, reasoning_effort: levelName };
 }
 
 export interface Usage {
@@ -488,6 +488,21 @@ interface StreamOptions {
   signal?: AbortSignal;
   /** Tool-free persona chat: hidden thinking is not replayed on the wire. */
   chatMode?: boolean;
+  /**
+   * Side-request thinking dials, per call instead of per config object.
+   *
+   * A side request that rides the live conversation's prefix (the compaction
+   * summarizer) must send the SAME config object the main thread sends: the
+   * replay-degrade ladder and the pinned reasoning-field name are remembered
+   * per config object, and a copied config restarts that ladder at level 0 -
+   * a different wire shape from the conversation the engine just parked, which
+   * is the cache miss all over again. These two fields carry the overrides
+   * instead, and neither moves the cached prefix: `thinkingLevel` is a chat
+   * template kwarg on the generation prompt at the very tail, and
+   * `maxReasoningChars` is a client-side watchdog that never reaches the wire.
+   */
+  thinkingLevel?: string;
+  maxReasoningChars?: number;
   onContent?: (chunk: string) => void;
   onReasoning?: (chunk: string) => void;
   /**
@@ -950,7 +965,10 @@ function parseJsonResponse(payload: any, options: StreamOptions): StreamResult {
   };
   // Non-streaming replies get the same guard checks after the fact; the
   // streamChat wrapper retries once when they trip.
-  if (options.config.maxReasoningChars > 0 && result.reasoning.length > options.config.maxReasoningChars) {
+  if (
+    (options.maxReasoningChars ?? options.config.maxReasoningChars) > 0 &&
+    result.reasoning.length > (options.maxReasoningChars ?? options.config.maxReasoningChars)
+  ) {
     result.loopAborted = "reasoning_cap";
   } else {
     const sentinel = new RepetitionSentinel();
@@ -1414,7 +1432,11 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
   // uses enable_thinking, so a false value skips thinking entirely. A nudge
   // alone does not reliably stop the model from re-inflating its thinking,
   // and one reinflated run costs minutes on slow local engines.
-  let templateKwargs: Record<string, unknown> | undefined = thinkingTemplateKwargs(config);
+  let templateKwargs: Record<string, unknown> | undefined =
+    thinkingTemplateKwargs(options.thinkingLevel ?? config.thinkingLevel);
+  // The reasoning-budget watchdog, per call: a side request caps its own
+  // thinking without copying the config (see StreamOptions).
+  const maxReasoningChars = options.maxReasoningChars ?? config.maxReasoningChars;
 
   // Generation-guard retries never re-walk the replay-degrade ladder.
   let degrade = stickyReplayDegrade.get(config) ?? 0;
@@ -1599,8 +1621,8 @@ export async function streamChat(options: StreamOptions): Promise<StreamResult> 
 
           if (
             !state.watchdog &&
-            config.maxReasoningChars > 0 &&
-            state.rawReasoning.length > config.maxReasoningChars
+            maxReasoningChars > 0 &&
+            state.rawReasoning.length > maxReasoningChars
           ) {
             state.watchdog = "reasoning_cap";
           }

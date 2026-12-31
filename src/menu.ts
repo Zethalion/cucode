@@ -18,8 +18,6 @@ import {
   DEFAULT_MAX_STEPS,
   DEFAULT_MAX_TOOL_CALLS,
   DiffMode,
-  SKILL_STATES,
-  SkillState,
   mcpToolEnabled,
   projectConfigFile,
   projectOverrides,
@@ -27,21 +25,17 @@ import {
   settingsFileFor,
   toolEnabled,
 } from "./config";
-import { DEBUG_CHANNELS, DebugChannel } from "./debug";
-import { DEBUG_CHANNEL_HINTS } from "./helptext";
 import { Key } from "./keys";
 import { McpConnection, McpServerConfig, McpTool, closeMcpConnection, connectMcpServer, mcpEndpoint, mcpToolDefinitions } from "./mcp";
 import { MEMORY_KINDS, MemoryRow, addMemory, deleteMemory, listMemories, setPinned, updateMemory } from "./memory";
 import { cols, drawNow, requestRender, rows } from "./render";
-import { discoverSkills, skillRoots } from "./skills";
-import { startDeferredStartupDetection, startUpdateCheck, updateCheck, updateText } from "./telemetry";
-import { normalizeProviderProfiles, selectProviderProfile, type ProviderProfile, type ProviderServerProfile } from "./providerProfiles";
 import { setAmbiguousWide, stripControls } from "./text";
 import { TOOL_DEFINITIONS, disabledToolNames, enabledToolDefinitions } from "./tools";
 import { normalizeCucodeMode, type AgentMode, type CucodeMode } from "./mode";
-import { pluginConfigFields, pluginToolDefinitions, surfaceFor } from "./surfaces";
+import { invokePluginHook, pluginConfigFields, pluginConfigSave, pluginToolDefinitions, pluginTools, runPluginMenuAction, surfaceFor } from "./surfaces";
 import { pluginMenuFields, reloadPlugins } from "./plugins";
-import { MemoryManagerState, MenuField, McpFormState, McpFormValues, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
+import { pluginConfigSchema, pluginConfigValueText, setPluginConfigValue } from "./pluginConfig";
+import { MemoryManagerState, MenuField, MenuFieldKey, McpFormState, McpFormValues, PromptEditorState, PromptLine, promptEditorLayout, renderScreen, wrapPromptLines } from "./ui";
 import { applyMouseCapture, config, info, quit, start } from "./main";
 
 
@@ -78,7 +72,8 @@ export function allToolDefinitions(
   const surface = surfaceFor(cucodeMode);
   if (surface?.toolPolicy === "none") return [];
   const base = surface?.tools ? surface.tools(config) : enabledToolDefinitions(config, mode);
-  return [...base, ...pluginToolDefinitions(cucodeMode), ...mcpToolDefs()];
+  const pluginContext = { config, cwd: process.cwd(), mode, cucodeMode };
+  return [...base, ...pluginToolDefinitions(cucodeMode, pluginContext), ...mcpToolDefs()];
 }
 
 /**
@@ -107,7 +102,7 @@ const TOOL_PURPOSES: Record<string, string> = {
  * anyway, and the system prompt lists what is gone.
  */
 export function toolMenuFields(): MenuField[] {
-  return TOOL_DEFINITIONS.map((tool): MenuField => ({
+  const builtin = TOOL_DEFINITIONS.map((tool): MenuField => ({
     key: "toolState",
     label: tool.function.name,
     value: toolEnabled(config, tool.function.name) ? "on" : "off",
@@ -116,6 +111,16 @@ export function toolMenuFields(): MenuField[] {
       `${TOOL_PURPOSES[tool.function.name] ?? tool.function.description} ` +
       "Space or a click switches it off for every tab: the model is no longer offered the tool, and a call that arrives anyway is refused. External MCP tools have their own switches on the MCP tab; the Files tab picks which settings file this lands in.",
   }));
+  const plugin = pluginTools().map((tool): MenuField => ({
+    key: "toolState",
+    label: tool.definition.function.name,
+    value: toolEnabled(config, tool.definition.function.name) ? "on" : "off",
+    cycle: ["on", "off"],
+    hint:
+      `${tool.purpose ?? tool.definition.function.description} ` +
+      "Space or a click switches this plugin tool off for every tab; its enable predicate and plan/write policy still apply.",
+  }));
+  return [...builtin, ...plugin];
 }
 
 /**
@@ -883,94 +888,30 @@ export function connectMcpAll(): void {
 }
 
 
-/**
- * Rows for the config menu's Skills tab: the master switch, the two scan
- * folders, and one state-cycling row per discovered skill (the label carries
- * the skill name; saveMenu reads it back from there). Discovery reads only
- * each file's frontmatter head — skill bodies stay on disk until the skill
- * tool loads one.
- */
-export function skillMenuFields(): MenuField[] {
-  const roots = skillRoots(process.cwd());
-  const fields: MenuField[] = [
-    {
-      key: "skillsEnabled",
-      label: "Skills index",
-      value: config.skillsEnabled ? "on" : "off",
-      cycle: ["on", "off"],
-      hint: "on: a compact index of installed skills (name + one-line description only) rides in the system prompt, so the model can pull a skill's full body on demand with the skill tool. Skill bodies are never read at session start.",
-    },
-    {
-      key: "skillsDir",
-      label: "Skills home",
-      value: roots.global,
-      readonly: true,
-      hint: "Global skills: drop a folder holding a SKILL.md here (frontmatter with name: and description:, body = the instructions) to offer it in every workspace.",
-    },
-    {
-      key: "skillsDir",
-      label: "Skills ws",
-      value: roots.workspace,
-      readonly: true,
-      hint: "Workspace skills: same layout, this project only; a workspace skill overrides a global skill with the same name.",
-    },
-  ];
-  const skills = discoverSkills(config, process.cwd(), roots);
-  if (!skills.length) {
-    fields.push({
-      key: "skillsDir",
-      label: "Skills found",
-      value: "0",
-      readonly: true,
-      hint: "No skills installed: create <name>/SKILL.md under either folder above (or a flat <name>.md), then reopen this menu.",
-    });
-  }
-  for (const skill of skills) {
-    fields.push({
-      key: "skillState",
-      label: skill.name,
-      value: skill.state,
-      cycle: [...SKILL_STATES],
-      hint: `${skill.description} (${skill.source} skill). Space or a click cycles the state: enabled — listed as available, the model loads it with the skill tool when a task matches; dormant — idle, loaded only when the user asks for it by name; disabled — listed for awareness, the skill tool refuses it.`,
-    });
-  }
-  return fields;
-}
-/** A plugin's static menu row keeps the value it captured at activation; read
- *  the live config value when the menu opens, so a reload or env override is
- *  what the row shows (and what Enter saves back). */
+/** Read a plugin row from its descriptor, never from a core key switch. */
 function refreshPluginConfigField(field: MenuField): MenuField {
-  const value = (key: MenuField["key"]): string | undefined => {
-    switch (key) {
-      case "compactTriggerPercent":
-        return String(config.compactTriggerPercent);
-      case "compactKeepTokens":
-        return String(config.compactKeepTokens);
-      case "compactInstructions":
-        return config.compactInstructions;
-      case "compactShowSummary":
-        return config.compactShowSummary ? "on" : "off";
-      case "chatMemoryPolicy":
-        return config.chatMemoryPolicy;
-      case "chatShowReasoning":
-        return config.chatShowReasoning ? "show" : "hide";
-      default:
-        return undefined;
-    }
-  };
-  const live = value(field.key);
-  return live === undefined ? field : { ...field, value: live };
+  const schema = pluginConfigSchema(field.key) ?? pluginConfigSchema(field.payload ?? "");
+  if (!schema) return field;
+  const live = config[schema.key];
+  const rawValue = live === undefined ? schema.default : live;
+  const cycle = field.cycle ?? (schema.choices ? [...schema.choices] : undefined);
+  const value = cycle && typeof rawValue === "boolean"
+    ? rawValue ? cycle[0] : cycle[1] ?? cycle[0]
+    : pluginConfigValueText(rawValue);
+  const numeric = field.numeric ?? (
+    schema.kind === "number" && schema.min !== undefined && schema.max !== undefined
+      ? { min: schema.min, max: schema.max }
+      : undefined
+  );
+  return { ...field, value, cycle, numeric };
 }
 
 export function openMenu(): void {
-  if (updateCheck.status === "failed") startUpdateCheck();
+  invokePluginHook("menuOpen", { state, config, cwd: process.cwd() });
   // The MCP tab always starts on the server list, wherever it was left.
   state.mcpToolsFor = null;
   state.mcpManageFor = null;
   state.mcpForm = null;
-  const activeProviderProfile = config.providerProfiles.find((profile) => profile.id === config.activeProviderProfile);
-  const activeProviderServer = activeProviderProfile?.servers.find((server) => server.id === config.activeProviderServer)
-    ?? activeProviderProfile?.servers[0];
   state.menu = {
     open: true,
     groups: [
@@ -997,55 +938,6 @@ export function openMenu(): void {
             value: GITHUB_URL,
             readonly: true,
             hint: "Project page: source, issues and releases live there.",
-          },
-          {
-            key: "about",
-            label: "Updates",
-            value: updateText(),
-            readonly: true,
-            hint: "Latest release on GitHub, checked once at startup. 'no releases published yet' is a fact about the repo, not a connection problem.",
-          },
-        ],
-      },
-      {
-        name: "Connection",
-        fields: [
-          {
-            key: "providerProfile",
-            label: "Provider profile",
-            value: config.activeProviderProfile || "manual",
-            cycle: ["manual", ...config.providerProfiles.map((profile) => profile.id)],
-            hint: "Saved provider profiles keep multiple servers and models together. Local, Custom and Other are starting points; /provider adds or edits them. Choose manual to edit the connection directly.",
-          },
-          {
-            key: "providerServer",
-            label: "Server",
-            value: activeProviderProfile ? activeProviderServer?.id ?? "manual" : "manual",
-            cycle: activeProviderProfile && activeProviderProfile.servers.length
-              ? activeProviderProfile.servers.map((server) => server.id)
-              : ["manual"],
-            hint: "Server within the selected provider profile. Each server can save its own URL, API key and list of models.",
-          },
-          {
-            key: "providerUrl",
-            label: "Provider URL",
-            value: config.providerUrl,
-            hint: "Base URL of the OpenAI-compatible server, usually ending in /v1. Works with local llama.cpp, Ollama or LM Studio as well as hosted APIs. Changing it re-probes the provider for its context size.",
-          },
-          {
-            key: "apiKey",
-            label: "API key",
-            value: config.apiKey,
-            hint: "Bearer token sent with every request. Leave empty for local servers that need no key; required by most hosted providers.",
-          },
-          {
-            key: "model",
-            label: "Model",
-            value: config.model,
-            cycle: activeProviderProfile && activeProviderServer && activeProviderServer.models.length > 0
-              ? activeProviderServer.models
-              : undefined,
-            hint: "Model id requested from the provider. With a provider profile active, this row selects any model saved on the chosen server; choose manual in Provider profile to type an arbitrary id. /models lists what the provider exposes.",
           },
         ],
       },
@@ -1139,13 +1031,6 @@ export function openMenu(): void {
             hint: "Your display name in the transcript (/nick). Empty keeps the default \"user\"; the label is drawn in a fixed 8-cell column, so long names clip.",
           },
           {
-            key: "imageVision",
-            label: "Image vision",
-            value: config.imageVision ? "on" : "off",
-            cycle: ["on", "off"],
-            hint: "on: reading an image attaches the picture itself to the result so the model analyses its content with its vision tower (needs a multimodal model). off: text-only summary of dimensions and colors.",
-          },
-          {
             key: "visionLowRes",
             label: "Vision low-res",
             value: config.visionLowRes ? "on" : "off",
@@ -1168,86 +1053,12 @@ export function openMenu(): void {
         ],
       },
       {
-        name: "Memory",
-        fields: [
-          {
-            key: "memoryEnabled",
-            label: "Memory inject",
-            value: config.memoryEnabled ? "on" : "off",
-            cycle: ["on", "off"],
-            hint: "on: cross-session memories (facts, preferences, decisions) are injected into the system prompt so the agent remembers between runs.",
-          },
-          {
-            key: "memoryScope",
-            label: "Memory scope",
-            value: config.memoryScope,
-            cycle: ["local", "global"],
-            hint: "local (the default): this folder keeps its own memory database at <folder>/.cucode/memory.db, so what cucode learns about one repository never arrives as a fact about another. global: one shared store for every folder. Chat personas pick their own scope when they are created; this row is the coding agent's.",
-          },
-          {
-            key: "memoryMaxChars",
-            label: "Memory chars",
-            value: String(config.memoryMaxChars),
-            numeric: { min: 0, max: 100_000, step: 100 },
-            hint: "Character budget for the injected memory block. Oldest unpinned memories are dropped first when it overflows.",
-          },
-          {
-            key: "memoryManage",
-            label: "Records",
-            value: "manage…",
-            action: "memory",
-            hint: "Open the memory manager: browse, view, create, edit and delete the records that get injected into the prompt. Space or a click opens it; Esc returns here.",
-          },
-          {
-            key: "showMemoryOps",
-            label: "Memory ops",
-            value: config.showMemoryOps ? "show" : "hide",
-            cycle: ["show", "hide"],
-            hint: "show: remember and recall tool calls, their boxes and results appear in the transcript like any other tool operation. hide (the default): memory operations stay internal and invisible.",
-          },
-        ],
-      },
-      {
         name: "Tools",
         fields: toolMenuFields(),
       },
       {
-        name: "Skills",
-        fields: skillMenuFields(),
-      },
-      {
-        name: "MCP",
-        fields: mcpMenuFields(),
-      },
-      {
         name: "Plugins",
         fields: pluginMenuFields(process.cwd()),
-      },
-      {
-        name: "Debug",
-        fields: [
-          {
-            key: "debugEnabled",
-            label: "Debug log",
-            value: config.debugEnabled ? "on" : "off",
-            cycle: ["on", "off"],
-            hint: "on: append protocol events to ~/.cucode/debug.log for troubleshooting provider, stream and tool behavior.",
-          },
-          {
-            key: "debugRawSys",
-            label: "Sys raw view",
-            value: config.debugRawSys ? "on" : "off",
-            cycle: ["on", "off"],
-            hint: "off (default): the second bar's Sys tab shows system-message content. on: show the complete raw JSON message objects.",
-          },
-          ...DEBUG_CHANNELS.map((channel): MenuField => ({
-            key: "debugChannelState",
-            label: channel,
-            value: config.debugChannels.includes(channel) ? "on" : "off",
-            cycle: ["on", "off"],
-            hint: `${DEBUG_CHANNEL_HINTS[channel]} Space or a click toggles; events land in the log only while the debug log above is on.`,
-          })),
-        ],
       },
       {
         name: "Agent",
@@ -1341,13 +1152,6 @@ export function openMenu(): void {
             hint: "Stop a response whose thinking passes this many characters (0 = no cap) and retry once with a nudge. Quantized models degrade in long reasoning first.",
           },
           {
-            key: "showReasoning",
-            label: "Show thinking",
-            value: config.showReasoning ? "show" : "hide",
-            cycle: ["show", "hide"],
-            hint: "show: the model's thinking appears as collapsible blocks in the transcript. hide: only the answer is shown.",
-          },
-          {
             key: "thinkingLevel",
             label: "Thinking level",
             value: config.thinkingLevel,
@@ -1374,9 +1178,21 @@ export function openMenu(): void {
   };
   for (const record of pluginConfigFields()) {
     const field = refreshPluginConfigField(record.field);
-    const group = state.menu.groups.find((g) => g.name === record.group);
-    if (group) group.fields.push(field);
-    else state.menu.groups.push({ name: record.group, fields: [field] });
+    const group = state.menu.groups.find((candidate) => candidate.name === record.group);
+    if (group) {
+      const beforeIndex = record.beforeField
+        ? group.fields.findIndex((candidate) => candidate.key === record.beforeField)
+        : -1;
+      if (beforeIndex >= 0) group.fields.splice(beforeIndex, 0, field);
+      else group.fields.push(field);
+      continue;
+    }
+    const newGroup = { name: record.group, fields: [field] };
+    const beforeIndex = record.before
+      ? state.menu.groups.findIndex((candidate) => candidate.name === record.before)
+      : -1;
+    if (beforeIndex >= 0) state.menu.groups.splice(beforeIndex, 0, newGroup);
+    else state.menu.groups.push(newGroup);
   }
   drawNow();
 }
@@ -1387,49 +1203,14 @@ export function currentField(): MenuField | undefined {
   return group?.fields[menu.index];
 }
 
-/** Keep the connection rows in sync while a profile/server switch is cycled. */
-function syncProviderMenuFields(): void {
-  const menu = state.menu;
-  if (!menu) return;
-  const fields = menu.groups.flatMap((group) => group.fields);
-  const profileField = fields.find((field) => field.key === "providerProfile");
-  const serverField = fields.find((field) => field.key === "providerServer");
-  if (!profileField || !serverField) return;
-  const modelField = fields.find((field) => field.key === "model");
-  const urlField = fields.find((field) => field.key === "providerUrl");
-  const keyField = fields.find((field) => field.key === "apiKey");
-  if (profileField.value === "manual") {
-    serverField.value = "manual";
-    serverField.cycle = ["manual"];
-    if (modelField) modelField.cycle = undefined;
-    return;
-  }
-  const profile = config.providerProfiles.find((candidate) => candidate.id === profileField.value);
-  const server = profile?.servers.find((candidate) => candidate.id === serverField.value)
-    ?? profile?.servers[0];
-  if (!profile || !server) {
-    serverField.value = "manual";
-    serverField.cycle = ["manual"];
-    if (modelField) modelField.cycle = undefined;
-    return;
-  }
-  serverField.value = server.id;
-  serverField.cycle = profile.servers.map((candidate) => candidate.id);
-  if (modelField) {
-    const requested = modelField.value;
-    modelField.value = server.models.includes(requested) ? requested : server.models[0] ?? "";
-    modelField.cycle = server.models.length ? server.models : undefined;
-  }
-  if (urlField) urlField.value = server.url;
-  if (keyField) keyField.value = server.apiKey;
-}
-
 /** Advance a switch field to its next choice (wraps around). */
 export function cycleMenuField(field: MenuField): void {
   if (!field.cycle?.length) return;
   const at = field.cycle.indexOf(field.value);
   field.value = field.cycle[(at + 1) % field.cycle.length];
-  if (field.key === "providerProfile" || field.key === "providerServer") syncProviderMenuFields();
+  if (field.action) {
+    runPluginMenuAction(field.action, field, { state, config, cwd: process.cwd() });
+  }
 }
 
 /** Wheel-adjust a numeric field by `dir` steps, clamped to its range. */
@@ -1450,7 +1231,7 @@ export function bumpMenuField(field: MenuField, dir: number): void {
  * starts selected, so the window opens ready to copy (Ctrl-C / right-click)
  * or to be replaced by a paste.
  */
-export type PromptEditorPurpose = "systemPrompt" | "compactInstructions";
+export type PromptEditorPurpose = MenuFieldKey;
 
 export function openPromptEditor(purpose: PromptEditorPurpose = "systemPrompt"): void {
   const field = state.menu?.groups
@@ -1463,7 +1244,11 @@ export function openPromptEditor(purpose: PromptEditorPurpose = "systemPrompt"):
     anchor: 0,
     scroll: 0,
     purpose,
-    title: purpose === "systemPrompt" ? "system prompt" : "compaction instructions",
+    title: purpose === "systemPrompt"
+      ? "system prompt"
+      : purpose === "compactInstructions"
+        ? "compaction instructions"
+        : field.label.toLowerCase(),
   };
   drawNow();
 }
@@ -1511,7 +1296,11 @@ export function applyPromptEditor(): void {
     .find((f) => f.key === purpose);
   if (field) field.value = ed.text;
   state.promptEdit = null;
-  const label = purpose === "compactInstructions" ? "Compaction instructions" : "System prompt";
+  const label = purpose === "compactInstructions"
+    ? "Compaction instructions"
+    : purpose === "systemPrompt"
+      ? "System prompt"
+      : field?.label ?? purpose;
   info(`${label} applied to the menu row. Enter there saves it.`);
   drawNow();
 }
@@ -1774,72 +1563,6 @@ export function saveMenu(): void {
     return field?.value ?? "";
   };
 
-  let providerUrl = get("providerUrl").trim();
-  let model = get("model").trim();
-  let apiKey = get("apiKey");
-  let selectedProfile: ProviderProfile | null = null;
-  let selectedServer: ProviderServerProfile | null = null;
-  let providerProfilesForSave: ProviderProfile[] | null = null;
-  const profileField = allFields.find((field) => field.key === "providerProfile");
-  const serverField = allFields.find((field) => field.key === "providerServer");
-  if (profileField && profileField.value !== "manual") {
-    const selectionConfig = {
-      ...config,
-      providerProfiles: normalizeProviderProfiles(config.providerProfiles),
-    } as Config;
-    const profile = selectionConfig.providerProfiles.find((candidate) => candidate.id === profileField.value);
-    let server = profile?.servers.find((candidate) => candidate.id === serverField?.value)
-      ?? profile?.servers[0];
-    const modelField = allFields.find((field) => field.key === "model");
-    const requestedModel = modelField?.value.trim() ?? "";
-    const selectionChanged = profileField.value !== config.activeProviderProfile
-      || (config.activeProviderServer !== "" && (serverField?.value ?? "") !== config.activeProviderServer);
-    // An empty starter profile can be filled from the current connection the
-    // first time it is saved from the menu.
-    if (profile && !server && providerUrl && requestedModel) {
-      server = { id: "default", name: "Default", url: providerUrl, apiKey, models: [requestedModel] };
-      profile.servers.push(server);
-    }
-    // A profile/server switch loads the saved values. Edits made without
-    // changing either selector are written back to that saved server.
-    if (profile && server && !selectionChanged) {
-      server.url = providerUrl;
-      server.apiKey = apiKey;
-      if (requestedModel && !modelField?.cycle?.length && !server.models.includes(requestedModel)) {
-        server.models.push(requestedModel);
-      }
-      if (!requestedModel) {
-        menu.notice = "Model is required.";
-        drawNow();
-        return;
-      }
-    }
-    const selectedModel = server?.models.includes(requestedModel) ? requestedModel : server?.models[0];
-    const error = selectProviderProfile(selectionConfig, profile?.id ?? profileField.value, server?.id, selectedModel);
-    if (error) {
-      menu.notice = error;
-      drawNow();
-      return;
-    }
-    if (profile && server && selectedModel) {
-      selectedProfile = profile;
-      selectedServer = server;
-      providerProfilesForSave = selectionConfig.providerProfiles;
-      providerUrl = selectionConfig.providerUrl;
-      apiKey = selectionConfig.apiKey;
-      model = selectionConfig.model;
-      profileField.value = profile.id;
-      if (serverField) {
-        serverField.value = server.id;
-        serverField.cycle = profile.servers.map((candidate) => candidate.id);
-      }
-      const urlField = allFields.find((field) => field.key === "providerUrl");
-      const keyField = allFields.find((field) => field.key === "apiKey");
-      if (urlField) urlField.value = server.url;
-      if (keyField) keyField.value = server.apiKey;
-      if (modelField) modelField.value = selectedModel;
-    }
-  }
   const maxContext = Number(get("maxContext").trim());
   const hasCompactFields = allFields.some((field) => field.key === "compactTriggerPercent");
   const compactTrigger = hasCompactFields
@@ -1857,16 +1580,6 @@ export function saveMenu(): void {
       ? "on"
       : "off";
 
-  if (!providerUrl) {
-    menu.notice = "Provider URL is required.";
-    drawNow();
-    return;
-  }
-  if (!model) {
-    menu.notice = "Model is required.";
-    drawNow();
-    return;
-  }
   const reasoningValue = get("reasoningInContext").trim().toLowerCase();
   const shellModeValue = get("shellMode").trim().toLowerCase();
 
@@ -1921,37 +1634,6 @@ export function saveMenu(): void {
       return;
     }
   }
-  const memoryValue = get("memoryEnabled").trim().toLowerCase();
-  const memoryScopeValue = get("memoryScope").trim().toLowerCase();
-  const memoryMaxChars = Number(get("memoryMaxChars").trim());
-  const hasMemoryOpsField = allFields.some((field) => field.key === "showMemoryOps");
-  const showMemoryOpsValue = hasMemoryOpsField
-    ? get("showMemoryOps").trim().toLowerCase()
-    : config.showMemoryOps
-      ? "show"
-      : "hide";
-  if (hasMemoryOpsField && showMemoryOpsValue !== "show" && showMemoryOpsValue !== "hide") {
-    menu.notice = "Memory ops must be 'show' or 'hide'.";
-    drawNow();
-    return;
-  }
-
-  if (memoryScopeValue !== "local" && memoryScopeValue !== "global") {
-    menu.notice = "Memory scope must be 'local' or 'global'.";
-    drawNow();
-    return;
-  }
-
-  if (memoryValue !== "on" && memoryValue !== "off") {
-    menu.notice = "Memory inject must be 'on' or 'off'.";
-    drawNow();
-    return;
-  }
-  if (!Number.isInteger(memoryMaxChars) || memoryMaxChars < 0) {
-    menu.notice = "Memory chars must be a non-negative integer.";
-    drawNow();
-    return;
-  }
   const hasChatMemoryField = allFields.some((field) => field.key === "chatMemoryPolicy");
   const chatMemoryPolicyValue = hasChatMemoryField
     ? get("chatMemoryPolicy").trim().toLowerCase()
@@ -1963,35 +1645,6 @@ export function saveMenu(): void {
     chatMemoryPolicyValue !== "off"
   ) {
     menu.notice = "Chat memory policy must be 'prompts', 'both' or 'off'.";
-    drawNow();
-    return;
-  }
-  const debugValue = get("debugEnabled").trim().toLowerCase();
-  const hasRawSysField = allFields.some((field) => field.key === "debugRawSys");
-  const rawSysValue = hasRawSysField
-    ? get("debugRawSys").trim().toLowerCase()
-    : config.debugRawSys
-      ? "on"
-      : "off";
-  const debugChannels: DebugChannel[] = [];
-  for (const field of allFields) {
-    if (field.key !== "debugChannelState") continue;
-    const value = field.value.trim().toLowerCase();
-    if (value !== "on" && value !== "off") {
-      menu.notice = `Debug channel "${field.label}" must be on or off.`;
-      drawNow();
-      return;
-    }
-    if (value === "on") debugChannels.push(field.label as DebugChannel);
-  }
-
-  if (debugValue !== "on" && debugValue !== "off") {
-    menu.notice = "Debug log must be 'on' or 'off'.";
-    drawNow();
-    return;
-  }
-  if (hasRawSysField && rawSysValue !== "on" && rawSysValue !== "off") {
-    menu.notice = "Sys raw view must be 'on' or 'off'.";
     drawNow();
     return;
   }
@@ -2133,31 +1786,11 @@ export function saveMenu(): void {
     drawNow();
     return;
   }
-  const skillsValue = get("skillsEnabled").trim().toLowerCase();
-  if (skillsValue !== "on" && skillsValue !== "off") {
-    menu.notice = "Skills index must be 'on' or 'off'.";
-    drawNow();
-    return;
-  }
   const docsValue = get("projectDocsEnabled").trim().toLowerCase();
   if (docsValue !== "on" && docsValue !== "off") {
     menu.notice = "Project docs must be 'on' or 'off'.";
     drawNow();
     return;
-  }
-  // Skill rows all share the skillState key; the label carries the skill
-  // name. Rebuild the whole map from the menu so states of skills that were
-  // deleted from disk fall out instead of lingering as orphans.
-  const skillStates: Record<string, SkillState> = {};
-  for (const field of allFields) {
-    if (field.key !== "skillState") continue;
-    const state = field.value.trim().toLowerCase();
-    if (!(SKILL_STATES as readonly string[]).includes(state)) {
-      menu.notice = `Skill "${field.label}" must be enabled, dormant or disabled.`;
-      drawNow();
-      return;
-    }
-    skillStates[field.label] = state as SkillState;
   }
   // Tool rows all share the toolState key; the label carries the tool name
   // (same trick as the skill rows). The map is written per name and only holds
@@ -2226,19 +1859,6 @@ export function saveMenu(): void {
     mcpToolStates[field.payload] = value === "on";
   }
 
-  const nextActiveProfile = selectedProfile?.id ?? "";
-  const nextActiveServer = selectedServer?.id ?? "";
-  const providerChanged = config.providerUrl !== providerUrl
-    || config.model !== model
-    || config.apiKey !== apiKey
-    || config.activeProviderProfile !== nextActiveProfile
-    || config.activeProviderServer !== nextActiveServer;
-  if (providerProfilesForSave) config.providerProfiles = providerProfilesForSave;
-  config.providerUrl = providerUrl;
-  config.model = model;
-  config.apiKey = apiKey;
-  config.activeProviderProfile = nextActiveProfile;
-  config.activeProviderServer = nextActiveServer;
   config.maxContext = maxContext;
   config.reasoningInContext = reasoningValue === "include";
   config.shellMode = shellModeValue;
@@ -2251,14 +1871,7 @@ export function saveMenu(): void {
     config.compactInstructions = compactInstructions;
     config.compactShowSummary = showSummaryValue === "on";
   }
-  config.memoryEnabled = memoryValue === "on";
-  config.memoryScope = memoryScopeValue === "global" ? "global" : "local";
-  config.memoryMaxChars = memoryMaxChars;
-  config.showMemoryOps = showMemoryOpsValue === "show";
   config.chatMemoryPolicy = chatMemoryPolicyValue as "prompts" | "both" | "off";
-  config.debugEnabled = debugValue === "on";
-  config.debugRawSys = rawSysValue === "on";
-  config.debugChannels = debugChannels;
   config.ambiguousWide = ambiguousValue === "on";
   config.diffMode = diffValue as DiffMode;
   config.mcpToolStates = mcpToolStates;
@@ -2285,13 +1898,29 @@ export function saveMenu(): void {
   config.chatShowReasoning = chatThinkValue === "show";
   config.thinkingLevel = thinkingValue;
   config.allowOutsideWorkspace = outsideValue === "on";
-  config.skillsEnabled = skillsValue === "on";
   config.projectDocsEnabled = docsValue === "on";
-  config.skillStates = skillStates;
   const toolsWereOff = disabledToolNames(config);
   config.toolStates = toolStates;
   config.pluginStates = pluginStates;
   config.settingsScope = scopeValue as ConfigScope;
+  const pluginConfigError = pluginConfigSave(allFields, config);
+  if (pluginConfigError) {
+    menu.notice = pluginConfigError;
+    drawNow();
+    return;
+  }
+  // Descriptor-backed rows use the same parser as config loading and plugin
+  // activation. This also covers keys which have no core Config property.
+  for (const field of allFields) {
+    const schema = pluginConfigSchema(field.key) ?? pluginConfigSchema(field.payload ?? "");
+    if (!schema || field.readonly) continue;
+    const result = setPluginConfigValue(config, schema.key, field.value);
+    if (!result.ok) {
+      menu.notice = `${field.label}: ${result.error ?? "invalid value"}`;
+      drawNow();
+      return;
+    }
+  }
   const savedTo = saveConfig(config);
   setAmbiguousWide(config.ambiguousWide);
   applyMouseCapture();
@@ -2310,10 +1939,6 @@ export function saveMenu(): void {
   const overridden = config.settingsScope === "global" ? projectOverrides(config) : [];
   if (overridden.length) {
     info(`In this folder the project settings still decide: ${overridden.join("; ")}. Edit ${projectConfigFile()} to change that.`);
-  }
-  // A new provider may run a different context window: re-probe it.
-  if (providerChanged) {
-    void startDeferredStartupDetection(true);
   }
   // MCP switches: connect newly enabled servers, drop disabled ones.
   for (const entry of config.mcpServers) {
@@ -2430,6 +2055,16 @@ export function handleMenuKey(key: Key): void {
   if (menu.groups[menu.groupIndex]?.name === "MCP" && handleMcpMenuKey(key, field)) {
     drawNow();
     return;
+  }
+
+  // Plugin buttons use the same Space/click contract as core buttons. Unknown
+  // actions fall through to the ordinary field editor, preserving a fallback.
+  if (field.action && !field.cycle && field.action !== "memory" && !field.action.startsWith("mcp")) {
+    if (key.kind === "char" && key.ch === " " && runPluginMenuAction(field.action, field, { state, config, cwd: process.cwd() })) {
+      menu.notice = "";
+      drawNow();
+      return;
+    }
   }
 
   if (field.readonly) {

@@ -9,7 +9,7 @@ const previousMd = process.env.CUCODE_MEMORY_MD;
 process.env.CUCODE_MEMORY_DB = join(root, "memory.db");
 process.env.CUCODE_MEMORY_MD = join(root, "MEMORY.md");
 const memory = await import("../src/memory");
-const { personaMemoryScope } = await import("../src/personas");
+const { personaMemoryScope } = await import("../src/plugins/personaProfiles");
 
 afterAll(() => {
   memory.closeMemoryDb();

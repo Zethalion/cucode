@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AcpServer, type AcpServerOptions } from "../src/acp";
+import { AcpServer, type AcpServerOptions } from "../src/plugins/acp";
 import { loadConfig } from "../src/config";
 import { createSession, type SessionRecord } from "../src/session";
 

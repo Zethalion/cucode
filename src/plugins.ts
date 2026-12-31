@@ -24,13 +24,45 @@ import type { Config } from "./config";
 import type { AppState } from "./main";
 import type { AgentMode } from "./mode";
 import type { MemoryStore } from "./memory";
-import type { PersonaProfile } from "./personas";
+import type { PersonaProfile } from "./plugins/personaProfiles";
 import type { PromptBlocks } from "./sessions";
 import type { ToolDefinition } from "./menu";
 import type { MenuField } from "./ui";
 import * as personaChatModule from "./plugins/personaChat";
 import * as contextCompactionModule from "./plugins/contextCompaction";
-import type { PluginCompaction } from "./surfaces";
+import * as skillsModule from "./plugins/skills";
+import * as providerProfilesModule from "./plugins/providerProfiles";
+import * as providerCapabilityModule from "./plugins/providerCapability";
+import * as debugLogModule from "./plugins/debugLog";
+import * as updatesModule from "./plugins/updates";
+import * as subagentsModule from "./plugins/subagents";
+import * as mcpClientModule from "./plugins/mcpClient";
+import * as memoryModule from "./plugins/memory";
+import * as statsViewModule from "./plugins/statsView";
+import * as undoPickerModule from "./plugins/undoPicker";
+import * as speedStatusModule from "./plugins/speedStatus";
+import * as mediaRenderModule from "./plugins/mediaRender";
+import * as webServerModule from "./plugins/webServer";
+import * as acpServerModule from "./plugins/acpServer";
+import type {
+  PluginCompaction,
+  PluginCompletionProvider,
+  PluginMenuAction,
+  PluginOverlay,
+  PluginProviderContribution,
+  PluginSessionView,
+  PluginTranscriptRenderer,
+} from "./surfaces";
+import {
+  applyPluginConfigSchemas,
+  normalizePluginConfigSchemas,
+  pluginConfigSchemasForPlugin,
+  registerPluginConfigSchemas,
+  removePluginConfigSchemas,
+} from "./pluginConfig";
+import type { PluginConfigSchema } from "./pluginConfig";
+import { registerProtocolEntrypoint, removeProtocolEntrypoints, stopProtocolEntrypoints } from "./protocol";
+import type { PluginProtocolEntrypoint } from "./protocol";
 import {
   CODE_SURFACE,
   clearPluginErrors,
@@ -47,149 +79,40 @@ import {
   recordPluginError,
   registerCommandRecord,
   registerCompactionRecord,
+  registerCompletionRecord,
   registerConfigFieldRecord,
   registerHookRecord,
+  registerMenuActionRecord,
+  registerOverlayRecord,
+  registerProviderRecord,
   registerPromptSectionRecord,
+  registerSessionViewRecord,
   registerStatusSegmentRecord,
   registerSurfaceRecord,
   registerToolRecord,
+  registerTranscriptRecord,
   removePluginContributions,
   runPluginTool,
+  type PluginCommand,
+  type PluginConfigContribution,
+  type PluginConfigField,
+  type PluginConfigFieldsProvider,
+  type PluginHookEvent,
+  type PluginHookHandler,
+  type PluginHookName,
+  type PluginPromptSection,
+  type ResolvedPluginConfigField,
+  type PluginStatusSegment,
+  type PluginSurface,
+  type PluginTool,
+  type PluginToolContext,
   startScreenSurfaces,
+  stopPluginWorkers,
   surfaceExists,
   surfaceFor,
 } from "./surfaces";
 
-export type PluginHookName =
-  | "sessionStart"
-  | "promptSubmit"
-  | "assistantReply"
-  | "turnStart"
-  | "turnEnd"
-  | "compaction"
-  | "modeSwitch"
-  | "configReload"
-  | "shutdown";
-
-export interface PluginHookEvent {
-  /** The tab the event belongs to, when there is one. */
-  state?: AppState;
-  /** Free-form payload; each hook documents its own fields. */
-  [key: string]: unknown;
-}
-
-export type PluginHookHandler = (event: PluginHookEvent) => void | Promise<void>;
-
-export interface PluginCommand {
-  /** Command name without the leading slash. */
-  name: string;
-  description: string;
-  /** Surfaces where the command is offered; omitted means every surface. */
-  surfaces?: readonly string[];
-  /**
-   * Handle the command. `rest` is what follows the command name; for colon
-   * commands (`/nick:Alice`) it starts with the colon. Return true when the
-   * command was handled; false/undefined lets core's built-in handler run.
-   */
-  handler: (rest: string, state: AppState) => boolean | void;
-}
-
-export interface PluginToolContext {
-  config: Config;
-  cwd: string;
-  state?: AppState;
-  mode?: AgentMode;
-}
-
-export interface PluginTool {
-  definition: ToolDefinition;
-  surfaces?: readonly string[];
-  execute: (args: Record<string, unknown>, context: PluginToolContext) => Promise<string> | string;
-}
-
-export interface PluginPromptSection {
-  id: string;
-  surfaces?: readonly string[];
-  text: (state: AppState, config: Config) => string;
-}
-
-export interface PluginStatusSegment {
-  id: string;
-  text: (state: AppState, config: Config) => string;
-}
-
-export interface PluginConfigField {
-  /** Config menu group this row belongs to (e.g. "Memory", "Context"). */
-  group: string;
-  field: MenuField;
-}
-
-export interface PluginSurface {
-  /** Stable surface id, persisted in session records and tabs.json. */
-  id: string;
-  label: string;
-  description: string;
-  /** Row shown on the startup mode chooser. */
-  startScreen?: { label: string; description: string };
-  /** Slash commands available on this surface; omitted means all core commands. */
-  commands?: readonly string[];
-  /** Help text for /help on this surface; omitted means core's help. */
-  helpText?: string;
-  /** Tool definitions offered on this surface; omitted means core tools + plugin tools. */
-  tools?: (config: Config) => ToolDefinition[];
-  /** "core" uses built-in/MCP/plugin tools; "none" refuses every tool. */
-  toolPolicy?: "core" | "none";
-  /** Whether config tool switches apply to this surface. */
-  toolSwitches?: boolean;
-  /** Whether plan/build agent modes apply to this surface. */
-  agentModes?: boolean;
-  /** Wire flag passed to streamChat: hidden thinking is not replayed. */
-  chatMode?: boolean;
-  /** Build the frozen head system prompt for this surface. */
-  systemPrompt?: (state: AppState, config: Config, precomputed?: PromptBlocks) => string;
-  /** Memory store chosen for this surface. */
-  memoryStore?: (persona: PersonaProfile | null, cwd: string) => MemoryStore;
-  /** Memory namespace for /memory commands on this surface. */
-  memoryPersona?: (state: AppState) => string;
-  /** Whether /memory local|global switches the store on this surface. */
-  memoryScopeSwitch?: boolean;
-  /** Words shown when /memory local|global is refused on this surface. */
-  memoryScopeHint?: (sub: string) => string;
-  /** Which config knob /think moves on this surface. */
-  reasoningKnob?: "showReasoning" | "chatShowReasoning";
-  /** Label /think prints for this surface ("chat" or "code"). */
-  reasoningLabel?: string;
-  /** Whether reasoning entries are visible on this surface. */
-  reasoningVisible?: (state: AppState, config: Config) => boolean;
-  /** Auto-title instruction appended to the conversation. */
-  titleInstruction?: (state: AppState) => string;
-  /** Compaction summarizer prompts for this surface. */
-  compaction?: (state: AppState, config: Config) => { system: string; user: string };
-  /** Status-row segments replacing core's thinking/shell/mode readouts. */
-  status?: (state: AppState, config: Config) => { thinking?: string; shell?: string; mode?: string };
-  /** ANSI colour for the mode segment (e.g. magenta for chat). */
-  modeColor?: string;
-  /** What clicking the mode segment does: flip plan/build or open a chooser. */
-  statusClick?: "mode" | "persona";
-  /** Speaker label and reasoning visibility for the transcript renderer. */
-  transcript?: (state: AppState, config: Config) => { assistantName: string; showReasoning: boolean };
-  /** Called when this surface becomes active. */
-  onEnter?: (state: AppState) => void;
-  /** Status notice shown when entering this surface. */
-  enterMessage?: (state: AppState) => string;
-  /** Called when this surface is chosen from the startup chooser. */
-  onChoose?: (state: AppState) => void;
-  /** Activate a named persona on this surface; returns false when unknown. */
-  activatePersona?: (state: AppState, name: string) => boolean;
-  /** Edit the surface's own prompt (/soul, /system); returns true when handled. */
-  editPrompt?: (state: AppState, text: string, command: string) => boolean;
-  /** Restore the persona field from a saved session record. */
-  restorePersona?: (record: { persona?: string | null }) => string | null;
-  /** Whether /new carries the active persona into the new tab. */
-  carryPersona?: boolean;
-  /** Words returned when a tool is called on a tool-free surface. */
-  toolUnavailableMessage?: (name: string) => string;
-}
+export type { PluginHookName, PluginHookEvent, PluginHookHandler, PluginCommand, PluginToolContext, PluginTool, PluginPromptSection, PluginStatusSegment, PluginConfigField, PluginConfigFieldsProvider, PluginConfigContribution, ResolvedPluginConfigField, PluginSurface } from "./surfaces";
 
 export interface PluginManifest {
   id: string;
@@ -202,22 +125,38 @@ export interface PluginManifest {
   builtIn?: boolean;
   /** Whether the plugin starts enabled when pluginStates has no entry. */
   defaultEnabled?: boolean;
+  /** Optional declarative config schema, also accepted from plugin.json. */
+  config?: PluginConfigSchema[];
 }
 
 export interface PluginModule {
   manifest?: PluginManifest;
+  /** Module-exported descriptors are merged with manifest descriptors. */
+  config?: PluginConfigSchema[];
   activate(ctx: PluginContext): void;
 }
 
 export interface PluginContext {
   pluginId: string;
+  /** Live config and workspace are available to external plugins too. */
+  readonly config: Config;
+  readonly cwd: string;
+  readonly state?: AppState;
   registerCommand(command: PluginCommand): void;
   registerSurface(surface: PluginSurface): void;
   registerHook(name: PluginHookName, handler: PluginHookHandler): void;
   registerTool(tool: PluginTool): void;
   registerPromptSection(section: PluginPromptSection): void;
   registerStatusSegment(segment: PluginStatusSegment): void;
-  registerConfigField(field: PluginConfigField): void;
+  registerConfigField(field: PluginConfigContribution): void;
+  registerConfigSchemas(schemas: PluginConfigSchema[] | unknown): void;
+  registerMenuAction(action: PluginMenuAction): void;
+  registerCompletionProvider(provider: PluginCompletionProvider): void;
+  registerOverlay(overlay: PluginOverlay): void;
+  registerSessionView(view: PluginSessionView): void;
+  registerTranscriptRenderer(renderer: PluginTranscriptRenderer): void;
+  registerProtocol(entrypoint: PluginProtocolEntrypoint): void;
+  registerProvider(provider: PluginProviderContribution): void;
   registerCompaction(compaction: PluginCompaction): void;
   onDispose(callback: () => void): void;
   log(message: string): void;
@@ -272,12 +211,26 @@ function pluginManifestFor(id: string, module: PluginModule, fallback?: PluginMa
     entry: base.entry,
     builtIn: base.builtIn ?? false,
     defaultEnabled: base.defaultEnabled ?? true,
+    config: base.config,
   };
 }
 
-function createContext(pluginId: string, disposers: (() => void)[]): PluginContext {
+export interface PluginActivationOptions {
+  cwd?: string;
+  state?: AppState;
+}
+
+function createContext(
+  pluginId: string,
+  disposers: (() => void)[],
+  cwd = process.cwd(),
+  state?: AppState,
+): PluginContext {
   return {
     pluginId,
+    cwd,
+    state,
+    get config() { return config; },
     registerCommand(command) {
       registerCommandRecord(pluginId, command);
     },
@@ -299,6 +252,36 @@ function createContext(pluginId: string, disposers: (() => void)[]): PluginConte
     registerConfigField(field) {
       registerConfigFieldRecord(pluginId, field);
     },
+    registerConfigSchemas(schemas) {
+      registerPluginConfigSchemas(pluginId, [
+        ...pluginConfigSchemasForPlugin(pluginId),
+        ...normalizePluginConfigSchemas(schemas),
+      ]);
+      for (const issue of applyPluginConfigSchemas(config as Record<string, unknown>)) {
+        recordPluginError(pluginId, undefined, `config "${issue.key}": ${issue.message}`);
+      }
+    },
+    registerMenuAction(action) {
+      registerMenuActionRecord(pluginId, action);
+    },
+    registerCompletionProvider(provider) {
+      registerCompletionRecord(pluginId, provider);
+    },
+    registerOverlay(overlay) {
+      registerOverlayRecord(pluginId, overlay);
+    },
+    registerSessionView(view) {
+      registerSessionViewRecord(pluginId, view);
+    },
+    registerTranscriptRenderer(renderer) {
+      registerTranscriptRecord(pluginId, renderer);
+    },
+    registerProtocol(entrypoint) {
+      registerProtocolEntrypoint({ ...entrypoint, pluginId });
+    },
+    registerProvider(provider) {
+      registerProviderRecord(pluginId, provider);
+    },
     registerCompaction(compaction) {
       registerCompactionRecord(pluginId, compaction);
     },
@@ -318,13 +301,26 @@ export function activatePlugin(
   manifest: PluginManifest,
   source: PluginInfo["source"] = "builtin",
   path = "",
+  options: PluginActivationOptions = {},
 ): void {
   if (activePlugins.has(id)) return;
   const disposers: (() => void)[] = [];
-  const ctx = createContext(id, disposers);
+  const ctx = createContext(id, disposers, options.cwd, options.state);
   try {
+    const schemas = [...(manifest.config ?? []), ...(module.config ?? [])];
+    if (schemas.length) {
+      registerPluginConfigSchemas(id, schemas);
+      for (const issue of applyPluginConfigSchemas(config as Record<string, unknown>)) {
+        recordPluginError(id, path, `config "${issue.key}": ${issue.message}`);
+      }
+    }
     module.activate(ctx);
   } catch (error) {
+    removePluginContributions(id);
+    removePluginConfigSchemas(id);
+    for (const dispose of disposers) {
+      try { dispose(); } catch { /* the activation diagnostic is the useful one */ }
+    }
     recordPluginError(id, path, `activation failed: ${(error as Error)?.message ?? String(error)}`);
     return;
   }
@@ -348,6 +344,7 @@ export function deactivatePlugin(id: string): void {
     }
   }
   activePlugins.delete(id);
+  removePluginConfigSchemas(id);
 }
 
 export function activePluginIds(): string[] {
@@ -358,6 +355,20 @@ export function activePluginIds(): string[] {
 const BUILTIN_MODULES: Record<string, PluginModule> = {
   "persona-chat": personaChatModule,
   "context-compaction": contextCompactionModule,
+  "skills": skillsModule,
+  "provider-profiles": providerProfilesModule,
+  "provider-capability": providerCapabilityModule,
+  "debug-log": debugLogModule,
+  "updates": updatesModule,
+  "subagents": subagentsModule,
+  "mcp-client": mcpClientModule,
+  "memory": memoryModule,
+  "stats-view": statsViewModule,
+  "undo-picker": undoPickerModule,
+  "speed-status": speedStatusModule,
+  "media-render": mediaRenderModule,
+  "web-server": webServerModule,
+  "acp-server": acpServerModule,
 };
 
 let builtinActivated = false;
@@ -415,6 +426,13 @@ function normalizeManifest(raw: unknown, dir: string): PluginManifest | null {
   const root = resolve(dir);
   if (resolved !== root && !resolved.startsWith(root + sep)) return null;
   if (!existsSync(resolved)) return null;
+  let configSchemas: PluginConfigSchema[];
+  try {
+    configSchemas = normalizePluginConfigSchemas(obj.config);
+  } catch (error) {
+    recordPluginError(id, join(dir, "plugin.json"), `invalid config schema: ${(error as Error)?.message ?? String(error)}`);
+    return null;
+  }
   return {
     id,
     name,
@@ -423,6 +441,7 @@ function normalizeManifest(raw: unknown, dir: string): PluginManifest | null {
     entry,
     builtIn: false,
     defaultEnabled: typeof obj.defaultEnabled === "boolean" ? obj.defaultEnabled : true,
+    config: configSchemas,
   };
 }
 
@@ -533,7 +552,9 @@ async function importPluginModule(entry: string): Promise<PluginModule> {
     throw new Error("plugin entry must export activate(ctx)");
   }
   const manifest = (mod.manifest ?? (mod.default as Record<string, unknown> | undefined)?.manifest) as PluginManifest | undefined;
-  return { manifest, activate: activate as PluginModule["activate"] };
+  const exportedConfig = mod.config ?? (mod.default as Record<string, unknown> | undefined)?.config;
+  const configSchemas = normalizePluginConfigSchemas(exportedConfig);
+  return { manifest, activate: activate as PluginModule["activate"], config: configSchemas };
 }
 
 /** Load enabled external plugins; built-in plugins are already registered. */
@@ -551,7 +572,7 @@ export async function loadPlugins(cwd = process.cwd()): Promise<void> {
       const module = externalModules.get(id) ?? await importPluginModule(discovered.entry);
       externalModules.set(id, module);
       externalEntries.set(id, discovered.entry);
-      activatePlugin(id, module, discovered.manifest, discovered.source, discovered.path);
+      activatePlugin(id, module, discovered.manifest, discovered.source, discovered.path, { cwd });
     } catch (error) {
       recordPluginError(id, discovered.entry, `load failed: ${(error as Error)?.message ?? String(error)}`);
     }
@@ -566,11 +587,14 @@ export async function reloadPlugins(cwd = process.cwd()): Promise<void> {
   externalModules.clear();
   externalEntries.clear();
   ensureBuiltinPluginsActivated();
+  // Rebuild built-in contributions too: a reload is a fresh activation, not a
+  // frozen registry entry. This also refreshes dynamically discovered rows.
+  for (const id of Object.keys(BUILTIN_MODULES)) deactivatePlugin(id);
   // Built-in plugins: activate when enabled, deactivate when switched off.
   for (const [id, module] of Object.entries(BUILTIN_MODULES)) {
     const manifest = pluginManifestFor(id, module, module.manifest);
     if (pluginEnabled(manifest, config)) {
-      if (!activePlugins.has(id)) activatePlugin(id, module, manifest, "builtin", "built-in");
+      if (!activePlugins.has(id)) activatePlugin(id, module, manifest, "builtin", "built-in", { cwd });
     } else {
       deactivatePlugin(id);
     }
@@ -589,7 +613,7 @@ export async function reloadPlugins(cwd = process.cwd()): Promise<void> {
       const module = externalModules.get(id) ?? await importPluginModule(plugin.entry);
       externalModules.set(id, module);
       externalEntries.set(id, plugin.entry);
-      activatePlugin(id, module, plugin.manifest, plugin.source, plugin.path);
+      activatePlugin(id, module, plugin.manifest, plugin.source, plugin.path, { cwd });
     } catch (error) {
       recordPluginError(id, plugin.entry, `load failed: ${(error as Error)?.message ?? String(error)}`);
     }
@@ -599,6 +623,8 @@ export async function reloadPlugins(cwd = process.cwd()): Promise<void> {
 /** Run shutdown hooks and clear every active plugin contribution. */
 export function shutdownPlugins(state?: AppState): void {
   invokePluginHook("shutdown", { state });
+  if (state) void stopPluginWorkers({ state, config, cwd: process.cwd() });
+  void stopProtocolEntrypoints({ config, cwd: process.cwd(), args: process.argv.slice(2) });
   for (const id of [...activePlugins.keys()]) deactivatePlugin(id);
 }
 

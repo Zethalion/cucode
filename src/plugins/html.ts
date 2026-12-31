@@ -1,5 +1,5 @@
-import { renderTranscript, type Entry } from "./ui";
-import type { Config } from "./config";
+import { renderTranscript, type Entry } from "../ui";
+import type { Config } from "../config";
 
 /**
  * Terminal-to-web bridge. The web server renders transcripts with the very

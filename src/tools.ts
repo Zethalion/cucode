@@ -2,9 +2,11 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { toolEnabled, type Config, type ShellChoice } from "./config";
 import { AgentMode, CucodeMode, isWriteTool, modeAllowsTool, modeDisabledMessage } from "./mode";
-import { pluginToolByName, runPluginTool, surfaceFor } from "./surfaces";
+import { pluginToolByName, runPluginTool, surfaceFor, type PluginToolContext, type SubagentHooks } from "./surfaces";
 import { startShell, type ShellJob } from "./shell";
-import { MAX_PARALLEL_TASKS } from "./taskpool";
+import { MAX_PARALLEL_TASKS, TOOL_SLOTS } from "./taskpool";
+import type { BatchCapability } from "./plugins/capacity";
+import type { AppState } from "./main";
 import {
   displayPath,
   grantDirFor,
@@ -21,12 +23,9 @@ export const SHELL_GRACE_MS = Math.max(
   0,
   Number(process.env.CUCODE_SHELL_GRACE ?? 5_000) || 0,
 );
-import { addMemory, searchMemories, MEMORY_KINDS } from "./memory";
-import { loadSkill } from "./skills";
-import { SUBAGENT_LOG_CHARS, SUBAGENT_TOOLS, newSubagentWorker, runSubagent, subagentBudget, type SubagentResult, type SubagentWorker } from "./subagents";
 import { displayToolArguments } from "./text";
 import { diffBlock } from "./diff";
-import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./image";
+import { analyzeImage, formatImageStats, isImagePath, parseImageCrop, type ImageCrop } from "./plugins/image";
 
 export const IMAGE_READ_NOTE =
   "The file is an image: it is shown to the user as a thumbnail in the chat (they can click it to expand). Its pixels are not returned as text — describe what you need to see, or ask the user.";
@@ -195,93 +194,6 @@ export const TOOL_DEFINITIONS = [
   {
     type: "function",
     function: {
-      name: "remember",
-      description:
-        "Save a durable fact, preference, or decision to the cross-session memory store (~/.cucode/memory.db). " +
-        "Future sessions carry ONE index line per record - the id, kind, topic and your summary - and use `recall` " +
-        "to read the full text, so write the first sentence to stand alone as that line: the rest is kept, not " +
-        "shown. A near-duplicate of an existing record merges into it instead of being filed twice, and naming " +
-        "`replaces` retires an older fact (it stays for audit, out of the index). Do not store anything the repo " +
-        "already records.",
-      parameters: {
-        type: "object",
-        properties: {
-          content: { type: "string", description: "The fact to remember, one or two sentences." },
-          kind: {
-            type: "string",
-            enum: ["note", "preference", "decision", "fact", "reference"],
-            description: "Memory kind. Default note.",
-          },
-          title: { type: "string", description: "Short label for the memory. Optional." },
-          tags: { type: "string", description: "Comma-separated tags, e.g. build,test. Optional." },
-          pin: { type: "boolean", description: "Pin so it is always listed first. Default false." },
-          summary: {
-            type: "string",
-            description: "The index line (120 chars). Derived from the first sentence when omitted.",
-          },
-          topic: {
-            type: "string",
-            description: "Grouping key for the index. Defaults to the first tag.",
-          },
-          replaces: {
-            type: "integer",
-            description: "Id of a record this one supersedes; it stops being injected, both stay on disk.",
-          },
-          valid_until: {
-            type: "string",
-            description: "ISO date this fact stops being carried (engine versions, ports, served model ids).",
-          },
-        },
-        required: ["content"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "recall",
-      description:
-        "Read the cross-session memory store: the system prompt carries only one index line per record, so this " +
-        "is where the full text lives. Search words are ranked by where they match (title, tags and topic first, " +
-        "then the summary, then the body), so a query in different words still reaches the record.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Text to search across all memories." },
-          kind: {
-            type: "string",
-            enum: ["note", "preference", "decision", "fact", "reference", "all"],
-            description: "Limit to one kind. Default all.",
-          },
-          topic: { type: "string", description: "Limit to one topic, e.g. strata. Optional." },
-          include_stale: {
-            type: "boolean",
-            description: "Include superseded, expired and set-aside records. Default false.",
-          },
-          limit: { type: "integer", description: "Maximum matches to return. Default 10." },
-        },
-        required: ["query"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "skill",
-      description:
-        "Load one skill's full instructions on demand. The system prompt carries only a compact index (name + description); call with the exact name when a task clearly matches an available skill, then follow the returned instructions.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Exact skill name from the index." },
-        },
-        required: ["name"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
       name: "ask_user",
       description:
         "Pause the turn and put a concrete choice to the person: a question plus two to six short options, rendered as a selectable popup. cucode appends a final row - \"you decide, proceed on your own judgment\" - and the input box stays live, so the person can type their own answer instead of picking a row; whatever comes back is this tool's result. Esc closes the popup and STOPS the turn: the person took the floor back, so do not pick a course, re-ask, or carry on. Keep each option to one short clause: the box wraps a long one across rows, but a choice that needs a sentence of explanation belongs in the question. Use it when a decision genuinely belongs to the person and the options are known; ask in prose when the answer is open-ended.",
@@ -299,40 +211,6 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
-  {
-    type: "function",
-    function: {
-      name: "subagent",
-      description:
-        "Hand one bounded reading task to a fresh conversation and take back only its report. The worker " +
-        "starts with no memory of this chat, reads with its own tools (read_file, glob, grep, shell) and " +
-        "cannot write, so the grep output and file scrolls it wades through never enter this " +
-        "conversation's prompt. cucode offers it only while the provider decodes two or more " +
-        "conversations at once - it reads the server's own slot count, and one spare slot means one " +
-        "worker at a time. Use it for \"where is X handled\", \"which of these files writes Y\", or a " +
-        "survey whose raw output you would rather not carry: not for a change you are about to make " +
-        "yourself. The brief must be self-contained - the worker cannot see this conversation - so name " +
-        "the paths, the question and the shape of the answer.",
-      parameters: {
-        type: "object",
-        properties: {
-          task: {
-            type: "string",
-            description: "The whole brief: what to find out, and what the report should say.",
-          },
-          scope: {
-            type: "string",
-            description: "Paths, symbols or names to start from (optional).",
-          },
-          maxSteps: {
-            type: "integer",
-            description: "Tool rounds the worker may use (default 12, ceiling 24).",
-          },
-        },
-        required: ["task"],
-      },
-    },
-  },
 ] as const;
 
 /** Every built-in tool name, in registry order. */
@@ -343,17 +221,13 @@ export const BUILTIN_TOOL_NAMES: string[] = TOOL_DEFINITIONS.map((tool) => tool.
  * settings (config menu, Tools tab). MCP servers bring their own enabled flag,
  * handled where their tools are collected.
  *
- * `subagent` answers to the provider as well as to settings: it is offered only
- * while the server has a decode slot to run a worker in (two or more at once,
- * this thread keeping one). A model that is never shown the tool cannot call it,
- * which is the point - on a single-slot server a "worker" would only queue behind
- * this conversation and slow both.
+ * Plugin tools can add their own enable predicates through the contribution
+ * registry; the built-in list itself only applies settings and mode policy.
  */
 export function enabledToolDefinitions(config: Config, mode: AgentMode = "build") {
   return TOOL_DEFINITIONS.filter((tool) => {
     const name = tool.function.name;
     if (!toolEnabled(config, name) || !modeAllowsTool(mode, name)) return false;
-    if (name === "subagent") return subagentBudget(config) >= 1;
     return true;
   });
 }
@@ -384,7 +258,7 @@ export function toolDisabledMessage(name: string): string {
   );
 }
 
-function truncate(text: string, limit: number): string {
+export function truncate(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = "\n… output truncated …\n";
   const head = Math.max(0, Math.floor((limit - marker.length) / 2));
@@ -515,25 +389,6 @@ export function readFileForPrompt(path: string, config: Config, cwd: string): st
   );
 }
 
-/**
- * Hooks the calling surface (the TUI's turn loop) installs so a delegated
- * worker appears as a subtask the user can watch: a yellow header tab plus its
- * own pane. `tools.ts` stays the only place a worker runs; these callbacks only
- * report what it is doing, and `started` hands back nothing because the record
- * itself is the live view - the pane reads it while the run is still going.
- */
-export interface SubagentHooks {
-  /** The worker exists and may start: open its tab. */
-  started: (worker: SubagentWorker) => void;
-  /** One step of progress, already folded into the worker's record. */
-  progress: (worker: SubagentWorker) => void;
-  /** The run is over (report, refusal, stop or failure). */
-  finished: (
-    worker: SubagentWorker,
-    outcome: { report?: string; error?: string; cancelled?: boolean },
-  ) => void;
-}
-
 export async function runTool(
   name: string,
   rawArguments: string,
@@ -546,6 +401,7 @@ export async function runTool(
   cucodeMode: CucodeMode = "code",
   signal?: AbortSignal,
   subagent?: SubagentHooks,
+  state?: AppState,
 ): Promise<string> {
   const surface = surfaceFor(cucodeMode);
   if (surface?.toolPolicy === "none") {
@@ -560,19 +416,50 @@ export async function runTool(
   if (!toolEnabled(config, name)) {
     throw new Error(toolDisabledMessage(name));
   }
-  // Plan mode is read-only: write tools are refused the same way, so a call
-  // that arrives anyway (a hallucinated name, or a turn built before the
-  // switch) answers in words instead of writing.
-  if (mode === "plan" && isWriteTool(name)) {
+  const pluginTool = pluginToolByName(name, cucodeMode);
+  // Plan mode is read-only for built-in and plugin-owned write tools alike.
+  if (mode === "plan" && (isWriteTool(name) || pluginTool?.write)) {
     throw new Error(modeDisabledMessage(name, mode));
   }
   const args = parseArguments(rawArguments);
   const outputLimit = Math.max(200, config.maxToolOutputChars);
-  // Plugin tools run before the built-in switch: a plugin registers its tool
-  // definition and executor together, and only surfaces that offer it reach here.
-  const pluginTool = pluginToolByName(name, cucodeMode);
+  // Plugin tools run before the built-in switch. Give them the same host
+  // services as built-ins rather than a reduced config-only context.
   if (pluginTool) {
-    return await runPluginTool(name, args, { config, cwd, mode, cucodeMode });
+    const capability: BatchCapability = {
+      parallel: Math.max(0, Math.floor(config.providerParallel || 0)),
+      parked: Math.max(0, Math.floor(config.providerParked || 0)),
+      method: (config.providerBatchMethod || "unknown") as BatchCapability["method"],
+    };
+    const context: PluginToolContext = {
+      config,
+      cwd,
+      state,
+      mode,
+      cucodeMode,
+      onShellBackground,
+      outside,
+      askUser,
+      taskSlots: TOOL_SLOTS,
+      providerCapability: capability,
+      signal,
+      subagent,
+      runTool: (nestedName, nestedArgs, options) => runTool(
+        nestedName,
+        typeof nestedArgs === "string" ? nestedArgs : JSON.stringify(nestedArgs),
+        config,
+        cwd,
+        onShellBackground,
+        outside,
+        options?.mode ?? mode,
+        askUser,
+        cucodeMode,
+        options?.signal ?? signal,
+        subagent,
+        state,
+      ),
+    };
+    return await runPluginTool(name, args, context);
   }
 
   switch (name) {
@@ -721,107 +608,6 @@ export async function runTool(
       return `User answered: ${answer}`;
     }
 
-    case "subagent": {
-      const task = String(args.task ?? "").trim();
-      if (!task) throw new Error("subagent requires a task");
-      const budget = subagentBudget(config);
-      if (budget < 1) {
-        // The tool is only offered when a slot exists, so arriving here means
-        // the provider moved under the session, or the model called a tool it
-        // was never shown. Either way: say what the server can do, not a error.
-        return (
-          `[subagent did not run: the provider decodes ${config.providerParallel || "an unknown number of"} ` +
-          "conversation(s) at a time, so there is no slot for a worker. Do the reading yourself, or ask the " +
-          "user to start the server with two or more batch slots.`]"
-        );
-      }
-      // A worker reads. The allowlist is enforced in the injected runner, not
-      // just in the list it is shown: a hallucinated write_file comes back as a
-      // refusal instead of touching the repo. (Plan mode is not the guard here -
-      // it counts `shell` as a write, and a worker that cannot run `rg` or
-      // `bun test` is a worker that cannot finish.)
-      const workerTools = TOOL_DEFINITIONS.filter((tool) =>
-        (SUBAGENT_TOOLS as readonly string[]).includes(tool.function.name),
-      );
-      // The worker gets its own abort controller, chained to the turn's: closing
-      // its tab stops only that worker, while Esc on the turn still stops both.
-      const worker = newSubagentWorker(task, String(args.scope ?? ""));
-      const controller = new AbortController();
-      const stopTurn = () => controller.abort();
-      if (signal) {
-        if (signal.aborted) stopTurn();
-        else signal.addEventListener("abort", stopTurn, { once: true });
-      }
-      let cancelNotice = "";
-      worker.cancel = () => {
-        cancelNotice = "cancelled by the user";
-        controller.abort();
-      };
-      subagent?.started(worker);
-      let result: SubagentResult;
-      try {
-        result = await runSubagent(
-          { task, scope: worker.scope, maxSteps: Number(args.maxSteps ?? 0) || undefined },
-          {
-            config,
-            cwd,
-            tools: workerTools,
-            signal: controller.signal,
-            runTool: async (workerName, rawArguments, workerConfig, workerCwd) => {
-              if (!(SUBAGENT_TOOLS as readonly string[]).includes(workerName)) {
-                return `[${workerName} is not available to a subagent: it reads and searches, it does not change things]`;
-              }
-              return runTool(workerName, rawArguments, workerConfig, workerCwd, undefined, outside, "build", undefined, "code", controller.signal);
-            },
-            onEvent: (event) => {
-              if (event.type === "acquired") {
-                worker.startedAt = Date.now();
-                worker.tail = "round 1 · thinking";
-              } else if (event.type === "round") {
-                worker.steps = event.step;
-                if (event.content.trim()) {
-                  worker.log.push({ kind: "assistant", text: event.content.trim(), t: Date.now() });
-                }
-                worker.tail = `round ${event.step} · ${event.content.trim() ? "said something" : "calling tools"}`;
-              } else {
-                worker.toolCalls += 1;
-                worker.log.push({
-                  kind: "tool",
-                  text: `${event.name}(${displayToolArguments(event.arguments)})\n${event.output.slice(0, SUBAGENT_LOG_CHARS)}${event.output.length > SUBAGENT_LOG_CHARS ? "…[shown in the pane, capped]" : ""}`,
-                  t: Date.now(),
-                });
-                worker.tail = `round ${worker.steps} · ${event.name}`;
-              }
-              // A worker's log is a live view, not an archive: keep its tail.
-              if (worker.log.length > 60) worker.log.splice(0, worker.log.length - 60);
-              subagent?.progress(worker);
-            },
-          },
-        );
-      } catch (error) {
-        const why = error instanceof Error ? error.message : String(error);
-        // Closing the tab is the one stop cucode causes on purpose, so it answers
-        // in words the model can act on. A turn abort or a provider failure keeps
-        // the old contract and propagates: the turn loop already turns it into
-        // "Tool error: …" for the conversation.
-        subagent?.finished(worker, { error: cancelNotice || why, cancelled: !!cancelNotice });
-        if (!cancelNotice) throw error;
-        return (
-          `[subagent ${worker.id} stopped: the user closed its tab (${why}). It had used ` +
-          `${worker.steps} round(s) and ${worker.toolCalls} tool call(s). Work without it.]`
-        );
-      } finally {
-        signal?.removeEventListener("abort", stopTurn);
-      }
-      if (result.refused) {
-        // Nothing ran, so no tab earned one: retire it and say so in words.
-        subagent?.finished(worker, { error: result.refused });
-        return `[subagent did not run: ${result.refused}. Work without it.]`;
-      }
-      subagent?.finished(worker, { report: result.report });
-      return `[subagent report - ${result.steps} round(s), ${result.toolCalls} tool call(s)]\n${result.report}`;
-    }
-
     case "shell": {
       const command = String(args.command ?? "");
       if (!command) throw new Error("shell requires a command");
@@ -847,68 +633,6 @@ export async function runTool(
         return `[shell ${job.id}: "${command}" is queued behind the running tasks (cucode runs at most ${MAX_PARALLEL_TASKS} parallel tasks at once, all kinds together). It will start on its own when a slot frees; its output will be added to the conversation automatically when it finishes. Keep working, do not re-run or poll for it.]`;
       }
       return `[shell ${job.id}: "${command}" is still running after ${Math.round(SHELL_GRACE_MS / 100) / 10}s and was moved to the background. Its output will be added to the conversation automatically when it finishes; keep working, do not re-run or poll for it.]`;
-    }
-
-    case "remember": {
-      const content = String(args.content ?? "").trim();
-      if (!content) throw new Error("remember requires content");
-      const replaces = Number(args.replaces ?? 0);
-      const saved = addMemory({
-        content,
-        kind: String(args.kind ?? "note"),
-        title: String(args.title ?? ""),
-        tags: String(args.tags ?? ""),
-        pin: Boolean(args.pin),
-        summary: String(args.summary ?? ""),
-        topic: String(args.topic ?? ""),
-        replaces: Number.isInteger(replaces) && replaces > 0 ? replaces : undefined,
-        validUntil: String(args.valid_until ?? ""),
-      });
-      // A write that landed on an existing row is a merge, and saying so is how
-      // the model stops filing the same fact a third time.
-      const merged = saved.created !== saved.updated;
-      return (
-        `${merged ? "Merged into" : "Saved"} memory #${saved.id} [${saved.kind}]` +
-        `${saved.pinned ? " pinned" : ""}${saved.replaces ? ` (replaces #${saved.replaces})` : ""}: ${saved.summary}`
-      );
-    }
-
-    case "recall": {
-      const query = String(args.query ?? "");
-      const kind = String(args.kind ?? "all");
-      if (kind !== "all" && !(MEMORY_KINDS as readonly string[]).includes(kind)) {
-        throw new Error(`recall: bad kind "${kind}". use: ${MEMORY_KINDS.join("|")}|all`);
-      }
-      const limit = Math.min(Math.max(1, Number(args.limit ?? 10)), 50);
-      const topic = String(args.topic ?? "").trim().toLowerCase();
-      const matches = searchMemories(query, kind, {
-        includeStale: Boolean(args.include_stale),
-        topic: topic || undefined,
-      }).slice(0, limit);
-      if (!matches.length) return `(no memories matching "${query}")`;
-      // The prompt carries one line per record, so this is where the text is:
-      // full content, plus the provenance that says whether to trust it.
-      return truncate(
-        matches
-          .map(
-            (m) =>
-              `#${m.id} [${m.kind}]${m.pinned ? " pinned" : ""}${m.stale ? " stale" : ""}${m.replaced_by ? ` replaced by #${m.replaced_by}` : ""} ` +
-              `${m.title ? `${m.title}: ` : ""}${m.content}` +
-              `${m.tags ? ` (${m.tags})` : ""}  topic ${m.topic || "-"}  updated ${m.updated}` +
-              `${m.valid_until ? `  valid until ${m.valid_until}` : ""}  retrieved ${m.hits}×`,
-          )
-          .join("\n"),
-        outputLimit,
-      );
-    }
-
-    case "skill": {
-      const name = String(args.name ?? "").trim();
-      if (!name) throw new Error("skill requires a name");
-      if (!config.skillsEnabled) {
-        return "[skills are switched off (config menu, Skills tab: Skills index off); no skill was loaded.]";
-      }
-      return truncate(loadSkill(name, config, cwd), outputLimit);
     }
 
     default:

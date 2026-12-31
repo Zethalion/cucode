@@ -81,8 +81,20 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitFor = async (predicate: () => boolean, timeoutMs = 5000): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await wait(50);
+  }
+  return false;
+};
 
+await waitFor(() => output.includes("choose a mode"));
 proc.terminal!.write("first prompt\r");
+await waitFor(() => requests.some((body) =>
+  (body.messages ?? []).some((m: any) => String(m.content ?? "") === "first prompt"),
+));
 await wait(1000);
 proc.terminal!.write("second prompt\r");
 await wait(1200);
@@ -92,7 +104,10 @@ server.stop();
 
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const compactionRequests = requests.filter((body) =>
-  body.messages.some((m: any) => String(m.content ?? "").includes("Conversation to compact")),
+  body.messages.some((m: any) => {
+    const text = String(m.content ?? "");
+    return text.includes("Conversation to compact") || text.includes("You are compacting");
+  }),
 ).length;
 
 // Same trap as compact-smoke: the auto-titler's request is the newest one in
@@ -103,7 +118,10 @@ const isTitler = (body: any) =>
 // often the newest non-titler entry after the last reply; skip it too when
 // looking for the next chat request that should carry the summary.
 const isCompaction = (body: any) =>
-  body.messages.some((m: any) => String(m.content ?? "").includes("Conversation to compact"));
+  body.messages.some((m: any) => {
+    const text = String(m.content ?? "");
+    return text.includes("Conversation to compact") || text.includes("You are compacting");
+  });
 const lastBody = [...requests].reverse().find((body) => !isTitler(body) && !isCompaction(body));
 const hasSummarySystem = (lastBody?.messages ?? []).some(
   (m: any) => m.role === "system" && String(m.content).includes("Earlier conversation summary"),

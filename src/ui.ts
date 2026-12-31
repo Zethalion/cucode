@@ -5,20 +5,22 @@ import type { MemoryRow } from "./memory";
 import { redactSecrets } from "./redact";
 import { highlightCodeLine, langForPath } from "./highlight";
 import { charWidth, clusterWidth, displayToolArguments, displayWidth, graphemeClusters, stripControls } from "./text";
-import { IMAGE_THUMB_H, IMAGE_THUMB_W, decodeKey, peekImage, renderHalfBlocks } from "./image";
-import type { ImageCrop } from "./image";
+import { IMAGE_THUMB_H, IMAGE_THUMB_W, decodeKey, peekImage, renderHalfBlocks } from "./plugins/image";
+import type { ImageCrop } from "./plugins/image";
 import {
   imageMode,
   kittyMarker,
   placementFor,
   previewScale,
-} from "./graphics";
+} from "./plugins/graphics";
 import type { Config, DiffMode } from "./config";
 import type { AppState } from "./main";
 import { modeIndicator, reasoningVisibleFor, type AgentMode, type CucodeMode } from "./mode";
-import { pluginStatusSegmentTexts, startScreenSurfaces, surfaceFor } from "./surfaces";
+import { pluginStatusSegmentText, pluginStatusSegmentTexts, pluginTranscriptLines, startScreenSurfaces, surfaceFor } from "./surfaces";
+import { speedSegmentText } from "./speed";
+export { speedSegmentText } from "./speed";
 import "./plugins";
-import { ARCHETYPES, archetypeById, type PersonaPickState, type PersonaWizardState } from "./personas";
+import { ARCHETYPES, archetypeById, type PersonaPickState, type PersonaWizardState } from "./plugins/personaProfiles";
 import type { DiffRow } from "./diff";
 
 export type EntryKind = "user" | "assistant" | "reasoning" | "tool" | "error" | "info";
@@ -131,7 +133,7 @@ export interface ClickRegion {
   /** Header strip buttons: "+" new session, or ◀/▶ tab-scroll. */
   headerAction?: "new" | "left" | "right" | "config";
   /** Second bar's Chat/Stats/Sys view selector. */
-  sessionView?: "chat" | "stats" | "sys";
+  sessionView?: string;
   /** Config menu: the region is a row's switch pill, not its name. */
   fieldSwitch?: boolean;
   /** Optional inclusive 1-based column range; rows without these are full-width. */
@@ -201,7 +203,8 @@ export type MenuFieldKey =
   | "pluginState"
   | "settingsScope"
   | "settingsFile"
-  | "about";
+  | "about"
+  | (string & {});
 
 export interface MenuField {
   key: MenuFieldKey;
@@ -236,7 +239,8 @@ export interface MenuField {
     | "mcpToolsOne"
     | "mcpDeleteOne"
     | "mcpFormSave"
-    | "mcpFormBack";
+    | "mcpFormBack"
+    | (string & {});
   /**
    * Extra id the row's key needs beyond its label: the prefixed tool name for
    * an MCP tool switch, so the label can stay readable.
@@ -1717,6 +1721,8 @@ export function renderTranscriptDetailed(
   config: Config,
   view?: TranscriptView,
 ): { lines: string[]; regions: ClickRegion[]; ranges: EntryRange[] } {
+  const pluginLines = pluginTranscriptLines({ entries, width, config, view });
+  if (pluginLines) return { lines: pluginLines, regions: [], ranges: [] };
   const lines: string[] = [];
   const regions: ClickRegion[] = [];
   const ranges: EntryRange[] = [];
@@ -1886,7 +1892,7 @@ export function renderSysView(
 export interface TabInfo {
   kind: "session" | "shell" | "worker" | "view";
   /** Chat/Stats/Sys selector on the extended session bar. */
-  view?: "chat" | "stats" | "sys";
+  view?: string;
   label: string;
   active: boolean;
   /** Session tab streaming/compacting, or shell job still running. */
@@ -2186,23 +2192,6 @@ export function spinnerFrame(now = Date.now()): string {
   return SPINNER_FRAMES[Math.floor(now / 120) % SPINNER_FRAMES.length];
 }
 
-/**
- * The status bar's speed readout: value + unit + mode tag. Shared with
- * renderScreen, which sizes the click region that toggles the mode.
- */
-export function speedSegmentText(state: {
-  speed: number | null;
-  speedLive?: number | null;
-  speedSession?: number | null;
-  speedMode?: "avg" | "live";
-}): string {
-  const live = state.speedMode === "live";
-  const shown = live
-    ? state.speedLive ?? state.speed
-    : state.speedSession ?? state.speed;
-  return `${shown === null ? "—" : shown.toFixed(1)} tok/s ${live ? "live" : "avg"}`;
-}
-
 /** The plain status-row segments, shared with the click-region sizing. */
 export function statusSegments(state: ScreenState): {
   speed: string;
@@ -2214,8 +2203,9 @@ export function statusSegments(state: ScreenState): {
   const surface = surfaceFor(state.cucodeMode ?? "code");
   const custom = surface?.status?.(state as unknown as AppState, state.config);
   const chat = surface?.chatMode ?? false;
+  const contributedSpeed = pluginStatusSegmentText("speed", state as unknown as AppState, state.config);
   return {
-    speed: speedSegmentText(state),
+    speed: contributedSpeed ?? (state.config.pluginStates?.["speed-status"] === false ? "" : speedSegmentText(state)),
     ctx: `ctx ${formatNumber(state.usedTokens)}/${formatNumber(state.config.maxContext)}`,
     thinking: custom?.thinking ?? (chat ? "" : `think ${state.config.thinkingLevel}`),
     shell: custom?.shell ?? (chat ? "no tools" : state.config.shell === "bash" ? "bash (git)" : "pwsh"),
@@ -2686,7 +2676,7 @@ export interface PromptEditorState {
    * and compaction instructions) open this full window; MCP servers have
    * their own form rows.
    */
-  purpose?: "systemPrompt" | "compactInstructions";
+  purpose?: MenuFieldKey;
   /** The box title without the surrounding spaces; defaults to "system prompt". */
   title?: string;
 }

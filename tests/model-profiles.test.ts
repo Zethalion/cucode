@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compactTriggerTokensFor, loadConfig, type Config } from "../src/config";
-import { allProfiles, applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, profileProblems, profileRoots, profileSourceLabel, reasoningFieldFor, reconcileProfile, reloadProfiles, toolParserFor } from "../src/modelProfiles";
+import { allProfiles, applyProfile, dsmlDialectFor, dsmlWireEnabled, listProfiles, profileById, profileForModel, profileProblems, profileRoots, profileSourceLabel, reasoningFieldFor, reconcileProfile, reloadProfiles, syncReasoningReplay, toolParserFor } from "../src/modelProfiles";
 
 const MAYA = "deepseek-v4.1-flash-1214";
 
@@ -299,4 +299,45 @@ test("a broken profile file is skipped and named, never a failed start", () => {
     reloadProfiles();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("reasoning replay follows the connected model: DS4 off, everything else on", () => {
+  const config = baseConfig();
+  // The DS4 family is the one whose profiles pay for replay, so it is the only
+  // one that turns it off.
+  config.reasoningInContext = true;
+  applyProfile(config, profileForModel(MAYA));
+  expect(config.reasoningInContext).toBe(false);
+  // Moving on to another family restores it. A stale false was silent and
+  // expensive: every later turn re-read the whole previous thinking reply.
+  expect(applyProfile(config, profileById("qwen38-next"))).toBe(true);
+  expect(config.reasoningInContext).toBe(true);
+  // A profile that states the knob in `set` owns that answer either way.
+  const qwen = profileById("qwen38-next")!;
+  applyProfile(config, { ...qwen, set: { ...qwen.set, reasoningInContext: false } });
+  expect(config.reasoningInContext).toBe(false);
+});
+
+test("syncReasoningReplay heals a stale value with no profile switch", () => {
+  const config = baseConfig();
+  // The state a real config reached: a DS4 session set the knob, the model
+  // moved, and the profile id was already recorded, so nothing re-applied it.
+  config.model = "qwen3.8-flash-next-iq3_s-abliterated-524k";
+  config.modelProfileId = "qwen38-next";
+  config.reasoningInContext = false;
+  expect(syncReasoningReplay(config)).toBe(true);
+  expect(config.reasoningInContext).toBe(true);
+  expect(syncReasoningReplay(config)).toBe(false);
+  // A DS4 model connected: the false is the right answer and the heal agrees.
+  config.model = MAYA;
+  config.modelProfileId = "ds4-1214";
+  config.reasoningInContext = true;
+  expect(syncReasoningReplay(config)).toBe(true);
+  expect(config.reasoningInContext).toBe(false);
+  // No profile at all and a model nobody claims: replay stays on.
+  config.model = "some-unknown-thinking-model";
+  config.modelProfileId = "";
+  config.reasoningInContext = false;
+  expect(syncReasoningReplay(config)).toBe(true);
+  expect(config.reasoningInContext).toBe(true);
 });

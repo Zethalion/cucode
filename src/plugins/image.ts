@@ -11,6 +11,7 @@
  */
 
 import { statSync } from "node:fs";
+import { config } from "../config";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|bmp|webp|ico|tiff?)$/i;
 
@@ -202,6 +203,7 @@ async function decode(path: string, maxW: number, maxH: number, crop?: ImageCrop
 
 /** Kick off (or reuse) a decode. Resolves null when the image cannot be read. */
 export function loadImage(path: string, maxW: number, maxH: number, crop?: ImageCrop | null): Promise<PixelData | null> {
+  if (config.pluginStates?.["media-render"] === false) return Promise.resolve(null);
   const key = cacheKey(path, maxW, maxH, crop);
   const hit = cache.get(key);
   if (hit) return Promise.resolve(hit);
@@ -225,6 +227,7 @@ export function loadImage(path: string, maxW: number, maxH: number, crop?: Image
 
 /** Synchronous cache peek used by the renderer; null means "not ready yet". */
 export function peekImage(path: string, maxW: number, maxH: number, crop?: ImageCrop | null): PixelData | null {
+  if (config.pluginStates?.["media-render"] === false) return null;
   return cache.get(cacheKey(path, maxW, maxH, crop)) ?? null;
 }
 

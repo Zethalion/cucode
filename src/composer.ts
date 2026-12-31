@@ -1,5 +1,5 @@
 import { state } from "./sessions";
-import { slashCommandsForSurface } from "./surfaces";
+import { pluginCompletionMatches, slashCommandsForSurface } from "./surfaces";
 import { copyToClipboard, openThinkPick, selection } from "./input";
 // (phase 7) moved to input.ts:
 // The composer: keys and mouse over the input box and the system-prompt
@@ -8,9 +8,8 @@ import { copyToClipboard, openThinkPick, selection } from "./input";
 // rebinds a binding that stays behind, so no seams.
 
 import { slashCommandsForMode } from "./helptext";
-import { listPersonas } from "./personas";
+import { listPersonas } from "./plugins/personaProfiles";
 import { config } from "./config";
-import { discoverSkills } from "./skills";
 import { Key } from "./keys";
 import { applyPromptEditor, editorLines, editorOffsetAt, promptSelection } from "./menu";
 import { cols, drawInputOnly, drawNow, rows, setStatusNote } from "./render";
@@ -212,7 +211,7 @@ export function nextWordEnd(text: string, cursor: number): number {
  */
 
 /**
- * Tab-completion for slash commands and `/skill:` names. Matches are sorted
+ * Tab-completion for slash commands and plugin-owned colon-command names. Matches are sorted
  * alphabetically and consecutive Tab presses walk that list, wrapping at the
  * end back to the first entry (round trip). The cycle is remembered on the
  * tab's state; it is abandoned as soon as the input is edited, which we detect
@@ -232,7 +231,23 @@ export function completeSlashCommand(): void {
     return;
   }
 
-  const skillMatch = /^skill:/i.exec(typed);
+  // Completion providers are a generic seam for colon commands and other
+  // plugin-owned vocabularies. With no providers this is a no-op.
+  const pluginMatches = pluginCompletionMatches(typed, { state, config, cwd: process.cwd(), typed });
+  if (pluginMatches.length) {
+    const previous = state.slashCycle;
+    const resuming = previous !== null &&
+      previous.matches.length > 0 &&
+      state.input === `/${previous.matches[previous.index]}`;
+    const matches = resuming ? previous.matches : pluginMatches;
+    const index = resuming ? (previous.index + 1) % matches.length : 0;
+    state.slashCycle = { matches, index };
+    state.input = `/${matches[index]}`;
+    state.cursor = state.input.length;
+    drawInputOnly();
+    return;
+  }
+
   const nickMatch = /^nick:/i.exec(typed);
   const cycle = state.slashCycle;
 
@@ -264,10 +279,9 @@ export function completeSlashCommand(): void {
     return;
   }
 
-  // A skill completion stores the whole command (`skill:<name>`) in the
-  // cycle. That lets the existing round-trip logic work even when a skill
-  // name contains spaces, without changing the shape of AppState.slashCycle.
-  if (!skillMatch) {
+  // Store the whole command in the cycle so completion also works for
+  // plugin-owned names containing spaces without changing AppState.slashCycle.
+  {
     if (typed.includes(" ")) return;
     const resuming =
       cycle !== null &&
@@ -289,29 +303,6 @@ export function completeSlashCommand(): void {
     return;
   }
 
-  const resuming =
-    cycle !== null &&
-    cycle.matches.length > 0 &&
-    cycle.matches[cycle.index].toLowerCase().startsWith("skill:") &&
-    state.input === `/${cycle.matches[cycle.index]}`;
-  const wanted = typed.slice("skill:".length).trim().toLowerCase();
-  const matches = resuming
-    ? cycle.matches
-    : discoverSkills(config, process.cwd())
-        .filter((skill) => skill.name.toLowerCase().startsWith(wanted))
-        .map((skill) => `skill:${skill.name}`)
-        .sort((a, b) => a.localeCompare(b, "en"));
-  if (!matches.length) {
-    state.slashCycle = null;
-    info("No matching skill.");
-    return;
-  }
-
-  const index = resuming ? (cycle.index + 1) % matches.length : 0;
-  state.slashCycle = { matches, index };
-  state.input = `/${matches[index]}`;
-  state.cursor = state.input.length;
-  drawInputOnly();
 }
 
 export function navigateHistory(direction: -1 | 1): void {

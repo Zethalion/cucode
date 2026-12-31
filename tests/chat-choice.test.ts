@@ -17,7 +17,7 @@ process.env.CUCODE_PERSONA_DIR = join(root, "personas");
 process.env.CUCODE_MEMORY_DB = join(root, "memory.db");
 
 const sessions = await import("../src/sessions");
-const personas = await import("../src/personas");
+const personas = await import("../src/plugins/personaProfiles");
 const pickers = await import("../src/pickers");
 
 // switchInstanceMode rebinds the module-level instance state, so it is always

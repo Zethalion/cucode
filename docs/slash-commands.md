@@ -60,6 +60,9 @@ skill states and file layout.
 
 ## Provider and model
 
+The `provider-profiles` built-in plugin owns these commands and the model picker;
+disabling it removes the commands, Connection rows, and picker overlay.
+
 ```text
 /model [name]      open a picker of saved providers and models; with a name,
                    set that model directly. A bare /model also probes the
@@ -90,6 +93,9 @@ skill states and file layout.
 
 ## MCP tool servers
 
+The `mcp-client` built-in plugin owns these commands, the MCP menu contribution,
+and connection startup/reload cleanup.
+
 ```text
 /mcp                       list connections: transport, endpoint, status, tool count
 /mcp add <name> stdio <command> [args...]
@@ -119,9 +125,19 @@ See [MCP tool servers](mcp.md).
 
 Plugin switches are saved in `config.json` as `pluginStates`; the config menu's
 Plugins tab has a switch row per plugin plus read-only problem diagnostics. The
-built-in `persona-chat` plugin owns chat mode and `context-compaction` owns
-compaction; disabling either removes its surface/commands/config fields and
-compaction service. See [Plugins](plugins.md).
+built-in `persona-chat` plugin owns chat mode, `context-compaction` owns
+compaction, `skills` owns skill commands, `provider-profiles` owns provider
+and model commands, `debug-log` owns debug/action commands, `updates` owns
+release checks, `subagents` owns worker tools, `mcp-client` owns MCP
+connections, `memory` owns cross-session memory commands and contributions, and
+`stats-view` owns the Stats command and session view, and `undo-picker` owns the
+undo command and history overlay, and `speed-status` owns the speed worker,
+inline status segment, Show thinking row, and `media-render` owns terminal
+image previews and the Image vision row, and `web-server` owns the web protocol
+transport, `acp-server` owns the ACP stdio protocol, and `provider-capability`
+owns provider context, thinking, and batch capability probes; disabling a plugin
+removes its contributions. See
+[Plugins](plugins.md).
 
 ## Interface and shell
 

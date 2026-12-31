@@ -21,7 +21,7 @@
 
 import { streamChat, systemMessage, type ChatMessage } from "./api";
 import type { Config } from "./config";
-import { workerBudget } from "./capacity";
+import { workerBudget } from "./plugins/capacity";
 import { projectRulesForWorker } from "./projectdocs";
 
 /** How many tool rounds a worker gets before it must report. */
@@ -70,6 +70,16 @@ export interface SubagentLogEntry {
   kind: "user" | "assistant" | "tool" | "info";
   text: string;
   t: number;
+}
+
+/** Hooks the calling surface installs to show a delegated worker. */
+export interface SubagentHooks {
+  started: (worker: SubagentWorker) => void;
+  progress: (worker: SubagentWorker) => void;
+  finished: (
+    worker: SubagentWorker,
+    outcome: { report?: string; error?: string; cancelled?: boolean },
+  ) => void;
 }
 
 /** How much of one tool result the pane shows. */

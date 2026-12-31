@@ -5,18 +5,18 @@
 // (the overwrite toggle flips a blink phase that stays in main).
 
 import { handlePersonaWizardSubmit, handleSlash, startPersonaWizard } from "./commands";
-import { ARCHETYPES } from "./personas";
+import { ARCHETYPES } from "./plugins/personaProfiles";
 import { completeSlashCommand, handlePromptKey, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { config } from "./config";
 import { debugCall } from "./debug";
 import { handleMouse, handleShellPickKey, handleThinkPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick, thinkPick } from "./input";
 import { Key } from "./keys";
 import { handleMemoryKey, handleMenuKey, openMenu } from "./menu";
-import { acceptFilePopup, acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, cancelPersonaPick, chooseCucodeMode, closeJumpPopup, closeModelPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, moveModelPopup, movePersonaPick, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
+import { acceptFilePopup, acceptJumpPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, cancelPersonaPick, chooseCucodeMode, closeJumpPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, movePersonaPick, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
 import { redactSecrets } from "./redact";
 import { clearStatusNote, drawInputOnly, drawNow, escHintShown, rows, scrollUp, setEscHintShown, setStatusNote } from "./render";
 import { logAction, state } from "./sessions";
-import { startScreenSurfaceId, startScreenSurfaces } from "./surfaces";
+import { handlePluginOverlayKey, startScreenSurfaceId, startScreenSurfaces } from "./surfaces";
 import { nextCluster, prevCluster, snapToCluster, stripControls } from "./text";
 import { adjustPopupView, exitJobView, openImageExternally, resumeModel, sendPopupViewToModel, submitPrompt } from "./turn";
 import { Entry, renderInputBox } from "./ui";
@@ -32,6 +32,10 @@ export function handleKey(key: Key): void {
     }).catch(() => {});
     return;
   }
+
+  // Plugin overlays get first refusal on keyboard input. With no registered
+  // overlay handlers this falls through to the existing core router.
+  if (handlePluginOverlayKey(key, { state, config, cwd: process.cwd() })) return;
 
   // Mouse traffic (wheel, clicks, drag motion) must NOT disarm a pending ESC
   // interrupt: brushing the touchpad between the two ESC presses silently
@@ -286,51 +290,6 @@ export function handleKey(key: Key): void {
     return;
   }
 
-  // The model picker owns navigation while open. As with the resume picker,
-  // printable input still reaches the composer so another slash command can
-  // be typed without first dismissing the window.
-  if (state.modelPopup) {
-    if (key.kind === "esc") {
-      closeModelPopup();
-      return;
-    }
-    if (key.kind === "enter") {
-      if (!state.input.trim()) {
-        acceptModelPopup();
-        return;
-      }
-      state.modelPopup = null;
-      submit();
-      return;
-    }
-    if (key.kind === "up") {
-      moveModelPopup(-1);
-      return;
-    }
-    if (key.kind === "down") {
-      moveModelPopup(1);
-      return;
-    }
-    if (key.kind === "pageup") {
-      moveModelPopup(-5);
-      return;
-    }
-    if (key.kind === "pagedown") {
-      moveModelPopup(5);
-      return;
-    }
-    if (key.kind === "home") {
-      state.modelPopup.index = 0;
-      drawNow();
-      return;
-    }
-    if (key.kind === "end") {
-      state.modelPopup.index = state.modelPopup.items.length - 1;
-      drawNow();
-      return;
-    }
-  }
-
   // The jump picker owns navigation while open. Typing still reaches the
   // composer, so another slash command can be entered without closing it first.
   if (state.jumpPopup) {
@@ -554,8 +513,8 @@ export function handleKey(key: Key): void {
     }
   }
 
-  // Full-size Stats and Sys tabs are views, not popups: Esc returns to Chat.
-  if (key.kind === "esc" && (state.sessionView === "stats" || state.sessionView === "sys")) {
+  // Full-size core and plugin views are tabs, not popups: Esc returns to Chat.
+  if (key.kind === "esc" && state.sessionView !== "chat") {
     state.sessionView = "chat";
     state.statsPopup = false;
     state.scrollOffset = 0;

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig, type Config, type SkillState } from "../src/config";
-import { discoverSkills, loadSkill, renderSkillIndexBlock } from "../src/skills";
+import { discoverSkills, loadSkill, renderSkillIndexBlock } from "../src/plugins/skills";
 
 const base = mkdtempSync(join(tmpdir(), "cucode-skills-"));
 const roots = { global: join(base, "home-skills"), workspace: join(base, "ws", ".cucode", "skills") };

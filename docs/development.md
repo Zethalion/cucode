@@ -7,6 +7,21 @@ prompt turns, `src/sessions.ts` for tabs and session restore, `src/ui.ts` for
 rendering, and `src/api.ts` for provider streaming. The remaining modules are
 grouped by feature: config, tools, memory, MCP, telemetry, and so on.
 
+## Plugin migration seams
+
+`src/pluginConfig.ts` owns declarative plugin config descriptors,
+`src/surfaces.ts` owns contribution registration and generic UI/provider
+lookup, `src/protocol.ts` owns CLI protocol entrypoints, and `src/plugins.ts`
+owns discovery/activation/reload. Core feature modules consume those registries
+instead of importing feature implementations. The migration checklist and
+phase gates live in `PREPLUGINMIGRATION.md`.
+
+The built-in `provider-capability` plugin owns context, thinking, and batch
+capability probes in `src/plugins/providerCapability.ts` and
+`src/plugins/capacity.ts`. Core `src/provider.ts` retains model detection, while
+`src/api.ts` and `src/turn.ts` remain the provider runtime and turn-loop
+contracts.
+
 ## Tests
 
 Unit tests run with Bun's test runner:
@@ -14,6 +29,8 @@ Unit tests run with Bun's test runner:
 ```bash
 bun test
 bun run typecheck
+bun test tests/plugin-seams.test.ts tests/plugins.test.ts
+bun test tests/main-launch.test.ts tests/acp.test.ts tests/web.test.ts
 ```
 
 Feature seams are unit-tested where they can be kept pure: `src/undo.ts`

@@ -42,23 +42,33 @@ const check = (name: string, pass: boolean) => {
   results.push(`${pass ? "✓" : "✗"} ${name}`);
   if (!pass) process.exitCode = 1;
 };
-const clean = () => output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const clean = (text = output) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const waitFor = async (predicate: () => boolean, timeoutMs = 5000): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await wait(50);
+  }
+  return false;
+};
 
-await wait(1200);
-// Dismiss the startup mode chooser first: while it is up, arrow keys move its
-// row selection instead of the menu's.
+// Dismiss the startup mode chooser only after it has rendered. Plugin startup
+// can take longer than a fixed delay on a cold Bun process.
+await waitFor(() => clean().includes("choose a mode"));
+const modeStart = output.length;
 proc.terminal!.write("\r");
-await wait(300);
+await waitFor(() => clean(output.slice(modeStart)).includes("Code mode active"));
 
 // Open the menu, walk to the Memory submenu, select the Records row, Space.
+const menuStart = output.length;
 proc.terminal!.write("\x1b");
-await wait(250);
+await waitFor(() => clean(output.slice(menuStart)).includes("GitHub"));
 for (let i = 0; i < 4; i += 1) {
   proc.terminal!.write("\x1b[C"); // right: About -> Connection -> Files -> Context -> Memory
   await wait(120);
 }
-for (let i = 0; i < 3; i += 1) {
-  proc.terminal!.write("\x1b[B"); // down: inject -> scope -> chars -> Records
+for (let i = 0; i < 4; i += 1) {
+  proc.terminal!.write("\x1b[B"); // down: chat memory -> inject -> scope -> chars -> Records
   await wait(100);
 }
 await wait(200);

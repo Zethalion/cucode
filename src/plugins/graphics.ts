@@ -17,13 +17,14 @@
  * probe and replays as keys, so typing is never delayed by the timeout.
  */
 import type { PixelData } from "./image";
+import { config } from "../config";
 
 export type ImageMode = "blocks" | "kitty" | "sixel";
 
 let mode: ImageMode = "blocks";
 
 export function imageMode(): ImageMode {
-  return mode;
+  return config.pluginStates?.["media-render"] === false ? "blocks" : mode;
 }
 
 export function setImageMode(next: ImageMode): void {

@@ -15,6 +15,7 @@ import {
 } from "../src/mode";
 import { ensureModeNote } from "../src/sessions";
 import { BUILTIN_TOOL_NAMES, enabledToolDefinitions, runTool } from "../src/tools";
+import { allToolDefinitions } from "../src/menu";
 import { renderScreen, statusSegments, type ScreenState } from "../src/ui";
 
 const scratch = mkdtempSync(join(tmpdir(), "cucode-mode-"));
@@ -42,7 +43,7 @@ describe("agent mode values", () => {
 
 describe("plan mode restricts tools, build mode restores them", () => {
   test("plan mode offers only read tools", () => {
-    const names: string[] = enabledToolDefinitions(config, "plan").map((t) => t.function.name);
+    const names: string[] = allToolDefinitions("plan").map((t) => t.function.name);
     expect(names).not.toContain("write_file");
     expect(names).not.toContain("edit_file");
     expect(names).not.toContain("shell");

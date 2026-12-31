@@ -1,7 +1,7 @@
 # Subagents: delegating work to keep this conversation lean
 
 Design notes for the layer that uses the provider capacity cucode now detects
-(`src/capacity.ts` → `detectBatchCapability`, surfaced by `telemetry.ts` as
+(`src/plugins/capacity.ts` → `detectBatchCapability`, surfaced by `telemetry.ts` as
 `delegationMode()` and `delegationSlots()`, with `workerBudget()` as the ceiling
 a pool sizes itself by).
 
@@ -149,7 +149,7 @@ pins the rendering and the column math.
 
 ## What is built, and what is not
 
-Built: capacity detection and the gate (`src/capacity.ts`), the worker runner and
+Built: capacity detection and the gate (`src/plugins/capacity.ts`), the worker runner and
 its semaphore (`src/subagents.ts`), the `subagent` tool (`src/tools.ts`), the
 rule that the tool is only *offered* when a slot exists - a model that is never
 shown a tool cannot call it - and the live view: the yellow worker tab, its pane,

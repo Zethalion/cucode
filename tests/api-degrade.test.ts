@@ -30,6 +30,9 @@ function testConfig(port: number | undefined): Config {
     providerUrl: `http://127.0.0.1:${port}/v1`,
     apiKey: "",
     model: "mock-model",
+    // These cases exercise the thinking-channel degrade rung explicitly;
+    // keep the saved workspace preference from changing that contract.
+    reasoningInContext: true,
     maxContext: 4096,
     maxRetries: 0,
     // Sampler kwargs the degrade ladder must drop at level 1 alongside

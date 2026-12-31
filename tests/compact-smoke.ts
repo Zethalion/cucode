@@ -78,8 +78,20 @@ const proc = Bun.spawn(["bun", "src/main.ts"], {
 });
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitFor = async (predicate: () => boolean, timeoutMs = 5000): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await wait(50);
+  }
+  return false;
+};
 
+await waitFor(() => output.includes("choose a mode"));
 proc.terminal!.write("first prompt\r");
+await waitFor(() => requests.some((body) =>
+  (body.messages ?? []).some((m: any) => String(m.content ?? "") === "first prompt"),
+));
 await wait(1000);
 proc.terminal!.write("second prompt\r");
 await wait(1000);
@@ -93,7 +105,10 @@ server.stop();
 
 const clean = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const compactionRequest = requests.some((body) =>
-  body.messages.some((m: any) => String(m.content ?? "").includes("Conversation to compact")),
+  body.messages.some((m: any) => {
+    const text = String(m.content ?? "");
+    return text.includes("Conversation to compact") || text.includes("You are compacting");
+  }),
 );
 // The auto-titler fires at turn end, so the most recent request in the log is
 // usually the titler's, not the conversation's: inspect the last CHAT request,

@@ -64,7 +64,7 @@ const server = Bun.serve({
     }
     const text = JSON.stringify(body);
     if (text.includes("title coding-agent sessions")) return sse("mock title");
-    if (text.includes("Conversation to compact")) {
+    if (text.includes("Conversation to compact") || text.includes("You are compacting")) {
       summaryReqs += 1;
       const ask = String(body.messages[1]?.content ?? "");
       const at = ask.indexOf("Conversation to compact:");
@@ -148,18 +148,21 @@ function spawn(cwd: string, home: string, args: string[] = [], triggerPercent = 
     },
     terminal: { cols: 100, rows: 30, data(_t, d) { output += d.toString(); } },
   });
-  // Dismiss the startup chooser. A resumed process can finish its one turn and
-  // exit before this timer fires; writing to a closed terminal then raises
-  // EPIPE after the checks have already passed.
-  setTimeout(() => {
-    if (proc.exitCode !== null) return;
-    try {
-      proc.terminal!.write("\r");
-    } catch {
-      // Child already exited; the chooser dismiss is moot.
-    }
-  }, 1200);
-  return { proc, get output() { return output; } };
+  // Dismiss the startup chooser only after it has rendered. A resumed process
+  // does not show the chooser and is ready immediately.
+  const ready = args.some((arg) => arg === "--resume" || arg === "-r")
+    ? Promise.resolve()
+    : (async () => {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          if (stripAnsi(output).includes("choose a mode")) {
+            try { proc.terminal!.write("\r"); } catch { return; }
+            return;
+          }
+          await wait(50);
+        }
+      })();
+  return { proc, ready, get output() { return output; } };
 }
 
 /** Newest saved session record in an isolated settings home. */
@@ -218,7 +221,7 @@ const homesA = freshHomes("fallback");
   summaryReqs = 0;
   summaryTranscriptChars = [];
   const run = spawn(homesA.wsA, homesA.home);
-  await wait(1500);
+  await run.ready;
   for (const marker of MARKERS) {
     run.proc.terminal!.write(`${promptFor(marker)}\r`);
     await waitTurnEnd(homesA.home, `MARKER-${marker}`);
@@ -272,7 +275,7 @@ const homesA = freshHomes("fallback");
   // A folder with no tab layout of its own, and the trigger percent raised to
   // 99 (budget 4,032 estimated tokens) so nothing cuts until it truly must.
   const run = spawn(homesA.wsB, homesA.home, [], "99");
-  await wait(1500);
+  await run.ready;
   for (const marker of ["ONE", "TWO", "THREE", "FOUR"]) {
     run.proc.terminal!.write(`${promptFor(marker, 60)}\r`);
     await waitTurnEnd(homesA.home, `MARKER-${marker}`);
@@ -347,7 +350,7 @@ const homesC = freshHomes("summarized");
   summaryReqs = 0;
   summaryTranscriptChars = [];
   const run = spawn(homesC.wsA, homesC.home);
-  await wait(1500);
+  await run.ready;
   for (const marker of MARKERS) {
     run.proc.terminal!.write(`${promptFor(marker)}\r`);
     await waitTurnEnd(homesC.home, `MARKER-${marker}`);

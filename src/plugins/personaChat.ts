@@ -25,7 +25,7 @@ import {
   updatePersonaSoul,
   type PersonaMemoryScope,
   type PersonaPickItem,
-} from "../personas";
+} from "./personaProfiles";
 import {
   applySystemPrompt,
   logAction,
@@ -656,6 +656,10 @@ const chatSurface: PluginSurface = {
 };
 
 export function activate(ctx: PluginContext): void {
+  ctx.registerConfigSchemas([
+    { key: "chatMemoryPolicy", kind: "enum", default: "prompts", choices: ["prompts", "both", "off"], env: "CUCODE_CHAT_MEMORY_POLICY" },
+    { key: "chatShowReasoning", kind: "boolean", default: false, env: "CUCODE_CHAT_SHOW_REASONING" },
+  ]);
   ctx.registerSurface(chatSurface);
 
   ctx.registerCommand({
@@ -699,7 +703,7 @@ export function activate(ctx: PluginContext): void {
     cycle: ["prompts", "both", "off"],
     hint: "What chat mode auto-saves into the persona's namespace: prompts saves substantive user prompts only; both also saves substantive assistant replies; off saves neither.",
   };
-  ctx.registerConfigField({ group: "Memory", field: memoryField });
+  ctx.registerConfigField({ group: "Memory", before: "Tools", field: memoryField });
 
   const thinkingField: MenuField = {
     key: "chatShowReasoning",

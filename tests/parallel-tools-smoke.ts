@@ -38,6 +38,13 @@ const server = Bun.serve({
   async fetch(req) {
     if (req.method !== "POST") return new Response("not found", { status: 404 });
     const body = await req.text();
+    // Capability probes use non-streaming JSON requests. They are not the
+    // scripted prompt and must not consume its tool-call response.
+    if (!body.includes('"stream":true')) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     const sse = (lines: string[]) =>
       new Response(
         encoder.encode(lines.map((l) => `data: ${l}\n\n`).join("") + "data: [DONE]\n\n"),

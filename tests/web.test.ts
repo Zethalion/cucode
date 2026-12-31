@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const NL = String.fromCharCode(10);
-const WEB_MODULE = join(import.meta.dir, "..", "src", "web.ts");
+const WEB_MODULE = join(import.meta.dir, "..", "src", "plugins", "web.ts");
 
 // The web module binds config at import time, so every case runs in a child
 // process with its own CUCODE_HOME: the suite never touches real config.

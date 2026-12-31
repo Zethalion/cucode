@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SpeedTracker, WINDOW_MS, sessionAverage } from "../src/speedworker";
+import { SpeedTracker, WINDOW_MS, sessionAverage } from "../src/plugins/speedworker";
 import { renderScreen } from "../src/ui";
 import { loadConfig } from "../src/config";
 

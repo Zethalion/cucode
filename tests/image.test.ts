@@ -6,7 +6,7 @@ import {
   renderHalfBlocks,
   statsFromPixels,
   type PixelData,
-} from "../src/image";
+} from "../src/plugins/image";
 
 function img(w: number, h: number, pixels: number[][]): PixelData {
   const rgba = new Uint8Array(w * h * 4);

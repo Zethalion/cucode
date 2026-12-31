@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "cucode-personas-test-"));
 const previous = process.env.CUCODE_PERSONA_DIR;
 process.env.CUCODE_PERSONA_DIR = join(root, "personas");
-const personas = await import("../src/personas");
+const personas = await import("../src/plugins/personaProfiles");
 
 afterAll(() => {
   if (previous === undefined) delete process.env.CUCODE_PERSONA_DIR;

@@ -18,7 +18,7 @@ process.env.CUCODE_MEMORY_DB = join(root, "memory.db");
 process.env.CUCODE_MEMORY_MD = join(root, "MEMORY.md");
 
 const sessions = await import("../src/sessions");
-const personas = await import("../src/personas");
+const personas = await import("../src/plugins/personaProfiles");
 const memory = await import("../src/memory");
 
 const live = () => sessions.state;

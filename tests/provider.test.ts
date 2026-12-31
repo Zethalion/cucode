@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
+  extractModelName,
+  modelProbeUrls,
+} from "../src/provider";
+import {
   contextProbeUrls,
   detectContextSize,
   detectThinkingCapabilities,
   extractContextSize,
-  extractModelName,
   extractThinkingCapabilities,
-  modelProbeUrls,
-} from "../src/provider";
+} from "../src/plugins/providerCapability";
 
 describe("contextProbeUrls", () => {
   test("derives server-root and API-path candidates", () => {

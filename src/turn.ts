@@ -12,11 +12,11 @@ import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
 import { reasoningVisibleFor } from "./mode";
 import { debugCall } from "./debug";
 import { splitDiffBlock } from "./diff";
-import { VISION_DETAIL_SIDE, imageCropFor, isImagePath, loadImage, loadVisionImage, parseImageCrop, parseVisionSide, peekImage } from "./image";
+import { VISION_DETAIL_SIDE, imageCropFor, isImagePath, loadImage, loadVisionImage, parseImageCrop, parseVisionSide, peekImage } from "./plugins/image";
 import { liveInstancePids, spawnedPids } from "./instances";
 import { callMcpTool, isMcpToolName } from "./mcp";
-import { addMemory, getMemory, setMemorySource } from "./memory";
-import { personaMemoryScope } from "./personas";
+import { getMemory, setMemorySource } from "./memory";
+import { personaMemoryScope } from "./plugins/personaProfiles";
 import { allToolDefinitions, mcpConns } from "./menu";
 import { applyProfile, profileForModel } from "./modelProfiles";
 import { parseSuggestions } from "./pickers";
@@ -80,7 +80,7 @@ export function submitPrompt(text: string, st: AppState = state): void {
   // shell result does not: an open output pane stays open (its result is in
   // the transcript either way, and the tab is still there to reopen).
   if (!shellNotice) {
-    if (st.sessionView === "stats" || st.sessionView === "sys") st.scrollOffset = 0;
+    if (st.sessionView !== "chat") st.scrollOffset = 0;
     st.jobView = null;
     st.jobViewKind = "shell";
     st.sessionView = "chat";
@@ -867,6 +867,9 @@ export async function runTurn(st: AppState = state): Promise<void> {
         st.persona ?? undefined,
         surface?.compaction?.(st, config),
         signal,
+        // The same tool set the live thread sends, so the notes request rides
+        // the conversation the engine parked instead of opening a second one.
+        { tools: allToolDefinitions(st.mode, st.cucodeMode) },
       );
       st.messages = outcome.messages;
       st.enginePrompt = undefined;
@@ -1538,6 +1541,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
                       progress: () => drawNow(),
                       finished: (worker, outcome) => onSubagentFinished(worker, outcome),
                     },
+                    st,
                   );
             } catch (error) {
               return `Tool error: ${(error as Error).message}`;

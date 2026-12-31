@@ -16,7 +16,7 @@
 import { config } from "./config";
 import { activeStore, folderStore, globalStore, personaStore, setActiveStore, type MemoryStore } from "./memory";
 import type { CucodeMode } from "./mode";
-import type { PersonaProfile } from "./personas";
+import type { PersonaProfile } from "./plugins/personaProfiles";
 import { surfaceFor } from "./surfaces";
 
 export type { MemoryStore, MemoryStoreScope } from "./memory";

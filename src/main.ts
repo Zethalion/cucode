@@ -2,14 +2,8 @@
 import { createInterface } from "node:readline";
 import { appendFileSync, readFileSync, statSync, watchFile } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
-import {
-  appVersion,
-  buildInfo,
-  fetchLatestRelease,
-  GITHUB_URL,
-  isNewer,
-} from "./about";
-import { detectContextSize, detectProviderModel, listProviderModels } from "./provider";
+import { appVersion, buildInfo, GITHUB_URL } from "./about";
+import { detectProviderModel } from "./provider";
 import {
   IMAGE_THUMB_H,
   IMAGE_THUMB_W,
@@ -22,9 +16,9 @@ import {
   parseVisionSide,
   peekImage,
   VISION_DETAIL_SIDE,
-} from "./image";
-import type { ImageCrop, PixelData } from "./image";
-import { decodeKey } from "./image";
+} from "./plugins/image";
+import type { ImageCrop, PixelData } from "./plugins/image";
+import { decodeKey } from "./plugins/image";
 import {
   KITTY_DELETE_VIEWPORT,
   KITTY_QUERY,
@@ -46,19 +40,20 @@ import {
   setImageMode,
   sixelData,
   sixelRecord,
-} from "./graphics";
-import type { ImageMode, ProbeResult } from "./graphics";
+} from "./plugins/graphics";
+import type { ImageMode, ProbeResult } from "./plugins/graphics";
 import { Worker } from "node:worker_threads";
 
-import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, SKILL_STATES, compactTriggerTokensFor, configEquals, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode, type SkillState } from "./config";
+import { CONFIG_FILE, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOOL_CALLS, DEFAULT_MODEL, compactTriggerTokensFor, configEquals, configFileProblem, loadConfig, projectConfigFile, saveConfig, type Config, type DiffMode } from "./config";
 import { config, setConfig } from "./config";
 export { config, setConfig } from "./config";
 import { ensureBuiltinPluginsActivated, loadPlugins, reloadPlugins, shutdownPlugins } from "./plugins";
+import { startProtocolEntrypoint } from "./protocol";
 import { invokePluginHook } from "./surfaces";
-import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile } from "./modelProfiles";
+import { applyProfile, listProfiles, profileById, profileForModel, reconcileProfile, syncReasoningReplay } from "./modelProfiles";
 import { clearProviderSelection } from "./providerProfiles";
 import { normalizeCucodeMode, type AgentMode, type CucodeMode } from "./mode";
-import type { PersonaPickState, PersonaWizardState } from "./personas";
+import type { PersonaPickState, PersonaWizardState } from "./plugins/personaProfiles";
 import { TOOL_DEFINITIONS, readFileForPrompt, runTool } from "./tools";
 import {
   callMcpTool,
@@ -72,7 +67,6 @@ import {
 } from "./mcp";
 import { splitDiffBlock } from "./diff";
 import { TOOL_SLOTS } from "./taskpool";
-import { discoverSkills, renderSkillIndexBlock, skillRoots } from "./skills";
 import {
   estimateContextTokens,
   estimateTokens,
@@ -83,7 +77,7 @@ import {
   type ChatMessage,
   type ProviderTimings,
 } from "./api";
-import { sessionAverage } from "./speedworker";
+import { sessionAverage } from "./plugins/speedworker";
 import { isDangerousCommand, findListeningPid, KILL_VERB_RE, isTreeKillCommand, ancestorChain, refreshProcessTable, type ProtectedTargets, type ShellJob } from "./shell";
 import { liveInstancePids, registerInstancePid, setInstanceLineage, spawnedPids, unregisterInstancePid } from "./instances";
 import { redactSecrets } from "./redact";
@@ -110,9 +104,7 @@ import {
   type SessionMeta,
   type SessionRecord,
 } from "./session";
-import { startWebServer } from "./web";
-import { startAcpServer } from "./acp";
-import { DEBUG_CHANNEL_HINTS, SLASH_COMMANDS, USAGE } from "./helptext";
+import { SLASH_COMMANDS, USAGE } from "./helptext";
 import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHistory, nextWordEnd, previousWordStart } from "./composer";
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection, thinkPick } from "./input";
 import { handleSlash } from "./commands";
@@ -121,8 +113,8 @@ import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCom
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
-import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpAll, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
-import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startDeferredStartupDetection, startSpeedWorker, startUpdateCheck, stopSpeedWorker, takeSpeedWorker, updateCheck, updateText } from "./telemetry";
+import { allToolDefinitions, applyPromptEditor, bumpMenuField, closeMcpOne, closeMemoryManager, connectMcpOne, cycleMenuField, editorLines, editorOffsetAt, handleMemoryKey, handleMenuKey, mcpConns, mcpStatusLine, openMemoryManager, openMenu, openPromptEditor, promptSelection, runMemoryAction } from "./menu";
+import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startDeferredStartupDetection, startSpeedWorker, stopSpeedWorker, takeSpeedWorker } from "./telemetry";
 import { undoHistory, type UndoTarget } from "./undo";
 import {
   ACTION_LOG_FILE,
@@ -137,28 +129,6 @@ import {
   flushDebugLogs,
   type DebugChannel,
 } from "./debug";
-import {
-  MEMORY_DB_PATH,
-  MEMORY_KINDS,
-  MEMORY_MD_PATH,
-  addMemory,
-  countMemories,
-  deleteMemory,
-  getMemory,
-  listMemories,
-  type MemoryRow,
-  memoryEvents,
-  memoryPaths,
-  memoryStats,
-  noteMemory,
-  parseMemoryArgs,
-  renderMemoryBlock,
-  searchMemories,
-  setMemorySource,
-  setPinned,
-  syncMemoryMd,
-  updateMemory,
-} from "./memory";
 import {
   applySelection,
   extractSelectedText,
@@ -422,7 +392,8 @@ export interface AppState {
   /** Session stats popup, opened by clicking the status row's ctx segment. */
   statsPopup: boolean;
   /** Full-size view selected by the extended session bar's Stats or Sys tab. */
-  sessionView: "chat" | "stats" | "sys";
+  /** Core views plus stable ids contributed by session-view plugins. */
+  sessionView: string;
   /** Per-request performance samples feeding the stats views (capped ring). */
   turnSamples: TurnSample[];
   /** /undo history picker: pick a prompt turn to roll back to or fork at. */
@@ -726,9 +697,31 @@ export function chatNote(text: string, st: AppState = state): void {
  * config already carrying a profile-bearing id never passed through the
  * adopt path, so its card sampling and limits stayed inactive. Called at
  * startup, on every successful provider probe, and after a settings reload;
- * announces and saves only when it actually bound something.
+ * announces and saves only when it actually changed something. The first pass
+ * is the reasoning-replay heal (see modelProfiles.syncReasoningReplay): the
+ * knob follows the connected model, and a stale value costs every turn a full
+ * re-read.
  */
 function autoBindProfile(): void {
+  // Reasoning replay follows the connected model, and a stale
+  // `reasoningInContext: false` - the DS4-family setting, carried forward by
+  // the config after the model changed - costs every later turn a re-read of
+  // the whole previous thinking reply. Heal it before the first request.
+  const replayBefore = config.reasoningInContext;
+  if (syncReasoningReplay(config)) {
+    saveConfig(config);
+    debugCall(config, "config", "reasoning_replay_synced", {
+      before: replayBefore,
+      after: config.reasoningInContext,
+      model: config.model,
+      profile: config.modelProfileId || null,
+    });
+    info(
+      `Reasoning replay ${config.reasoningInContext ? "include" : "exclude"} set for the connected ` +
+        `model "${config.model}"${config.modelProfileId ? ` (profile "${config.modelProfileId}")` : ""}; ` +
+        `it was "${replayBefore ? "include" : "exclude"}". /config thinking adjusts it.`,
+    );
+  }
   const profile = reconcileProfile(config);
   if (!profile) return;
   saveConfig(config);
@@ -1103,7 +1096,8 @@ function flagDistance(a: string, b: string): number {
   return prev[b.length];
 }
 
-export function start(): void {
+
+export async function start(): Promise<void> {
   if (hasHelpFlag()) {
     // Plain stdout, before any terminal setup: the usage text stays readable
     // in scrollback and the shell prompt lands right below it.
@@ -1140,35 +1134,31 @@ export function start(): void {
   // generic sampling forever, since the adopt path never fires for it.
   // ACP owns stdout from process start; the TUI profile notice would otherwise
   // render a frame before the first JSON-RPC response.
-  if (process.argv[2] !== "acp") autoBindProfile();
+  const protocolMode = process.argv[2];
+  if (protocolMode !== "acp") autoBindProfile();
   ensureBuiltinPluginsActivated();
-  // Built-in plugins are synchronous; external plugin folders import on their
-  // own and redraw as soon as they land, so startup stays non-blocking.
-  void loadPlugins(process.cwd())
-    .then(() => {
-      if (process.argv[2] !== "acp") drawNow();
-    })
-    .catch((error) => info(`Plugin load failed: ${(error as Error).message}`));
-
-  if (process.argv[2] === "web") {
-    const args = process.argv.slice(3);
-    const portArg = args.find((a) => /^[0-9]+$/.test(a));
-    startWebServer({
-      port: portArg ? Number(portArg) : undefined,
-      open: !args.includes("--no-open"),
+  // Protocol entrypoints are resolved only after external plugins have had a
+  // chance to register theirs. No terminal frame is drawn before this point.
+  try {
+    await loadPlugins(process.cwd());
+  } catch (error) {
+    info(`Plugin load failed: ${(error as Error).message}`);
+  }
+  // Built-in and external contributions may have added prompt sections after
+  // the initial session state was created. Rebuild before the first frame.
+  const pluginPromptBlocks = precomputePromptBlocks();
+  for (const tab of tabs) {
+    tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
+    applySystemPrompt(tab, true, pluginPromptBlocks);
+  }
+  state.cucodeMode = normalizeCucodeMode(state.cucodeMode);
+  if (protocolMode) {
+    const started = await startProtocolEntrypoint(protocolMode, {
+      config,
+      cwd: process.cwd(),
+      args: process.argv.slice(3),
     });
-    return;
-  }
-  if (hasVersionFlag()) {
-    process.stdout.write(`cucode ${appVersion()}\n`);
-    setTimeout(() => process.exit(0), 150);
-    return;
-  }
-  // `cucode acp`: a headless Agent Client Protocol stdio agent. The editor
-  // owns the process and speaks newline-delimited JSON-RPC on stdin/stdout.
-  if (process.argv[2] === "acp") {
-    startAcpServer({ config });
-    return;
+    if (started) return;
   }
 
   // By here the config file is known loadable: the check above covers the
@@ -1227,13 +1217,12 @@ export function start(): void {
   }
   attachInput();
   startGraphicsProbe();
-  startUpdateCheck();
+  invokePluginHook("startup", { state, config });
   // Provider detection is deferred until the first completed user turn. In
   // particular, local capacity probing spends completion requests, and launch
   // must only paint the chooser without starting a model exchange.
   // Enabled MCP servers connect in the background: their tools join the
   // model's list as soon as the handshake lands, never blocking startup.
-  connectMcpAll();
   drawNow();
 
   // Animated status spinner: while a turn is streaming or background shell
@@ -1268,4 +1257,9 @@ export function start(): void {
 // pulling the graph) must not boot the app - web.ts guards its entry the
 // same way. Direct runs (bun src/main.ts, the .bat launchers, the smokes'
 // subprocesses) keep booting exactly as before.
-if (import.meta.main) start();
+if (import.meta.main) {
+  void start().catch((error) => {
+    process.stderr.write(`cucode: ${(error as Error)?.message ?? String(error)}\n`);
+    process.exit(1);
+  });
+}

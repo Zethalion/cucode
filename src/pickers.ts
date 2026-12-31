@@ -1,27 +1,24 @@
-// Popup surfaces: the resume, model, and jump pickers, the @ file-typeahead,
+// Popup surfaces: the resume and jump pickers, the @ file-typeahead,
 // next-steps suggestion accepters, and the /undo history popup with its rollbacks.
 // Carved from main.ts in the main-split refactor, verbatim; setFileIndex
 // is the single seam for the two config-invalidation writes left in main.ts.
 
 import { entryClockStamp, submit } from "./dispatch";
 import { startPersonaWizard } from "./commands";
-import { applySystemPrompt, createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, restoreTabLayout, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty, tabs } from "./sessions";
-import { listPersonas, type PersonaPickItem } from "./personas";
+import { createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, restoreTabLayout, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty, tabs } from "./sessions";
+import { listPersonas, type PersonaPickItem } from "./plugins/personaProfiles";
 import { normalizeCucodeMode, type CucodeMode } from "./mode";
 import { surfaceFor } from "./surfaces";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
-import { saveConfig } from "./config";
-import { clearProviderSelection, selectProviderProfile } from "./providerProfiles";
 import { redactSecrets } from "./redact";
 import { bumpTranscript, drawInputOnly, drawNow, jumpToEntry } from "./render";
 import { SessionRecord, findSessions, readAllSessions, readSessionEntries, readTabLayout, seedSessionEntries, sessionsForMode } from "./session";
 import { stripControls } from "./text";
 import { jumpHistory } from "./jump";
-import { SuggestionItem, type Entry, type ModelPopupItem } from "./ui";
+import { SuggestionItem, type Entry } from "./ui";
 import { UndoTarget, undoHistory } from "./undo";
 import { config, info, start } from "./main";
-import { startDeferredStartupDetection } from "./telemetry";
 
 
 export let fileIndex: string[] | null = null;
@@ -75,121 +72,6 @@ export function acceptSessionPopup(): void {
     return;
   }
   applyResumedSession(record);
-}
-
-/** Flatten saved provider profiles into the rows shown by the /model picker. */
-export function modelPopupItems(): ModelPopupItem[] {
-  const items: ModelPopupItem[] = [];
-  for (const profile of config.providerProfiles) {
-    for (const server of profile.servers) {
-      for (const model of server.models) {
-        items.push({
-          profileId: profile.id,
-          serverId: server.id,
-          provider: stripControls(profile.name),
-          server: stripControls(server.name),
-          url: server.url,
-          model,
-          current: server.url === config.providerUrl && model === config.model,
-        });
-      }
-    }
-  }
-
-  // A manually entered model is not necessarily present in any saved profile.
-  // Keep it as a selectable row so the picker still opens on the live model.
-  if (config.model && !items.some((item) => item.url === config.providerUrl && item.model === config.model)) {
-    items.unshift({
-      profileId: "manual",
-      serverId: "",
-      provider: "Current connection",
-      server: "Manual",
-      url: config.providerUrl,
-      model: config.model,
-      current: true,
-    });
-  }
-  return items;
-}
-
-function initialModelPopupIndex(items: ModelPopupItem[]): number {
-  const active = items.findIndex((item) =>
-    item.profileId === config.activeProviderProfile &&
-    item.serverId === config.activeProviderServer &&
-    item.model === config.model,
-  );
-  if (active >= 0) return active;
-  const current = items.findIndex((item) => item.current);
-  return current >= 0 ? current : 0;
-}
-
-/** Open the saved provider/model picker, highlighting the live model. */
-export function openModelPopup(): void {
-  const items = modelPopupItems();
-  if (items.length === 0) {
-    info("No saved provider models. Add one with /provider model add.");
-    return;
-  }
-  state.modelPopup = { items, index: initialModelPopupIndex(items) };
-  drawNow();
-}
-
-/** Rebuild the rows after provider detection adopts a different model. */
-export function refreshModelPopup(): void {
-  const popup = state.modelPopup;
-  if (!popup) return;
-  const items = modelPopupItems();
-  if (items.length === 0) {
-    closeModelPopup();
-    return;
-  }
-  popup.items = items;
-  popup.index = initialModelPopupIndex(items);
-  drawNow();
-}
-
-export function closeModelPopup(): void {
-  state.modelPopup = null;
-  drawNow();
-}
-
-export function moveModelPopup(step: number): void {
-  const popup = state.modelPopup;
-  if (!popup || popup.items.length === 0) return;
-  const n = popup.items.length;
-  popup.index = (popup.index + step + n) % n;
-  drawNow();
-}
-
-/** Apply the highlighted saved connection, or the current manual connection. */
-export function acceptModelPopup(): void {
-  const popup = state.modelPopup;
-  if (!popup || popup.items.length === 0) {
-    closeModelPopup();
-    return;
-  }
-  const item = popup.items[Math.min(popup.index, popup.items.length - 1)];
-  state.modelPopup = null;
-
-  let error: string | null = null;
-  if (item.profileId === "manual") {
-    clearProviderSelection(config);
-    config.providerUrl = item.url;
-    config.model = item.model;
-  } else {
-    error = selectProviderProfile(config, item.profileId, item.serverId, item.model);
-  }
-  if (error) {
-    info(error);
-    drawNow();
-    return;
-  }
-
-  saveConfig(config);
-  applySystemPrompt(state, true);
-  void startDeferredStartupDetection(true);
-  info(`Model set to ${config.model} (${item.provider} / ${item.server})`);
-  drawNow();
 }
 
 export function applyResumedSession(chosen: SessionRecord): void {

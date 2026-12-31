@@ -417,6 +417,14 @@ One profile per file:
   `maxContext`, `contextReserve`, `maxSteps`, `maxToolCalls`,
   `maxToolOutputChars`. A name outside that list or a value of the wrong type
   is dropped and reported, never guessed at.
+- `reasoningInContext` is the one knob that follows the connected model instead
+  of staying a free setting. Replaying the reasoning channel is what lets a
+  thinking engine reuse the KV checkpoint it parked at the end of its own
+  reply, so it is on by default; the DS4 family is the one whose profiles pay
+  for that replay, and it is the only one that turns it off. A profile that
+  states the knob in `set` owns that answer, and a stale `false` left behind by
+  a DS4 session is restored at startup or on a model change — the startup line
+  names the change, and `/config thinking` still adjusts it by hand.
 - `dsml`, `dsmlDialect`, `toolParser` and `reasoningField` name the wire
   dialects. All are opt-in: an unprofiled model gets no stream scraping at all.
 - `addendum` is optional guidance appended to the system prompt while the profile is

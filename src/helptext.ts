@@ -1,7 +1,6 @@
 // Static, context-free text tables, moved out of main.ts verbatim:
-// the slash-command vocabulary, the debug-channel hints, and the CLI
-// usage block. Data only: importing this module changes no behavior.
-import type { DebugChannel } from "./debug";
+// the slash-command vocabulary and CLI usage block. Data only: importing this
+// module changes no behavior.
 
 export const USAGE = [
   "cucode - terminal coding agent (Bun + native TypeScript)",
@@ -21,39 +20,20 @@ export const USAGE = [
   "",
 ].join("\n");
 
-/** What each debug channel captures; drives the per-channel toggle rows. */
-export const DEBUG_CHANNEL_HINTS: Record<DebugChannel, string> = {
-  api: "Provider protocol: every request and response with token usage, model mismatch and adopt events, argument sanitizing.",
-  stream: "Stream health: time to first content, reasoning and tool-call tokens, repetition and thinking-cap watchdog trips, auto-retries.",
-  tool: "Tool traffic: every tool call with its arguments, result sizes, cancellations.",
-  compaction: "Context compaction: trigger points, summary request and result, skips, fallbacks, manual compact runs.",
-  queue: "Message queue: prompts queued mid-turn, their injection into context, drops and recovery.",
-  turn: "Turn lifecycle: turn starts, aborts, errors, partial answers kept or discarded after an interrupt.",
-  config: "Config changes: settings written to disk, including debug toggles and model-profile applications.",
-  memory: "Memory subsystem: remember and recall tool calls, edits to stored records.",
-  session: "Session lifecycle: auto-titling and session-level notices.",
-};
-
 export const SLASH_COMMANDS = [
   "help",
   "quit",
   "exit",
   "clear",
-  "undo",
   "jump",
   "config",
   "reload",
   "menu",
-  "model",
-  "models",
-  "provider",
-  "mcp",
   "plugins",
   "url",
   "key",
   "shell",
   "maxctx",
-  "stats",
   "reasoning",
   "think",
   "thinking",
@@ -71,18 +51,13 @@ export const SLASH_COMMANDS = [
   "resume",
   "new",
   "save",
-  "debug",
-  "actions",
-  "memory",
   "guard",
   "system",
   "visionprompt",
   "status",
   "tools",
-  "skill",
   "nick",
   "mode",
-  "profile",
   "code",
   "chat",
   "persona",
@@ -98,7 +73,6 @@ export const CHAT_SLASH_COMMANDS = [
   "nick",
   "persona",
   "soul",
-  "memory",
   "system",
   "new",
   "resume",

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { McpServerConfig } from "./mcp";
 import { clearProviderSelection, defaultProviderProfiles, normalizeProviderProfiles, reconcileProviderSelection, type ProviderProfile } from "./providerProfiles";
+import { applyPluginConfigSchemas } from "./pluginConfig";
 
 export type ShellChoice = "pwsh" | "bash";
 export type ShellMode = "auto" | "confirm";
@@ -37,6 +38,8 @@ export type SkillState = (typeof SKILL_STATES)[number];
 export type ConfigScope = "global" | "local";
 
 export interface Config {
+  /** Plugin-owned top-level keys are retained alongside the core schema. */
+  [key: string]: unknown;
   providerUrl: string;
   apiKey: string;
   model: string;
@@ -717,6 +720,15 @@ function applyConfigFile(config: Config, file: string): void {
   if (saved.settingsScope === "global" || saved.settingsScope === "local") {
     config.settingsScope = saved.settingsScope;
   }
+
+  // Plugin descriptors are registered after the initial config load. Keep
+  // unknown top-level keys now so disabling a plugin never deletes its saved
+  // settings; activation applies the descriptor's default/env/validation.
+  for (const [key, value] of Object.entries(saved)) {
+    if (Object.prototype.hasOwnProperty.call(DEFAULTS, key)) continue;
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    (config as Record<string, unknown>)[key] = value;
+  }
 }
 
 /**
@@ -934,6 +946,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
     config.settingsScope = process.env.CUCODE_SETTINGS_SCOPE;
   }
 
+  // Descriptors registered by an earlier plugin load also apply when a config
+  // reload creates a fresh object.
+  applyPluginConfigSchemas(config as Record<string, unknown>);
   reconcileProviderSelection(config);
   return config;
 }
@@ -1164,4 +1179,7 @@ export function configFileProblem(cwd: string = process.cwd()): ConfigFileProble
 // The live app config, owned here: ESM import bindings are read-only
 // outside their module, so every swap goes through setConfig and every
 export let config: Config = loadConfig();
-export function setConfig(next: Config): void { config = next; }
+export function setConfig(next: Config): void {
+  applyPluginConfigSchemas(next as Record<string, unknown>);
+  config = next;
+}

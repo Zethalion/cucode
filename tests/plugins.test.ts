@@ -35,7 +35,9 @@ writeFileSync(
   join(echoDir, "index.js"),
   [
     'export const manifest = { id: "echo-plugin", name: "Echo Plugin", version: "1.2.0", description: "test plugin", defaultEnabled: true };',
+    'export const config = [{ key: "echoPluginSetting", kind: "string", default: "from-plugin" }];',
     "export function activate(ctx) {",
+    "  globalThis.__pluginContext = { config: ctx.config, cwd: ctx.cwd };",
     '  ctx.registerCommand({ name: "echo", description: "echo test command", surfaces: ["code"], handler: (rest) => { globalThis.__pluginRest = rest; return true; } });',
     '  ctx.registerTool({ definition: { type: "function", function: { name: "plugin_echo", description: "plugin echo", parameters: {} } }, surfaces: ["code"], execute: (args) => `echo:${args.text ?? ""}` });',
     '  ctx.registerPromptSection({ id: "echo", surfaces: ["code"], text: () => "ECHO_PROMPT_MARKER" });',
@@ -60,6 +62,7 @@ const plugins = await import("../src/plugins");
 const surfaces = await import("../src/surfaces");
 const configModule = await import("../src/config");
 const tools = await import("../src/tools");
+const protocol = await import("../src/protocol");
 const initialPluginStates = { ...configModule.config.pluginStates };
 
 afterAll(async () => {
@@ -102,6 +105,9 @@ describe("plugin framework", () => {
     expect(surfaces.pluginPromptText("code", {} as any, configModule.config)).toContain("ECHO_PROMPT_MARKER");
     expect(surfaces.pluginStatusSegmentTexts({} as any, configModule.config)).toContain("ECHO_STATUS");
     expect(surfaces.pluginConfigFields().some((field) => field.group === "Test Plugin")).toBe(true);
+    expect(configModule.config.echoPluginSetting).toBe("from-plugin");
+    expect((globalThis as any).__pluginContext.cwd).toBe(root);
+    expect((globalThis as any).__pluginContext.config).toBe(configModule.config);
   });
 
   test("plugin tools reach allToolDefinitions and runTool executes them", async () => {
@@ -165,7 +171,7 @@ describe("plugin framework", () => {
     await plugins.reloadPlugins(root);
     expect(plugins.pluginInfos(root).find((entry) => entry.id === "echo-plugin")?.active).toBe(false);
     expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "echo")).toBe(false);
-    expect(surfaces.pluginPromptText("code", {} as any, configModule.config)).toBe("");
+    expect(surfaces.pluginPromptText("code", {} as any, configModule.config)).not.toContain("ECHO_PROMPT_MARKER");
     expect(surfaces.pluginConfigFields().some((field) => field.group === "Test Plugin")).toBe(false);
     expect((globalThis as any).__pluginDisposed).toBe(true);
 
@@ -196,10 +202,227 @@ describe("plugin framework", () => {
     configModule.config.pluginStates["persona-chat"] = false;
     await plugins.reloadPlugins(root);
     expect(surfaces.surfaceFor("chat")).toBeUndefined();
+    expect(surfaces.pluginCommandsFor("chat").some((entry) => entry.name === "nick")).toBe(false);
+    expect(surfaces.pluginCommandsFor("chat").some((entry) => entry.name === "persona")).toBe(false);
+    expect(surfaces.pluginCommandsFor("chat").some((entry) => entry.name === "soul")).toBe(false);
     expect(plugins.pluginInfos(root).find((entry) => entry.id === "persona-chat")?.active).toBe(false);
     configModule.config.pluginStates["persona-chat"] = true;
     await plugins.reloadPlugins(root);
     expect(surfaces.surfaceFor("chat")).toBeDefined();
+    expect(surfaces.pluginCommandsFor("chat").some((entry) => entry.name === "nick")).toBe(true);
+    expect(surfaces.pluginCommandsFor("chat").some((entry) => entry.name === "persona")).toBe(true);
+    expect(surfaces.pluginCommandsFor("chat").some((entry) => entry.name === "soul")).toBe(true);
+  });
+
+  test("skills plugin owns and removes its complete contribution set", async () => {
+    configModule.config.pluginStates["skills"] = false;
+    await plugins.reloadPlugins(root);
+    expect(plugins.pluginInfos(root).find((entry) => entry.id === "skills")?.active).toBe(false);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "skill")).toBe(false);
+    expect(surfaces.pluginToolByName("skill", "code")).toBeUndefined();
+    expect(surfaces.pluginPromptText("code", {} as any, configModule.config)).not.toContain("[skills —");
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "Skills")).toBe(false);
+
+    configModule.config.pluginStates["skills"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "skill")).toBe(true);
+    expect(surfaces.pluginToolByName("skill", "code")).toBeDefined();
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "Skills")).toBe(true);
+  });
+
+  test("provider profiles plugin owns commands and Connection rows", async () => {
+    const names = ["model", "models", "provider", "profile"];
+    configModule.config.pluginStates["provider-profiles"] = false;
+    await plugins.reloadPlugins(root);
+    expect(plugins.pluginInfos(root).find((entry) => entry.id === "provider-profiles")?.active).toBe(false);
+    for (const name of names) {
+      expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === name)).toBe(false);
+    }
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "Connection")).toBe(false);
+
+    configModule.config.pluginStates["provider-profiles"] = true;
+    await plugins.reloadPlugins(root);
+    for (const name of names) {
+      expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === name)).toBe(true);
+    }
+    const keys = surfaces.pluginConfigFields()
+      .filter((field) => field.group === "Connection")
+      .map((field) => field.field.key);
+    expect(keys).toEqual(expect.arrayContaining(["providerProfile", "providerServer", "providerUrl", "apiKey", "model"]));
+  });
+
+  test("provider model picker overlay owns keyboard navigation", async () => {
+    const sessions = await import("../src/sessions");
+    const previous = sessions.state.modelPopup;
+    try {
+      sessions.state.modelPopup = {
+        index: 0,
+        items: [
+          { profileId: "one", serverId: "default", provider: "One", server: "Default", url: "http://one/v1", model: "a", current: false },
+          { profileId: "two", serverId: "default", provider: "Two", server: "Default", url: "http://two/v1", model: "b", current: false },
+        ],
+      } as any;
+      const context = { state: sessions.state, config: configModule.config, cwd: root };
+      expect(surfaces.handlePluginOverlayKey({ kind: "down" }, context)).toBe(true);
+      expect(sessions.state.modelPopup?.index).toBe(1);
+      expect(surfaces.handlePluginOverlayKey({ kind: "esc" }, context)).toBe(true);
+      expect(sessions.state.modelPopup).toBeNull();
+    } finally {
+      sessions.state.modelPopup = previous;
+    }
+  });
+
+  test("debug and updates plugins own their commands and config rows", async () => {
+    configModule.config.pluginStates["debug-log"] = false;
+    configModule.config.pluginStates["updates"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "debug")).toBe(false);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "actions")).toBe(false);
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "Debug")).toBe(false);
+    expect(surfaces.pluginConfigFields().some((field) => field.field.label === "Updates")).toBe(false);
+
+    configModule.config.pluginStates["debug-log"] = true;
+    configModule.config.pluginStates["updates"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "debug")).toBe(true);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "actions")).toBe(true);
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "Debug")).toBe(true);
+    expect(surfaces.pluginConfigFields().some((field) => field.field.label === "Updates")).toBe(true);
+  });
+
+  test("subagents plugin owns its tool and prompt contribution", async () => {
+    const previousParallel = configModule.config.providerParallel;
+    configModule.config.providerParallel = 2;
+    try {
+      configModule.config.pluginStates["subagents"] = false;
+      await plugins.reloadPlugins(root);
+      expect(surfaces.pluginToolByName("subagent", "code")).toBeUndefined();
+      expect(surfaces.pluginPromptText("code", {} as any, configModule.config)).not.toContain("Subagent delegation");
+
+      configModule.config.pluginStates["subagents"] = true;
+      await plugins.reloadPlugins(root);
+      expect(surfaces.pluginToolByName("subagent", "code")).toBeDefined();
+      expect(surfaces.pluginPromptText("code", {} as any, configModule.config)).toContain("Subagent delegation");
+    } finally {
+      configModule.config.providerParallel = previousParallel;
+    }
+  });
+
+  test("MCP plugin owns its command and menu contribution", async () => {
+    configModule.config.pluginStates["mcp-client"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "mcp")).toBe(false);
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "MCP")).toBe(false);
+
+    configModule.config.pluginStates["mcp-client"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "mcp")).toBe(true);
+    expect(surfaces.pluginConfigFields().some((field) => field.group === "MCP")).toBe(true);
+  });
+
+  test("memory plugin owns its tools, command, and config contribution", async () => {
+    configModule.config.pluginStates["memory"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginToolByName("remember", "code")).toBeUndefined();
+    expect(surfaces.pluginToolByName("recall", "code")).toBeUndefined();
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "memory")).toBe(false);
+    expect(surfaces.pluginConfigFields().some((entry) => entry.field.key === "memoryEnabled")).toBe(false);
+
+    configModule.config.pluginStates["memory"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginToolByName("remember", "code")).toBeDefined();
+    expect(surfaces.pluginToolByName("recall", "code")).toBeDefined();
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "memory")).toBe(true);
+    expect(surfaces.pluginConfigFields().some((entry) => entry.field.key === "memoryEnabled")).toBe(true);
+  });
+
+  test("stats view plugin owns its command and session view", async () => {
+    configModule.config.pluginStates["stats-view"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "stats")).toBe(false);
+    expect(surfaces.pluginSessionViews().some((view) => view.id === "stats")).toBe(false);
+
+    configModule.config.pluginStates["stats-view"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "stats")).toBe(true);
+    expect(surfaces.pluginSessionViews().some((view) => view.id === "stats")).toBe(true);
+  });
+
+  test("undo picker plugin owns its command and overlay", async () => {
+    configModule.config.pluginStates["undo-picker"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "undo")).toBe(false);
+
+    configModule.config.pluginStates["undo-picker"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginCommandsFor("code").some((entry) => entry.name === "undo")).toBe(true);
+  });
+
+  test("speed status plugin owns its inline segment and reasoning row", async () => {
+    configModule.config.pluginStates["speed-status"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginStatusSegmentText("speed", { speed: 1 } as any, configModule.config)).toBeUndefined();
+    expect(surfaces.pluginConfigFields().some((entry) => entry.field.key === "showReasoning")).toBe(false);
+
+    configModule.config.pluginStates["speed-status"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginStatusSegmentText("speed", { speed: 1 } as any, configModule.config)).toContain("tok/s");
+    expect(surfaces.pluginConfigFields().some((entry) => entry.field.key === "showReasoning")).toBe(true);
+  });
+
+  test("media render plugin owns the image vision row", async () => {
+    configModule.config.pluginStates["media-render"] = false;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginConfigFields().some((entry) => entry.field.key === "imageVision")).toBe(false);
+
+    configModule.config.pluginStates["media-render"] = true;
+    await plugins.reloadPlugins(root);
+    expect(surfaces.pluginConfigFields().some((entry) => entry.field.key === "imageVision")).toBe(true);
+  });
+
+  test("web server plugin owns the web protocol entrypoint", async () => {
+    configModule.config.pluginStates["web-server"] = false;
+    await plugins.reloadPlugins(root);
+    expect(protocol.protocolEntrypoints().some((entry) => entry.mode === "web" && entry.pluginId === "web-server")).toBe(false);
+
+    configModule.config.pluginStates["web-server"] = true;
+    await plugins.reloadPlugins(root);
+    expect(protocol.protocolEntrypoints().some((entry) => entry.mode === "web" && entry.pluginId === "web-server")).toBe(true);
+  });
+
+  test("acp server plugin owns the acp protocol entrypoint", async () => {
+    configModule.config.pluginStates["acp-server"] = false;
+    await plugins.reloadPlugins(root);
+    expect(protocol.protocolEntrypoints().some((entry) => entry.mode === "acp" && entry.pluginId === "acp-server")).toBe(false);
+
+    configModule.config.pluginStates["acp-server"] = true;
+    await plugins.reloadPlugins(root);
+    expect(protocol.protocolEntrypoints().some((entry) => entry.mode === "acp" && entry.pluginId === "acp-server")).toBe(true);
+  });
+
+  test("provider capability plugin owns the provider capability contribution", async () => {
+    const previousUrl = configModule.config.providerUrl;
+    const previousModel = configModule.config.model;
+    configModule.config.providerUrl = "not a url";
+    configModule.config.model = "test-model";
+    try {
+      configModule.config.pluginStates["provider-capability"] = false;
+      await plugins.reloadPlugins(root);
+      expect(await surfaces.pluginProviderCapability(configModule.config)).toBeUndefined();
+
+      configModule.config.pluginStates["provider-capability"] = true;
+      await plugins.reloadPlugins(root);
+      expect(await surfaces.pluginProviderCapability(configModule.config)).toEqual({
+        parallel: 0,
+        parked: 0,
+        method: "unknown",
+      });
+    } finally {
+      configModule.config.providerUrl = previousUrl;
+      configModule.config.model = previousModel;
+      configModule.config.pluginStates["provider-capability"] = true;
+      await plugins.reloadPlugins(root);
+    }
   });
 
   test("hook dispatch records events, and shutdown runs the shutdown hook and deactivates", async () => {

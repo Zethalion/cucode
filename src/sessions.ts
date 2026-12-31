@@ -8,11 +8,10 @@ import { estimateContextTokens, streamChat, systemMessage } from "./api";
 import { config } from "./config";
 import { actionCall, debugCall } from "./debug";
 import { setPendingClick, setSelection } from "./input";
-import { MemoryRow, activeMemories, getMemory, renderMemoryBlock, setMemorySource } from "./memory";
+import { MemoryRow, getMemory, setMemorySource } from "./memory";
 import { profileById } from "./modelProfiles";
 import { addEntry, bumpTranscript, cols, drawNow, rows } from "./render";
 import { SessionRecord, appendSessionLog, clearSessionEntries, createSession, isDefaultSessionName, normalizeEntry, readSessionById, readSessionSnapshot, readTabLayout, saveSession, saveSessionSnapshot, seedSessionEntries, titleExcerpt, writeTabLayout } from "./session";
-import { renderSkillIndexBlock } from "./skills";
 import {
   discoverProjectDocs,
   ensureProjectDocsNoteMessages,
@@ -21,12 +20,12 @@ import {
   renderProjectDocsBlock,
 } from "./projectdocs";
 import { AgentMode, CucodeMode, ensureModeNoteMessages, normalizeCucodeMode, normalizeMode } from "./mode";
-import { ensureDefaultPersona, getPersona, personaMemoryScope, personaSystemPrompt } from "./personas";
+import { ensureDefaultPersona, getPersona, personaMemoryScope, personaSystemPrompt } from "./plugins/personaProfiles";
 import { applyMemoryStore, type MemoryStore } from "./memoryscope";
 import { disabledToolNames } from "./tools";
 import { stripControls } from "./text";
 import { allToolDefinitions } from "./menu";
-import { invokePluginHook, pluginPromptText, surfaceFor } from "./surfaces";
+import { invokePluginHook, pluginPromptText, pluginSessionViews, surfaceFor } from "./surfaces";
 import { killShellJob, killWorkerJob, shellJobs, workerJobs } from "./turn";
 import { TabInfo, shellJobLabel, subagentLabel, tabWindow } from "./ui";
 import type { AppState } from "./main";
@@ -197,8 +196,6 @@ export function logAction(event: string, data?: unknown): void {
  * multi-tab config reload pays for each scan once instead of per tab.
  */
 export interface PromptBlocks {
-  memories?: MemoryRow[];
-  skillsBlock?: string;
   disabledTools?: string[];
   profileAddendum?: string;
   projectDocsBlock?: string;
@@ -206,8 +203,6 @@ export interface PromptBlocks {
 
 export function precomputePromptBlocks(): PromptBlocks {
   return {
-    memories: config.memoryEnabled ? activeMemories("") : [],
-    skillsBlock: renderSkillIndexBlock(config, process.cwd()),
     disabledTools: disabledToolNames(config),
     profileAddendum: profileById(config.modelProfileId)?.addendum ?? "",
     projectDocsBlock: renderProjectDocsBlock(discoverProjectDocs(process.cwd())),
@@ -223,18 +218,8 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
   }
 
   let text = config.systemPrompt;
-  if (config.memoryEnabled) {
-    const all = precomputed?.memories ?? activeMemories("");
-    if (!st.memoryBlockIds) st.memoryBlockIds = all.map((row) => row.id);
-    const armed = new Set(st.memoryBlockIds);
-    const block = renderMemoryBlock(config.memoryMaxChars, all.filter((row) => armed.has(row.id)));
-    if (block) text = `${text}\n\n${block}`;
-  }
-  // Skills ride as a compact name+description index only (three sections:
-  // available, dormant, disabled); bodies stay on disk until the skill tool
-  // or /skill: command loads one. The scan reads just each file's frontmatter head.
-  const skillsBlock = precomputed?.skillsBlock ?? renderSkillIndexBlock(config, process.cwd());
-  if (skillsBlock) text = `${text}\n\n${skillsBlock}`;
+  const memoryBlock = pluginPromptText(st.cucodeMode, st, config, { only: "memory" });
+  if (memoryBlock) text = `${text}\n\n${memoryBlock}`;
   // Project instruction files (AGENTS.md rules + HANDOVER.md work state) ride
   // right after the skills index. Only while the head is still rewritable:
   // syncProjectDocs moves later changes to a tail system message instead.
@@ -254,7 +239,7 @@ export function systemPromptText(st: AppState, precomputed?: PromptBlocks): stri
     ? precomputed.profileAddendum ?? ""
     : profileById(config.modelProfileId)?.addendum ?? "";
   if (profileAddendum) text = `${text}\n\n${profileAddendum}`;
-  const pluginText = pluginPromptText(st.cucodeMode, st, config);
+  const pluginText = pluginPromptText(st.cucodeMode, st, config, { except: "memory" });
   if (pluginText) text = `${text}\n\n${pluginText}`;
   return text;
 }
@@ -967,19 +952,24 @@ export function sessionViewTabs(): TabInfo[] {
     },
     {
       kind: "view",
-      view: "stats",
-      label: "Stats",
-      active: active.sessionView === "stats",
-      streaming: false,
-    },
-    {
-      kind: "view",
       view: "sys",
       label: "Sys",
       active: active.sessionView === "sys",
       streaming: false,
     },
   ];
+  for (const view of pluginSessionViews()) {
+    const tab: TabInfo = {
+      kind: "view",
+      view: view.id,
+      label: view.label,
+      active: active.sessionView === view.id,
+      streaming: false,
+    };
+    const before = view.before ? list.findIndex((candidate) => candidate.view === view.before) : -1;
+    if (before >= 0) list.splice(before, 0, tab);
+    else list.push(tab);
+  }
   list.push(
     ...headerTabList().filter(
       (tab) => (tab.kind === "shell" || tab.kind === "worker") && tab.owner === activeTab,
@@ -991,8 +981,7 @@ export function sessionViewTabs(): TabInfo[] {
 export function activateTab(i: number): void {
   activeTab = Math.min(i, tabs.length - 1);
   const next = tabs[activeTab];
-  const returnToChat =
-    next.sessionView === "stats" || next.sessionView === "sys" || next.jobView !== null;
+  const returnToChat = next.sessionView !== "chat" || next.jobView !== null;
   state = next;
   // Landing on a session tab means the conversation, not a shell pane or a
   // full-size Stats/Sys view. Each tab keeps its own conversation and samples.

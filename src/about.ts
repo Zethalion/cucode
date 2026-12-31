@@ -1,5 +1,5 @@
 /**
- * Build identity and release updates for the About panel (config menu).
+ * Build identity and version comparison for the About panel (config menu).
  * The app runs from source, so "the current build" is the package version
  * plus the git commit it was launched from; "a newer release" is the
  * latest tag published on GitHub.
@@ -8,11 +8,6 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const GITHUB_URL = "https://github.com/Zethalion/cucode";
-
-// Test hook: the smoke suite points this at its mock server.
-const RELEASES_URL =
-  process.env.CUCODE_RELEASES_URL ??
-  "https://api.github.com/repos/Zethalion/cucode/releases/latest";
 
 /** Package version from package.json; "0.0.0" when the file is missing. */
 export function appVersion(): string {
@@ -57,33 +52,4 @@ export function isNewer(candidate: string, current: string): boolean {
     if (x !== y) return x > y;
   }
   return false;
-}
-
-export type ReleaseCheck =
-  /** A release exists; `tag` is its name (may still be the current one). */
-  | { status: "ok"; tag: string }
-  /** Reachable, but the repo has no published releases (GitHub 404s). */
-  | { status: "none" }
-  /** Network / API failure. */
-  | { status: "error" };
-
-/**
- * Latest release from the GitHub API. A 404 is not an error: it simply
- * means the project has no published releases yet, which is exactly what
- * the About panel should say instead of a misleading "offline" hint.
- */
-export async function fetchLatestRelease(): Promise<ReleaseCheck> {
-  try {
-    const res = await fetch(RELEASES_URL, {
-      headers: { "user-agent": "cucode", accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (res.status === 404) return { status: "none" };
-    if (!res.ok) return { status: "error" };
-    const json = (await res.json()) as { tag_name?: unknown };
-    const tag = typeof json.tag_name === "string" ? json.tag_name.trim() : "";
-    return tag ? { status: "ok", tag } : { status: "none" };
-  } catch {
-    return { status: "error" };
-  }
 }

@@ -5,13 +5,13 @@
 // (the tab strip clears selections; the scroll offset stays main-side).
 
 import { activeTab, closeTab, logAction, setSessionTabScroll, setTabScroll, startNewSession, state, sessionTabScroll, sessionViewTabs, switchMode, switchTab, tabScroll, tabs } from "./sessions";
-import { startScreenSurfaceId } from "./surfaces";
+import { runPluginMenuAction, startScreenSurfaceId } from "./surfaces";
 import { clearCompletedJobs, exitJobView, focusShellTab, focusWorkerTab, killShellJob, killWorkerJob } from "./turn";
 import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
-import { acceptJumpPopup, acceptModelPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveModelPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
+import { acceptJumpPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, collapsedBoxScrollMax, extractSelectedText, thinkPickWindow } from "./ui";
 import { config, info, start } from "./main";
@@ -191,7 +191,7 @@ export function handleMouse(key: {
         state.scrollOffset = 0;
         if (state.jobView !== null) exitJobView();
         else drawNow();
-      } else if (region.sessionView === "stats" || region.sessionView === "sys") {
+      } else if (region.sessionView) {
         state.jobView = null;
         state.jobViewKind = "shell";
         state.statsPopup = false;
@@ -354,6 +354,9 @@ export function handleMouse(key: {
       ) {
         openMcpManage(clicked.payload ?? clicked.label);
       }
+      else if (clicked?.action && runPluginMenuAction(clicked.action, clicked, { state, config, cwd: process.cwd() })) {
+        menu.notice = "";
+      }
       else if (clicked?.key === "systemPrompt" || clicked?.key === "compactInstructions") {
         openPromptEditor(clicked.key);
       }
@@ -385,27 +388,6 @@ export function handleMouse(key: {
     if (region && region.jumpIndex !== undefined) {
       state.jumpPopup.index = region.jumpIndex;
       acceptJumpPopup();
-    }
-    return;
-  }
-
-  // The model picker uses the same wheel and click-row behavior as the other
-  // centered pickers: a click applies that provider/model immediately.
-  if (state.modelPopup) {
-    if (key.button === 64 || key.button === 65 || key.button === 66) {
-      moveModelPopup(key.button === 64 ? -1 : 1);
-      return;
-    }
-    if (key.button !== 0) return;
-    const region = clickRegions.find(
-      (candidate) =>
-        candidate.modelIndex !== undefined &&
-        key.y >= candidate.start &&
-        key.y <= candidate.end,
-    );
-    if (region && region.modelIndex !== undefined) {
-      state.modelPopup.index = region.modelIndex;
-      acceptModelPopup();
     }
     return;
   }
@@ -777,7 +759,7 @@ export function handleTranscriptClick(x: number, y: number): void {
 
   // The ctx readout is a button: clicking opens the stats popup.
   if (region.ctxStats) {
-    if (state.sessionView === "stats" || state.sessionView === "sys") state.scrollOffset = 0;
+    if (state.sessionView !== "chat") state.scrollOffset = 0;
     state.sessionView = "chat";
     state.statsPopup = true;
     drawNow();
