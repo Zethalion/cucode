@@ -13,8 +13,8 @@ grouped by feature: config, tools, memory, MCP, telemetry, and so on.
 `src/surfaces.ts` owns contribution registration and generic UI/provider
 lookup, `src/protocol.ts` owns CLI protocol entrypoints, and `src/plugins.ts`
 owns discovery/activation/reload. Core feature modules consume those registries
-instead of importing feature implementations. The migration checklist and
-phase gates live in `PREPLUGINMIGRATION.md`.
+instead of importing feature implementations. The built-in plugin inventory and
+core contracts are documented in [Plugins](plugins.md).
 
 The built-in `provider-capability` plugin owns context, thinking, and batch
 capability probes in `src/plugins/providerCapability.ts` and

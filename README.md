@@ -64,7 +64,6 @@ Start with [Getting started](docs/getting-started.md), or browse the
 - [Sessions](docs/sessions.md)
 - [Slash commands](docs/slash-commands.md)
 - [Plugins](docs/plugins.md)
-- [Pre-plugin migration plan](PREPLUGINMIGRATION.md)
 - [Development](docs/development.md)
 
 ## Defaults at a glance
