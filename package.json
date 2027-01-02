@@ -4,7 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "A Bun + native TypeScript CLI coding harness for DeepSeek 4.1 Flash",
+  "description": "A Bun + native TypeScript CLI coding harness for local and hosted AI",
   "scripts": {
     "start": "bun run src/main.ts",
     "dev": "bun --watch src/main.ts",
