@@ -2716,7 +2716,9 @@ export function wrapPromptLines(text: string, width: number): PromptLine[] {
       while (j < segEnd && !/\s/.test(text[j])) j += 1;
       while (j < segEnd && (text[j] === " " || text[j] === "\t")) j += 1;
       let word = text.slice(i, j);
-      if (lineCol > 0 && lineCol + displayWidth(word.trimEnd()) > w) {
+      // Count trailing whitespace too: it is rendered in the row, and using
+      // only the trimmed word can leave a row one cell wider than the box.
+      if (lineCol > 0 && lineCol + displayWidth(word) > w) {
         push(line);
         line = "";
         lineCol = 0;

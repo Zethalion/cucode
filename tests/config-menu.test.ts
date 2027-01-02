@@ -293,6 +293,19 @@ describe("system prompt editor", () => {
     }
   });
 
+  test("wrapped whitespace cannot push the right border out of alignment", () => {
+    const text = "one two three four five six seven eight nine ten ".repeat(4);
+    expect(wrapPromptLines(text, 12).every((line) => line.text.length <= 12)).toBe(true);
+    const screen = renderScreen(
+      editorWith({ text, caret: 0, anchor: null, scroll: 0 }),
+    );
+    const rows = screen.lines.map(strip);
+    const corner = rows.find((line) => line.includes("┌"))!.indexOf("┐");
+    for (const line of rows.filter((line) => line.includes("│"))) {
+      expect(line.lastIndexOf("│")).toBe(corner);
+    }
+  });
+
   test("a caret-only state paints no selection", () => {
     const screen = renderScreen(
       editorWith({ text: "no selection here", caret: 4, anchor: null, scroll: 0 }),
