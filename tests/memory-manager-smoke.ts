@@ -63,10 +63,14 @@ await waitFor(() => clean(output.slice(modeStart)).includes("Code mode active"))
 const menuStart = output.length;
 proc.terminal!.write("\x1b");
 await waitFor(() => clean(output.slice(menuStart)).includes("GitHub"));
+proc.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+await wait(50);
 for (let i = 0; i < 4; i += 1) {
   proc.terminal!.write("\x1b[C"); // right: About -> Connection -> Files -> Context -> Memory
   await wait(120);
 }
+proc.terminal!.write("\x1b[B"); // Down selects the first field.
+await wait(50);
 for (let i = 0; i < 4; i += 1) {
   proc.terminal!.write("\x1b[B"); // down: chat memory -> inject -> scope -> chars -> Records
   await wait(100);

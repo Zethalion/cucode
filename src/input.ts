@@ -282,7 +282,9 @@ export function handleMouse(key: {
       }
       if (fields.length) {
         const step = key.button === 64 ? -1 : 1;
-        menu.index = (menu.index + step + fields.length) % fields.length;
+        menu.index = menu.index < 0
+          ? key.button === 64 ? fields.length - 1 : 0
+          : (menu.index + step + fields.length) % fields.length;
         menu.notice = "";
         drawNow();
       }

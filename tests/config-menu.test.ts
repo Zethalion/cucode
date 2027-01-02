@@ -151,6 +151,17 @@ describe("config menu popup", () => {
     expect(row).not.toContain("▏"); // but not free-text editable
   });
 
+  test("the submenu name bar shows its keyboard selection", () => {
+    const fixture = menuWith([
+      { name: "Small", fields: [{ key: "model", label: "Model", value: "m" }] },
+      { name: "Big", fields: [{ key: "model", label: "Model", value: "m" }] },
+    ]);
+    fixture.menu.index = -1;
+    const text = renderScreen(fixture).lines.map(strip).join("\n");
+    expect(text).toContain("▸[Small]");
+    expect(text).toContain("Use ← / → to switch submenus");
+  });
+
   test("box top stays put when switching submenus of different sizes", () => {
     const groups: MenuState["groups"] = [
       {

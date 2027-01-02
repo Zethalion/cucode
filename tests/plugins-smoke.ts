@@ -45,6 +45,8 @@ proc.terminal!.write("/plugins disable persona-chat\r");
 await wait(900);
 proc.terminal!.write("\x1b");
 await wait(200);
+proc.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+await wait(50);
 for (let i = 0; i < 7; i += 1) {
   proc.terminal!.write("\x1b[C");
   await wait(40);

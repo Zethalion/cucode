@@ -2020,10 +2020,18 @@ export function handleMenuKey(key: Key): void {
   }
 
   if (key.kind === "left" || key.kind === "right") {
+    // Field rows own the arrow keys until the person explicitly moves the
+    // selector up to the submenu name bar. This prevents an accidental
+    // left/right press from changing the entire settings page.
+    if (menu.index !== -1) {
+      menu.notice = "Press ↑ to select the submenu name bar.";
+      drawNow();
+      return;
+    }
+    if (!menu.groups.length) return;
     const step = key.kind === "right" ? 1 : -1;
     menu.groupIndex = (menu.groupIndex + step + menu.groups.length) % menu.groups.length;
-    const group = menu.groups[menu.groupIndex];
-    menu.index = group && group.fields.length > 0 ? Math.min(menu.index, group.fields.length - 1) : 0;
+    menu.index = -1;
     menu.notice = "";
     drawNow();
     return;
@@ -2032,14 +2040,20 @@ export function handleMenuKey(key: Key): void {
   const groupFields = menu.groups[menu.groupIndex]?.fields ?? [];
 
   if (key.kind === "tab" || key.kind === "down") {
-    if (groupFields.length) menu.index = (menu.index + 1) % groupFields.length;
+    // -1 is the submenu name bar. Down leaves it for the first field; field
+    // navigation otherwise keeps its existing wraparound behavior.
+    if (menu.index < 0) menu.index = groupFields.length ? 0 : -1;
+    else if (groupFields.length) menu.index = (menu.index + 1) % groupFields.length;
     menu.notice = "";
     drawNow();
     return;
   }
 
   if (key.kind === "up") {
-    if (groupFields.length) menu.index = (menu.index - 1 + groupFields.length) % groupFields.length;
+    // Up from the first field selects the name bar. Further Up presses stay
+    // there so left/right can be used repeatedly without leaving the bar.
+    if (menu.index <= 0) menu.index = -1;
+    else menu.index -= 1;
     menu.notice = "";
     drawNow();
     return;

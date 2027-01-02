@@ -56,14 +56,18 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 await wait(900); // wait for startup to install terminal input handling
 proc.terminal!.write("\x1b"); // open config menu
 await wait(200);
+proc.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+await wait(50);
 
 // Switch to the Compaction submenu; plugin-owned config groups (Compaction)
-// are appended after the core tabs, so it sits eleven groups to the right.
+// are appended after the core tabs, so it sits ten groups to the right.
 // compact trigger is its first field.
-for (let i = 0; i < 11; i += 1) {
+for (let i = 0; i < 10; i += 1) {
   proc.terminal!.write("\x1b[C");
   await wait(30);
 }
+proc.terminal!.write("\x1b[B"); // Down selects the first field.
+await wait(50);
 
 // Replace "80" with "75": Enter commits the edited numeric row, a second Enter
 // saves the menu (the numeric edit keeps the menu open after committing).
@@ -78,10 +82,14 @@ await wait(700);
 // Space should open the full-screen editor instead of inline single-line edit.
 proc.terminal!.write("\x1b");
 await wait(250);
-for (let i = 0; i < 11; i += 1) {
+proc.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+await wait(50);
+for (let i = 0; i < 10; i += 1) {
   proc.terminal!.write("\x1b[C");
   await wait(30);
 }
+proc.terminal!.write("\x1b[B"); // Down selects the first field.
+await wait(50);
 for (let i = 0; i < 2; i += 1) {
   proc.terminal!.write("\x1b[B");
   await wait(30);

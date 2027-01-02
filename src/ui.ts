@@ -260,7 +260,7 @@ export interface MenuState {
   groups: MenuGroup[];
   /** Index of the submenu (group) currently displayed. */
   groupIndex: number;
-  /** Index of the selected field within the current group. */
+  /** Index of the selected field within the current group; -1 selects the submenu name bar. */
   index: number;
   notice: string;
 }
@@ -2860,6 +2860,7 @@ function renderMenu(
   const groupIndex = Math.min(Math.max(menu.groupIndex, 0), Math.max(0, menu.groups.length - 1));
   const group = menu.groups[groupIndex];
   const fields = group ? group.fields : [];
+  const groupSelected = menu.index < 0;
 
   // A generous popup window: up to 100 columns wide when the terminal
   // allows, centered. The old 64-column strip felt like a form list.
@@ -2917,9 +2918,13 @@ function renderMenu(
     `${padLeft}\x1b[36m┌─${title}${"─".repeat(Math.max(0, width - 3 - title.length))}┐${RESET}${padRight}`,
   );
 
-  // Submenu tab row: the active group is highlighted in brackets.
+  // Submenu tab row: the active group is highlighted in brackets; ▸ marks
+  // the keyboard-selected name bar.
   {
-    const labels = menu.groups.map((g, i) => (i === groupIndex ? `[${g.name}]` : g.name));
+    const labels = menu.groups.map((g, i) => {
+      const label = i === groupIndex ? `[${g.name}]` : g.name;
+      return groupSelected && i === groupIndex ? `▸${label}` : label;
+    });
     // The tab row has to stay inside the box. Three spaces between labels is
     // the comfortable default; with many submenus (Tools and Files joined the
     // original set) the gap is what gives first, because clipping a tab name or
@@ -2941,6 +2946,10 @@ function renderMenu(
     // Each tab label is a click target for switching submenus.
     let x = left + 3;
     for (let i = 0; i < labels.length; i += 1) {
+      if (groupSelected && i === groupIndex) {
+        cursorRow = lines.length - 1;
+        cursorCol = x;
+      }
       regions.push({ row: lines.length - 1, xStart: x, xEnd: x + displayWidth(labels[i]) - 1, group: i, field: -1 });
       x += displayWidth(labels[i]) + gap.length;
     }
@@ -3011,10 +3020,12 @@ function renderMenu(
   // Hint strip: a fixed-height area explaining the selected option, set
   // off by its own separator. A validation/save notice temporarily
   // replaces the hint (in red), which keeps the box the same size either way.
-  const selected = fields[Math.min(menu.index, Math.max(0, fields.length - 1))];
+  const selected = groupSelected ? undefined : fields[Math.min(menu.index, Math.max(0, fields.length - 1))];
   const hintText = menu.notice
     ? `! ${menu.notice}`
-    : selected?.hint ?? "This option has no description.";
+    : selected?.hint ?? (groupSelected
+      ? "Use ← / → to switch submenus. Press ↓ to select a field."
+      : "This option has no description.");
   const hintColor = menu.notice ? "\x1b[31m" : "\x1b[90m";
   lines.push(`${padLeft}\x1b[36m├${"─".repeat(inner)}┤${RESET}${padRight}`);
   const hintLines = wrapPlain(hintText, textWidth);
@@ -4348,7 +4359,7 @@ export function renderScreen(state: ScreenState): {
     }
     while (lines.length < rows - 2) lines.push("");
     lines.push(
-      `\x1b[90m${truncatePlain("←→ submenu · Tab / ↑↓ select · click a name selects, click the ● switch flips · Enter save · Esc close", cols)}${RESET}`,
+      `\x1b[90m${truncatePlain("↑ name bar · ←→ submenu · Tab / ↑↓ select · click a name selects, click the ● switch flips · Enter save · Esc close", cols)}${RESET}`,
     );
     lines.push(renderStatus(state, cols, segs));
 

@@ -111,8 +111,10 @@ check("merged diff drawn by default", merged.includes("- alpha") && merged.inclu
 // Config menu -> Context group -> Diff layout row -> Space -> Enter.
 // About is the first tab now: three right arrows reach Context (index 3).
 await app.step("\x1b", 350);
-for (let i = 0; i < 3; i += 1) await app.step("\x1b[C", 150);
-for (let i = 0; i < 6; i += 1) await app.step("\x1b[B", 100);
+await app.step("\x1b[A", 200); // Up selects the submenu name bar.
+for (let i = 0; i < 3; i += 1) await app.step("\x1b[C", 200);
+await app.step("\x1b[B", 200); // Down leaves the name bar for the first field.
+for (let i = 0; i < 7; i += 1) await app.step("\x1b[B", 200);
 const menu = await app.step(" ", 250);
 check("menu row cycles to side-by-side", menu.includes("side-by-side"));
 const saved = await app.step("\r", 600);

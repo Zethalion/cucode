@@ -70,12 +70,16 @@ drawnSince();
 // --- Agent submenu: Space toggles Max steps to unlimited, Enter saves 0 ---
 proc.terminal!.write("\x1b"); // open menu (About group, index 0)
 await wait(300);
-// Group order: About, Connection, Files, Context, Memory, Tools, Skills, MCP,
-// Plugins, Debug, Agent - ten rights land on Agent.
-for (let i = 0; i < 10; i += 1) {
+proc.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+await wait(50);
+// Group order: About, Connection, Files, Context, Memory, Tools, MCP,
+// Plugins, Debug, Agent - nine rights land on Agent.
+for (let i = 0; i < 9; i += 1) {
   proc.terminal!.write("\x1b[C");
   await wait(120);
 }
+proc.terminal!.write("\x1b[B"); // Down selects the first field.
+await wait(50);
 proc.terminal!.write(" "); // Space on Max steps -> "unlimited"
 await wait(300);
 check("Space toggles Max steps to unlimited", drawnSince().includes("unlimited"));
@@ -106,6 +110,8 @@ check("unlimited saved as maxSteps 0", saved.maxSteps === 0);
   await wait(1500);
   p2.terminal!.write("\x1b"); // open menu
   await wait(300);
+  p2.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+  await wait(50);
   // Group order: About, Connection, Files, Context - three paced rights land on
   // Context. Un-paced bursts race the key parser: bytes of the three CSI
   // sequences interleave with the redraws and a step goes missing, leaving the
@@ -115,6 +121,8 @@ check("unlimited saved as maxSteps 0", saved.maxSteps === 0);
     p2.terminal!.write("\x1b[C");
     await wait(200);
   }
+  p2.terminal!.write("\x1b[B"); // Down selects the first field.
+  await wait(50);
   await wait(200);
   p2.terminal!.write("\x1b[B"); // -> System prompt row
   await wait(200);
@@ -161,10 +169,14 @@ check("unlimited saved as maxSteps 0", saved.maxSteps === 0);
   await wait(1500);
   p3.terminal!.write("\x1b");
   await wait(300);
-  for (let i = 0; i < 6; i += 1) {
-    p3.terminal!.write("\x1b[C"); // 6 rights from About land on Skills
+  p3.terminal!.write("\x1b[A"); // Up selects the submenu name bar.
+  await wait(50);
+  for (let i = 0; i < 11; i += 1) {
+    p3.terminal!.write("\x1b[C"); // 11 rights from About land on Skills
     await wait(120);
   }
+  p3.terminal!.write("\x1b[B"); // Down selects the first field.
+  await wait(50);
   p3.terminal!.write("\x1b[B"); // -> Skills home (read-only)
   await wait(300);
   // Only the most recently redrawn rows count: the incremental renderer
