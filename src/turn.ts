@@ -5,7 +5,7 @@
 
 import { isShellNotice, parseFileReferences } from "./dispatch";
 import { CALL_BOX_LINE_LIMIT, MEMORY_TOOLS, activeTab, applySystemPrompt, logAction, markUserPromptStarted, memoryReinjectAfterCompact, memorySavedThisSession, refineSessionTitle, saveCompactSnapshot, saveCurrentSession, scheduleSaveCurrentSession, showCompactionSummary, state, switchTab, syncProjectDocs, tabs } from "./sessions";
-import { invokePluginHook, pluginCompaction, surfaceFor } from "./surfaces";
+import { invokePluginHook, invokePluginHookAsync, pluginCompaction, surfaceFor } from "./surfaces";
 import { ChatMessage, estimateContextTokens, estimateTokens, fitMessagesToWindow, parseContextOverflow, sanitizeWireToolCalls, streamChat } from "./api";
 import type { ToolCall } from "./api";
 import { Config, DEFAULT_MODEL, mcpToolEnabled, saveConfig } from "./config";
@@ -31,7 +31,7 @@ import type { SubagentWorker } from "./subagents";
 import { TOOL_SLOTS } from "./taskpool";
 import { armSpeedTargets, clearSpeedTargetIfOwned, foldRequestSpeed, postSpeedSample, startDeferredStartupDetection, startSpeedWorker, stopSpeedWorker } from "./telemetry";
 import { stripControls } from "./text";
-import { readFileForPrompt, runTool, type OutsideAnswer, type OutsidePolicy } from "./tools";
+import { afterToolResult, beforeToolCall, readFileForPrompt, runTool, type OutsideAnswer, type OutsidePolicy } from "./tools";
 import { Entry, formatToolCall } from "./ui";
 import { displayPath, grantDirFor, isOutside } from "./workspace";
 import type { AppState } from "./main";
@@ -929,14 +929,28 @@ export async function runTurn(st: AppState = state): Promise<void> {
     messages: st.messages.length,
     tokens: estimateContextTokens(st.messages),
   });
-  invokePluginHook("turnStart", { state: st, mode: st.mode, cucodeMode: st.cucodeMode });
+  await invokePluginHookAsync("turnStart", { state: st, mode: st.mode, cucodeMode: st.cucodeMode });
 
   const controller = new AbortController();
   st.abort = controller;
+  const toolHookContext = (name: string, rawArguments: string, callId: string) => ({
+    name,
+    tool: name,
+    rawArguments,
+    args: parseToolArguments(rawArguments),
+    config,
+    cwd: process.cwd(),
+    state: st,
+    mode: st.mode,
+    cucodeMode: st.cucodeMode,
+    signal: controller.signal,
+    callId,
+  });
   const repeatCounts = new Map<string, number>();
   let steps = 0;
   let toolCallCount = 0;
   let stopReason = "";
+  let finishStatus: "attempt" | "accepted" | "cancelled" | "timeout" = "accepted";
   // One free retry per turn for a reply that carries neither prose nor tool
   // calls (see the empty-reply guard in the no-tool-calls branch).
   let emptyReplies = 0;
@@ -1306,13 +1320,16 @@ export async function runTurn(st: AppState = state): Promise<void> {
             continue;
           }
         }
-        if (result.loopAborted) st.resumePending = true;
-        else if (emptyReplies >= 2) {
+        if (result.loopAborted) {
+          finishStatus = "cancelled";
+          st.resumePending = true;
+        } else if (emptyReplies >= 2) {
           stopReason =
             result.finishReason === "length"
               ? "Model hit the output cap before writing any text - Enter resumes."
               : "Model stopped with an empty reply - Enter resumes.";
         }
+        finishStatus = "attempt";
         break;
       }
 
@@ -1425,7 +1442,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
           break;
         }
 
-        const args = call.function.arguments || "{}";
+        let args = call.function.arguments || "{}";
         const signature = `${call.function.name}\u0000${args}`;
         const currentRepeats = repeatCounts.get(signature) ?? 0;
 
@@ -1451,6 +1468,30 @@ export async function runTurn(st: AppState = state): Promise<void> {
 
         repeatCounts.set(signature, currentRepeats + 1);
         toolCallCount += 1;
+
+        // Decision hooks run before shell approval and before any side effect.
+        // The transformed arguments are what the execution pass receives.
+        const prepared = await beforeToolCall(toolHookContext(call.function.name, args, call.id));
+        if (prepared.refusal) {
+          const refusalOutput = await afterToolResult(
+            toolHookContext(call.function.name, prepared.rawArguments, call.id),
+            prepared.refusal,
+            new Error(prepared.refusal),
+          );
+          const output = redactSecrets(refusalOutput, config);
+          logAction("tool_cancelled", { name: call.function.name, reason: "plugin" });
+          addEntry({ kind: "tool", text: output });
+          st.messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            name: call.function.name,
+            content: output,
+          });
+          st.tokensUsed = estimateContextTokens(st.messages);
+          drawNow();
+          continue;
+        }
+        args = prepared.rawArguments;
 
         const callText = formatToolCall(call.function.name, redactSecrets(args, config));
         const callPath = parseToolArguments(args).path;
@@ -1480,7 +1521,11 @@ export async function runTurn(st: AppState = state): Promise<void> {
           if (config.shellMode === "confirm" || isDangerousCommand(command, protectedShellTargets(config, command))) {
             const approved = await askConfirmation(st, `Run shell command? ${command}`);
             if (!approved) {
-              const output = redactSecrets("Shell command cancelled by user.", config);
+              const output = redactSecrets(await afterToolResult(
+                toolHookContext(call.function.name, args, call.id),
+                "Shell command cancelled by user.",
+                new Error("Shell command cancelled by user."),
+              ), config);
               logAction("tool_cancelled", { name: call.function.name });
               debugCall(config, "tool", "cancelled", { name: call.function.name });
               addEntry({ kind: "tool", text: output });
@@ -1511,16 +1556,17 @@ export async function runTurn(st: AppState = state): Promise<void> {
         pending.map(async ({ call, args }) => {
           const exec = async (): Promise<string> => {
             try {
+              const isMcp = isMcpToolName(call.function.name);
               // A tool switched off per server is refused in words, the way a
               // switched-off built-in is: the model reads a sentence it can act
               // on instead of a stack trace, in case it calls the name anyway.
-              if (isMcpToolName(call.function.name) && !mcpToolEnabled(config, call.function.name)) {
-                return (
+              if (isMcp && !mcpToolEnabled(config, call.function.name)) {
+                const output =
                   `Tool "${call.function.name}" is switched off in cucode's settings (config menu, MCP tab, ` +
-                  "the server's tools), so it is unavailable this session. Work without it, or ask the user to enable it."
-                );
+                  "the server's tools), so it is unavailable this session. Work without it, or ask the user to enable it.";
+                return await afterToolResult(toolHookContext(call.function.name, args, call.id), output, new Error(output));
               }
-              return isMcpToolName(call.function.name)
+              const output = isMcp
                 ? await callMcpTool(mcpConns, call.function.name, args)
                 : await runTool(
                     call.function.name,
@@ -1542,9 +1588,16 @@ export async function runTurn(st: AppState = state): Promise<void> {
                       finished: (worker, outcome) => onSubagentFinished(worker, outcome),
                     },
                     st,
+                    { skipToolCallHook: true, callId: call.id },
                   );
+              return isMcp
+                ? await afterToolResult(toolHookContext(call.function.name, args, call.id), output)
+                : output;
             } catch (error) {
-              return `Tool error: ${(error as Error).message}`;
+              const output = `Tool error: ${(error as Error).message}`;
+              return isMcpToolName(call.function.name)
+                ? await afterToolResult(toolHookContext(call.function.name, args, call.id), output, error)
+                : output;
             }
           };
           const output =
@@ -1558,6 +1611,7 @@ export async function runTurn(st: AppState = state): Promise<void> {
       // on. The dismissal is already in context as the tool's result.
       if (st.askUserDismissed) {
         st.askUserDismissed = false;
+        finishStatus = "cancelled";
         stopReason = "Ask dismissed - the turn stopped; the floor is yours.";
         st.resumePending = true;
         broke = true;
@@ -1570,14 +1624,20 @@ export async function runTurn(st: AppState = state): Promise<void> {
     }
 
     if (stopReason) {
+      if (finishStatus === "accepted") finishStatus = "attempt";
       info(stopReason);
       st.resumePending = true;
     } else if (config.maxSteps > 0 && steps >= config.maxSteps) {
+      finishStatus = "attempt";
       info(`Stopped after ${config.maxSteps} steps.`);
       st.resumePending = true;
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const normalizedMessage = message.toLowerCase();
+    finishStatus = normalizedMessage.includes("abort")
+      ? "cancelled"
+      : normalizedMessage.includes("timeout") ? "timeout" : "attempt";
     logAction("turn_error", { message });
     debugCall(config, "turn", "error", { message });
     // An interrupted or failed stream still generated tokens: count what
@@ -1604,7 +1664,29 @@ export async function runTurn(st: AppState = state): Promise<void> {
     // following it; compact at turn end so the session does not sit over the
     // trigger until the next prompt.
     await autoCompact();
-    invokePluginHook("turnEnd", { state: st, stopReason, steps });
+    // Finish decisions are awaited before the turn is saved or queued work is
+    // processed. A refusal becomes a continuation prompt, so the model gets a
+    // chance to satisfy the plugin's unresolved checks.
+    const finishResults = await invokePluginHookAsync("finish", {
+      state: st,
+      stopReason,
+      steps,
+      finishStatus,
+    });
+    const finishRefusal = finishResults
+      .map((result) => result.refusal)
+      .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      .join("\n");
+    const finishContinuation = finishResults
+      .map((result) => result.continuation)
+      .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      .join("\n\n");
+    if (finishRefusal || (finishStatus === "attempt" && finishContinuation)) {
+      if (finishRefusal) stopReason = `Plugin refused finish: ${finishRefusal}`;
+      st.resumePending = true;
+      st.queue.unshift(finishContinuation || finishRefusal);
+    }
+    invokePluginHook("turnEnd", { state: st, stopReason, steps, finishStatus });
     scheduleSaveCurrentSession(st);
     logAction("session_saved", {
       id: st.session.id,

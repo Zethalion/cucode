@@ -86,7 +86,7 @@ land. Errors and `log(...)` calls land in the plugin error list, visible in
 | ------- | -------------- |
 | `registerCommand` | Slash command (`name`, `description`, optional `surfaces`, `handler(rest, state, context?)`). The optional context carries live `config`, `cwd`, and `state`. Colon commands receive the colon-prefixed rest. |
 | `registerSurface` | A top-level `PluginSurface` (`id`, `label`, `description`, optional startup row, commands/help, tool policy/list, agent modes, chat mode, system prompt, memory store/namespace, reasoning knob, transcript view, title/compaction wording, status override, mode colour, enter/edit/restore/carry hooks, tool-unavailable message). |
-| `registerHook` | A hook handler for one of `sessionStart`, `promptSubmit`, `assistantReply`, `turnStart`, `turnEnd`, `compaction`, `modeSwitch`, `configReload`, `shutdown`. Handlers receive a `PluginHookEvent` carrying the tab `state` when there is one plus payload fields. |
+| `registerHook` | A hook handler for one of `sessionStart`, `promptSubmit`, `assistantReply`, `turnStart`, `turnEnd`, `toolCall`, `toolResult`, `finish`, `compaction`, `modeSwitch`, `configReload`, `shutdown`. Handlers receive a `PluginHookEvent` carrying the tab `state` when there is one plus payload fields. Decision hooks may return a `PluginHookResult`. |
 | `registerTool` | A tool definition and executor, optionally limited to surfaces. `enabled(context)` adds a predicate, `write` opts into plan-mode refusal, and `purpose` supplies menu metadata. The execution context includes config/cwd/state, shell-background and outside-permission callbacks, `askUser`, task slots, provider capability, abort signal, and nested `runTool`. |
 | `registerPromptSection` | Extra text appended to the frozen system prompt (`id`, optional `surfaces`, `text(state, config)`). |
 | `registerStatusSegment` | Extra plain segment appended to the status row (`id`, `text(state, config)`); empty text is omitted. |
@@ -115,16 +115,50 @@ Core fires the documented hooks at the relevant lifecycle points:
 - `sessionStart`: restoring a saved session or starting a fresh one in a new tab.
 - `promptSubmit`, `assistantReply`: user prompts and completed model replies
   (already used by chat memory).
-- `turnStart`, `turnEnd`: entering a turn and settling it (including a compacted
-  or interrupted tail).
+- `turnStart`: entering a turn before the first provider request. It is awaited,
+  so a plugin can add start guidance without racing the request.
+- `toolCall`: before a tool executes, including built-in, plugin, nested, and
+  MCP calls. The event carries `name`, `tool`, `args`, `rawArguments`, `callId`,
+  `state`, `config`, `cwd`, `mode`, and `cucodeMode`. Return `{ args }` to replace
+  the arguments or `{ refusal }` to prevent execution.
+- `toolResult`: after a tool executes. The event also carries `output`, `error`,
+  and `isError`. Return `{ output }` to replace the text returned to the model.
+- `finish`: before a turn is saved or settled. The event carries `state`,
+  `stopReason`, `steps`, and `finishStatus`. Return `{ refusal, continuation }`
+  to hold the finish and queue a continuation prompt. A `continuation` without
+  a refusal also requests another model turn during an attempted finish.
+- `turnEnd`: after the turn has settled, including a compacted or interrupted
+  tail. This remains a notification hook.
 - `compaction`: compaction plugin hooks around a compaction pass.
 - `modeSwitch`: switching coding/chat surface or plan/build mode through the
   core helpers.
 - `configReload`: `/reload`, disk-watch config reload and web config edits.
 - `shutdown`: `quit` before process exit and plugin teardown.
 
-`invokePluginHook` dispatches every active handler synchronously and catches
+`invokePluginHook` dispatches notification handlers synchronously and catches
 async failures, recording them instead of crashing the session.
+`invokePluginHookAsync` awaits decision handlers in registration order and
+collects their `PluginHookResult` values. Handler failures are recorded in the
+plugin diagnostics and do not crash the host.
+
+For example, a wrapper can add a default shell timeout and hold an unfinished
+build:
+
+```js
+ctx.registerHook("toolCall", async (event) => {
+  if (event.name === "shell" && !("timeout" in event.args)) {
+    return { args: { ...event.args, timeout: 30_000 } };
+  }
+});
+ctx.registerHook("finish", async (event) => {
+  if (event.finishStatus === "attempt" && !checksPassed(event.state)) {
+    return {
+      refusal: "The current revision has not passed its checks.",
+      continuation: "Run the checks, fix any failures, and then finish.",
+    };
+  }
+});
+```
 
 ## Plugin state and management
 
@@ -146,6 +180,9 @@ Slash commands:
 /plugins enable <id>        set pluginStates[id] = true, save config, reload plugins
 /plugins disable <id>       set pluginStates[id] = false, save config, reload plugins
 ```
+
+Tab and the slash typeahead complete `list`, `reload`, `enable`, and `disable`,
+then complete installed plugin ids for `enable <id>` and `disable <id>`.
 
 `reloadPlugins` is also called after `/reload`, a disk-watch config reload, and
 a web config patch, so hand edits to `pluginStates` or plugin folders take
@@ -221,6 +258,17 @@ External plugins execute code in the cucode process; install only plugins you
 trust. Built-in plugins are disabled only through `config.json` (`pluginStates`)
 or `/plugins disable`; the framework has no runtime dependency on external
 packages beyond Bun's module loader.
+
+### Optional Modulator wrapper
+
+This repository includes an optional workspace wrapper at
+`.cucode/plugins/modulator/`. It is disabled by default. Set `modulatorPath` (or
+`MODULATOR_PATH`) to a [PathGuided Modulator](https://github.com/PathGuided/modulator)
+checkout, then run `/plugins enable modulator`. The wrapper translates cucode's
+`turnStart`, `toolCall`, `toolResult`, and `finish` hooks into Modulator events
+and applies Modulator's decisions through the new decision-hook API. Its
+`modulatorRole`, `modulatorMode`, and `modulatorStateDir` settings are optional;
+state defaults to a directory outside the checkout.
 
 See [Configuration](configuration.md) for `pluginStates` and config-menu rows,
 and [Slash commands](slash-commands.md) for `/plugins`.

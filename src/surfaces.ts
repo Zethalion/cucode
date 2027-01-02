@@ -30,6 +30,9 @@ export type PluginHookName =
   | "assistantReply"
   | "turnStart"
   | "turnEnd"
+  | "toolCall"
+  | "toolResult"
+  | "finish"
   | "compaction"
   | "modeSwitch"
   | "configReload"
@@ -42,7 +45,21 @@ export interface PluginHookEvent {
   [key: string]: unknown;
 }
 
-export type PluginHookHandler = (event: PluginHookEvent) => void | Promise<void>;
+/** Optional decisions returned by an awaitable plugin hook. */
+export interface PluginHookResult {
+  /** Replacement tool arguments for a `toolCall` hook. */
+  args?: Record<string, unknown>;
+  /** Replacement tool output for a `toolResult` hook. */
+  output?: string;
+  /** A reason to refuse the tool call or finish attempt. */
+  refusal?: string;
+  /** Optional continuation prompt used when a finish is refused. */
+  continuation?: string;
+}
+
+export type PluginHookHandler = (
+  event: PluginHookEvent,
+) => void | PluginHookResult | Promise<void | PluginHookResult>;
 
 export interface PluginCommandContext {
   config: Config;
@@ -574,6 +591,36 @@ export function invokePluginHook(name: PluginHookName, event: PluginHookEvent): 
       recordPluginError(record.pluginId, undefined, `hook ${name} failed: ${(error as Error)?.message ?? String(error)}`);
     }
   }
+}
+
+/**
+ * Dispatch decision hooks in registration order and await every handler.
+ * Notification hooks keep using `invokePluginHook`; core uses this variant for
+ * tool and finish decisions so a plugin can transform or refuse before the
+ * host continues.
+ */
+export async function invokePluginHookAsync(
+  name: PluginHookName,
+  event: PluginHookEvent,
+): Promise<PluginHookResult[]> {
+  const list = hooks.get(name);
+  if (!list?.length) return [];
+  const results: PluginHookResult[] = [];
+  for (const record of list) {
+    try {
+      const result = await record.handler(event);
+      if (result && typeof result === "object") {
+        results.push(result);
+        // Decision hooks compose in registration order. Later handlers see
+        // replacements made by earlier handlers when the event has that field.
+        if (result.args && Object.hasOwn(event, "args")) event.args = result.args;
+        if (typeof result.output === "string" && Object.hasOwn(event, "output")) event.output = result.output;
+      }
+    } catch (error) {
+      recordPluginError(record.pluginId, undefined, `hook ${name} failed: ${(error as Error)?.message ?? String(error)}`);
+    }
+  }
+  return results;
 }
 
 function pluginToolEnabled(record: ToolRecord, context?: PluginToolContext): boolean {

@@ -1,0 +1,14 @@
+{
+  "id": "modulator",
+  "name": "Modulator",
+  "version": "0.1.0",
+  "description": "Event-driven runtime rules, completion gates, and isolated review for cucode.",
+  "entry": "index.js",
+  "defaultEnabled": false,
+  "config": [
+    { "key": "modulatorPath", "kind": "string", "default": "", "env": "MODULATOR_PATH" },
+    { "key": "modulatorRole", "kind": "enum", "default": "build", "choices": ["chat", "build", "review"] },
+    { "key": "modulatorMode", "kind": "enum", "default": "active", "choices": ["active", "silent", "off"] },
+    { "key": "modulatorStateDir", "kind": "string", "default": "", "env": "MODULATOR_STATE_DIR" }
+  ]
+}

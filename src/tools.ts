@@ -1,8 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { toolEnabled, type Config, type ShellChoice } from "./config";
 import { AgentMode, CucodeMode, isWriteTool, modeAllowsTool, modeDisabledMessage } from "./mode";
-import { pluginToolByName, runPluginTool, surfaceFor, type PluginToolContext, type SubagentHooks } from "./surfaces";
+import {
+  invokePluginHookAsync,
+  pluginToolByName,
+  runPluginTool,
+  surfaceFor,
+  type PluginHookResult,
+  type PluginToolContext,
+  type SubagentHooks,
+} from "./surfaces";
 import { startShell, type ShellJob } from "./shell";
 import { MAX_PARALLEL_TASKS, TOOL_SLOTS } from "./taskpool";
 import type { BatchCapability } from "./plugins/capacity";
@@ -418,7 +427,145 @@ export function readFileForPrompt(path: string, config: Config, cwd: string): st
   );
 }
 
+export interface ToolHookContext {
+  name: string;
+  tool: string;
+  rawArguments: string;
+  args: Record<string, unknown>;
+  config: Config;
+  cwd: string;
+  state?: AppState;
+  mode: AgentMode;
+  cucodeMode: CucodeMode;
+  signal?: AbortSignal;
+  callId?: string;
+}
+
+export interface ToolCallHookOutcome {
+  rawArguments: string;
+  refusal?: string;
+}
+
+export interface RunToolOptions {
+  /** The turn already ran the call hook before its approval pass. */
+  skipToolCallHook?: boolean;
+  callId?: string;
+}
+
+function parseHookArguments(raw: string): Record<string, unknown> {
+  try {
+    return parseArguments(raw);
+  } catch {
+    // The unhooked executor remains responsible for reporting malformed JSON
+    // after its normal surface and tool-switch policy checks.
+    return {};
+  }
+}
+
+function hookRefusal(results: readonly PluginHookResult[]): string | undefined {
+  const refusal = results
+    .map((result) => result.refusal)
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join("\n");
+  return refusal || undefined;
+}
+
+/** Run the awaitable pre-execution hook and apply argument replacements. */
+export async function beforeToolCall(context: ToolHookContext): Promise<ToolCallHookOutcome> {
+  const results = await invokePluginHookAsync("toolCall", { ...context });
+  let rawArguments = context.rawArguments;
+  for (const result of results) {
+    if (result.args) rawArguments = JSON.stringify(result.args);
+  }
+  return { rawArguments, refusal: hookRefusal(results) };
+}
+
+/** Run the awaitable post-execution hook and apply output replacements. */
+export async function afterToolResult(
+  context: ToolHookContext,
+  output: string,
+  error?: unknown,
+): Promise<string> {
+  const results = await invokePluginHookAsync("toolResult", {
+    ...context,
+    output,
+    error: error instanceof Error ? error.message : error,
+    isError: error !== undefined,
+  });
+  let transformed = output;
+  for (const result of results) {
+    if (typeof result.output === "string") transformed = result.output;
+  }
+  return transformed;
+}
+
 export async function runTool(
+  name: string,
+  rawArguments: string,
+  config: Config,
+  cwd: string,
+  onShellBackground?: (job: ShellJob) => void,
+  outside?: OutsidePolicy,
+  mode: AgentMode = "build",
+  askUser?: (question: string, options: string[]) => Promise<string | null>,
+  cucodeMode: CucodeMode = "code",
+  signal?: AbortSignal,
+  subagent?: SubagentHooks,
+  state?: AppState,
+  options: RunToolOptions = {},
+): Promise<string> {
+  const hookContext: ToolHookContext = {
+    name,
+    tool: name,
+    rawArguments,
+    args: parseHookArguments(rawArguments),
+    config,
+    cwd,
+    state,
+    mode,
+    cucodeMode,
+    signal,
+    callId: options.callId ?? randomUUID(),
+  };
+  const prepared = options.skipToolCallHook
+    ? { rawArguments, refusal: undefined }
+    : await beforeToolCall(hookContext);
+  const resultContext: ToolHookContext = {
+    ...hookContext,
+    rawArguments: prepared.rawArguments,
+    args: parseHookArguments(prepared.rawArguments),
+  };
+  if (prepared.refusal) {
+    return await afterToolResult(resultContext, prepared.refusal, new Error(prepared.refusal));
+  }
+  try {
+    const output = await runToolUnhooked(
+      name,
+      prepared.rawArguments,
+      config,
+      cwd,
+      onShellBackground,
+      outside,
+      mode,
+      askUser,
+      cucodeMode,
+      signal,
+      subagent,
+      state,
+    );
+    return await afterToolResult(resultContext, output);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const output = `Tool error: ${message}`;
+    const transformed = await afterToolResult(resultContext, output, error);
+    // Preserve the existing rejection behavior unless a plugin actually
+    // replaced the error output.
+    if (transformed !== output) return transformed;
+    throw error;
+  }
+}
+
+async function runToolUnhooked(
   name: string,
   rawArguments: string,
   config: Config,
