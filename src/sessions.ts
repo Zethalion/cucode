@@ -182,7 +182,8 @@ export function logAction(event: string, data?: unknown): void {
  * invalidates the whole KV cache, forcing a full re-prefill. The block is
  * therefore rendered at session start and re-rendered only when a
  * compaction rewrites the conversation anyway (or an explicit user command
- * like /system, /reload or a config save asks for it).
+ * like /system or a config save asks for it). Reloads use
+ * applySystemPromptAfterReload to put the refreshed prompt at the tail instead.
  *
  * The block is a session-start snapshot: the first render arms the tab with
  * the ids present in the store, and every later re-render draws only from
@@ -281,6 +282,37 @@ export function applySystemPrompt(
   // this tab's per-message token cache and force a re-estimate.
   if (st.messages[0]?.content === head) return;
   st.messages[0] = systemMessage(head);
+  st.tokensUsed = estimateContextTokens(st.messages);
+}
+
+/** Marker carried by the tail message that announces a reload prompt update. */
+const RELOAD_PROMPT_NOTE = "System prompt reloaded:";
+
+/**
+ * Apply a config/plugin reload without moving the cached prefix. Once the
+ * conversation has a user turn, the original head stays byte-identical and
+ * the complete refreshed prompt rides as a system message at the tail. A
+ * reload before the first user turn can still rewrite the head normally.
+ * Repeated reloads replace an immediately preceding reload prompt instead of
+ * stacking duplicate copies; a later turn simply gets a fresh tail message.
+ */
+export function applySystemPromptAfterReload(
+  st: AppState = state,
+  precomputed?: PromptBlocks,
+): void {
+  if (!st.messages.some((message) => message.role === "user")) {
+    applySystemPrompt(st, true, precomputed);
+    return;
+  }
+  const head = systemPromptText(st, precomputed);
+  const note = `${RELOAD_PROMPT_NOTE}\n\n${head}`;
+  const last = st.messages[st.messages.length - 1];
+  if (last?.role === "system" && String(last.content).startsWith(RELOAD_PROMPT_NOTE)) {
+    if (String(last.content) === note) return;
+    st.messages[st.messages.length - 1] = systemMessage(note);
+  } else {
+    st.messages.push(systemMessage(note));
+  }
   st.tokensUsed = estimateContextTokens(st.messages);
 }
 

@@ -109,7 +109,7 @@ import { completeSlashCommand, handlePromptKey, handlePromptMouse, navigateHisto
 import { handleMouse, handleShellPickKey, selection, shellPick, setPendingClick, setRmbAnchor, setSelecting, setSelection, thinkPick } from "./input";
 import { handleSlash } from "./commands";
 import { adjustPopupView, exitJobView, killShellJob, openImageExternally, runningShellJobCount, runningWorkerCount, sendPopupViewToModel, shellJobs, submitPrompt } from "./turn";
-import { applySystemPrompt, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, stripHasContent, tabs } from "./sessions";
+import { applySystemPrompt, applySystemPromptAfterReload, flushPendingSaves, logAction, memoryReinjectAfterCompact, precomputePromptBlocks, saveCurrentSession, saveTabLayout, scheduleSaveCurrentSession, showCompactionSummary, state, stripHasContent, tabs } from "./sessions";
 import { handleKey } from "./dispatch";
 import { acceptFilePopup, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, formatConversationForSummary, moveFilePopup, moveSessionPopup, moveUndoPopup, openUndoPopup, parseSuggestions, performUndo, refreshFilePopup, resumeSession, setFileIndex } from "./pickers";
 import { addEntry, bumpTranscript, clearStatusNote, clickRegions, cols, drawInputOnly, drawNow, escHintShown, finishGraphicsProbe, graphicsProbe, maxScrollOffset, popKittyKeyboard, popupBudget, requestRender, resetCursorStyle, rows, screenLines, scrollUp, scrollbarInfo, setEscHintShown, setStatusNote, startGraphicsProbe } from "./render";
@@ -565,7 +565,7 @@ function applyExternalConfigReload(changedFile: string = CONFIG_FILE): void {
       const blocks = precomputePromptBlocks();
       for (const tab of tabs) {
         tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
-        applySystemPrompt(tab, true, blocks);
+        applySystemPromptAfterReload(tab, blocks);
         tab.enginePrompt = undefined;
         tab.tokensUsed = estimateContextTokens(tab.messages);
         scheduleSaveCurrentSession(tab);

@@ -1,5 +1,5 @@
 import { recoverQueuedMessage } from "./dispatch";
-import { applySavedSettingsPrompt, applySystemPrompt, memorySavedThisSession, precomputePromptBlocks, state, syncMemoryStore, tabs } from "./sessions";
+import { applySavedSettingsPrompt, applySystemPrompt, applySystemPromptAfterReload, memorySavedThisSession, precomputePromptBlocks, state, syncMemoryStore, tabs } from "./sessions";
 import { selection } from "./input";
 // (phase 7) moved to input.ts:
 // The ESC config menu: editable field tables (agents, MCP servers, skills,
@@ -1957,7 +1957,7 @@ export function saveMenu(): void {
       const blocks = precomputePromptBlocks();
       for (const tab of tabs) {
         tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
-        applySystemPrompt(tab, true, blocks);
+        applySystemPromptAfterReload(tab, blocks);
         tab.tokensUsed = estimateContextTokens(tab.messages);
       }
       state.cucodeMode = normalizeCucodeMode(state.cucodeMode);

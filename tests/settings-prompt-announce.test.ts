@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config, loadConfig } from "../src/config";
-import { applySavedSettingsPrompt } from "../src/sessions";
+import { applySavedSettingsPrompt, applySystemPromptAfterReload } from "../src/sessions";
 
 // Mid-session tool switches must not rewrite the head system message (that
 // is the provider's cached prefix); the change rides to the model as a
@@ -95,6 +95,60 @@ describe("applySavedSettingsPrompt", () => {
     applySavedSettingsPrompt(st, ["grep"]);
     expect(st.messages.length).toBe(2);
     expect(st.messages[0].content).toBe(head);
+  });
+});
+
+describe("applySystemPromptAfterReload", () => {
+  test("a started session keeps its cached head and appends the refreshed prompt", () => {
+    quietConfig({});
+    const st = {
+      messages: [{ role: "system", content: "original cached head" }, { role: "user", content: "go" }],
+      tokensUsed: 0,
+    } as any;
+    config.systemPrompt = "You are cucode, reloaded.";
+    applySystemPromptAfterReload(st);
+    expect(st.messages[0].content).toBe("original cached head");
+    expect(st.messages.length).toBe(3);
+    expect(st.messages[2].role).toBe("system");
+    expect(String(st.messages[2].content)).toContain("You are cucode, reloaded.");
+  });
+
+  test("a repeated reload replaces the immediately preceding tail prompt", () => {
+    quietConfig({});
+    const st = {
+      messages: [{ role: "system", content: "original cached head" }, { role: "user", content: "go" }],
+      tokensUsed: 0,
+    } as any;
+    config.systemPrompt = "first reload prompt";
+    applySystemPromptAfterReload(st);
+    config.systemPrompt = "second reload prompt";
+    applySystemPromptAfterReload(st);
+    expect(st.messages.length).toBe(3);
+    expect(st.messages[0].content).toBe("original cached head");
+    expect(String(st.messages[2].content)).toContain("second reload prompt");
+    expect(String(st.messages[2].content)).not.toContain("first reload prompt");
+  });
+
+  test("an MCP-only reload appends a tail prompt even when the head is unchanged", () => {
+    quietConfig({});
+    const st = { messages: [{ role: "system", content: "" }], tokensUsed: 0 } as any;
+    applySystemPromptAfterReload(st);
+    const head = st.messages[0].content;
+    st.messages.push({ role: "user", content: "go" });
+    applySystemPromptAfterReload(st);
+    expect(st.messages[0].content).toBe(head);
+    expect(st.messages.length).toBe(3);
+    expect(st.messages[2].role).toBe("system");
+    expect(String(st.messages[2].content)).toContain("System prompt reloaded:");
+  });
+
+  test("before the first user turn the head can still be rebuilt", () => {
+    quietConfig({});
+    const st = { messages: [{ role: "system", content: "old head" }], tokensUsed: 0 } as any;
+    config.systemPrompt = "fresh head";
+    applySystemPromptAfterReload(st);
+    expect(st.messages.length).toBe(1);
+    expect(String(st.messages[0].content)).toContain("fresh head");
   });
 });
 

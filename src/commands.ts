@@ -4,7 +4,7 @@
 // seam (the /reload handler writes main's live config binding).
 
 import { parseNonNegativeInt, parsePositiveInt, recoverQueuedMessage } from "./dispatch";
-import { applySystemPrompt, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchInstanceMode, switchMode, switchPersona, syncMemoryStore, systemPromptText, tabs } from "./sessions";
+import { applySystemPrompt, applySystemPromptAfterReload, ensureModeNote, logAction, memoryChanged, memorySavedThisSession, restoreCompactSnapshot, saveCurrentSession, startNewSession, state, switchInstanceMode, switchMode, switchPersona, syncMemoryStore, systemPromptText, tabs } from "./sessions";
 import { invokePluginHook, pluginCommandsFor, pluginCompaction, surfaceFor } from "./surfaces";
 import { pluginInfos, pluginListText, reloadPlugins } from "./plugins";
 import { normalizeCucodeMode } from "./mode";
@@ -192,7 +192,7 @@ export function handlePersonaNick(nameValue: string): void {
 function reconcileSurfacesAfterPluginReload(): void {
   for (const tab of tabs) {
     tab.cucodeMode = normalizeCucodeMode(tab.cucodeMode);
-    applySystemPrompt(tab, true);
+    applySystemPromptAfterReload(tab);
     tab.tokensUsed = estimateContextTokens(tab.messages);
   }
   state.cucodeMode = normalizeCucodeMode(state.cucodeMode);
