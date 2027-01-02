@@ -88,7 +88,7 @@ const TOOL_PURPOSES: Record<string, string> = {
   edit_file: "Swap one exact snippet inside a file for another - the surgical edit.",
   glob: "Find files by pattern (e.g. **/*.ts) instead of walking the tree.",
   grep: "Search file contents with a regular expression.",
-  shell: "Run a command in Git Bash or pwsh; slow ones move to the background and report back later.",
+  shell: "Run a command in the selected shell; slow ones move to the background and report back later.",
   remember: "Save a durable fact or preference to cross-session memory.",
   recall: "Search that memory store for records from earlier sessions.",
   skill: "Load one installed skill's full instructions by exact name.",

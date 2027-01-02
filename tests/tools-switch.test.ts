@@ -58,6 +58,22 @@ describe("the tool list follows the switches", () => {
   });
 });
 
+describe("the selected shell is the only shell offered", () => {
+  const offeredShellEnum = (config: Config): string[] => {
+    const tool = enabledToolDefinitions(config).find((candidate) => candidate.function.name === "shell");
+    expect(tool).toBeDefined();
+    return (tool!.function.parameters as any).properties.shell.enum;
+  };
+
+  test("bash selection exposes bash only", () => {
+    expect(offeredShellEnum({ ...withTools({}), shell: "bash" })).toEqual(["bash"]);
+  });
+
+  test("pwsh selection exposes pwsh only", () => {
+    expect(offeredShellEnum({ ...withTools({}), shell: "pwsh" })).toEqual(["pwsh"]);
+  });
+});
+
 describe("a disabled tool refuses execution", () => {
   test("the call is answered in words the model can act on", async () => {
     const config = withTools({ grep: false });

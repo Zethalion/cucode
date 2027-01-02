@@ -179,12 +179,12 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "shell",
       description:
-        "Run a shell command in the workspace using Git Bash or pwsh, and return stdout, stderr, and exit code. Parallel tool calls run up to 16 at once; commands slower than a few seconds move to the background automatically (their output arrives later as a system message — never re-run a backgrounded command); calls beyond the cap queue until a slot frees.",
+        "Run a shell command in the workspace using cucode's selected shell, and return stdout, stderr, and exit code. Parallel tool calls run up to 16 at once; commands slower than a few seconds move to the background automatically (their output arrives later as a system message — never re-run a backgrounded command); calls beyond the cap queue until a slot frees.",
       parameters: {
         type: "object",
         properties: {
           command: { type: "string", description: "Command to execute." },
-          shell: { type: "string", enum: ["bash", "pwsh"], description: "Override the configured shell." },
+          shell: { type: "string", enum: ["bash", "pwsh"], description: "The configured shell; cucode ignores other values." },
           timeout: { type: "integer", description: "Timeout in ms. Default 30000; backgrounded jobs get >=10 min." },
         },
         required: ["command"],
@@ -213,6 +213,35 @@ export const TOOL_DEFINITIONS = [
   },
 ] as const;
 
+/**
+ * Tool definitions with the user's shell selection baked into the schema.
+ * The registry stays static for settings and other registry consumers, while
+ * every provider-facing list gets only the shell cucode will actually run.
+ */
+export function configuredToolDefinitions(config: Config) {
+  return TOOL_DEFINITIONS.map((tool) => {
+    if (tool.function.name !== "shell") return tool;
+    const shell = config.shell;
+    return {
+      ...tool,
+      function: {
+        ...tool.function,
+        parameters: {
+          ...tool.function.parameters,
+          properties: {
+            ...tool.function.parameters.properties,
+            shell: {
+              ...tool.function.parameters.properties.shell,
+              enum: [shell],
+              description: `Fixed by cucode; use ${shell} only.`,
+            },
+          },
+        },
+      },
+    };
+  });
+}
+
 /** Every built-in tool name, in registry order. */
 export const BUILTIN_TOOL_NAMES: string[] = TOOL_DEFINITIONS.map((tool) => tool.function.name);
 
@@ -225,7 +254,7 @@ export const BUILTIN_TOOL_NAMES: string[] = TOOL_DEFINITIONS.map((tool) => tool.
  * registry; the built-in list itself only applies settings and mode policy.
  */
 export function enabledToolDefinitions(config: Config, mode: AgentMode = "build") {
-  return TOOL_DEFINITIONS.filter((tool) => {
+  return configuredToolDefinitions(config).filter((tool) => {
     const name = tool.function.name;
     if (!toolEnabled(config, name) || !modeAllowsTool(mode, name)) return false;
     return true;
@@ -611,7 +640,10 @@ export async function runTool(
     case "shell": {
       const command = String(args.command ?? "");
       if (!command) throw new Error("shell requires a command");
-      const shell: ShellChoice = args.shell === "pwsh" ? "pwsh" : args.shell === "bash" ? "bash" : config.shell;
+      // The selection is cucode's setting, not a per-call model choice. Keep
+      // accepting the old argument for provider compatibility, but never let
+      // it override the shell the user selected.
+      const shell: ShellChoice = config.shell;
       const timeout = Number(args.timeout ?? 30_000);
       // A command that redirects, mutates or moves outside the project needs
       // the same permission as write_file: the shell is how most accidental

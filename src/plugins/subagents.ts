@@ -3,7 +3,7 @@
 
 import { workerBudget } from "./capacity";
 import { displayToolArguments } from "../text";
-import { TOOL_DEFINITIONS } from "../tools";
+import { configuredToolDefinitions } from "../tools";
 import {
   SUBAGENT_LOG_CHARS,
   SUBAGENT_TOOLS,
@@ -44,7 +44,7 @@ async function executeSubagent(args: Record<string, unknown>, context: PluginToo
   const budget = budgetFor(context);
   if (budget < 1) return noSlotMessage(context);
 
-  const workerTools = TOOL_DEFINITIONS.filter((tool) =>
+  const workerTools = configuredToolDefinitions(context.config).filter((tool) =>
     (SUBAGENT_TOOLS as readonly string[]).includes(tool.function.name),
   );
   const worker = newSubagentWorker(task, String(args.scope ?? ""));
