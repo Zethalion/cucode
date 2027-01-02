@@ -67,9 +67,9 @@ which keeps typing and streaming flicker-free. See
 
 ## Prompt history
 
-Outside the config menu, `↑` / `↓` navigate the history of submitted prompts:
-`↑` recalls the previous line and `↓` recalls the next. Recalled history lines
-can be edited and submitted as new input.
+Outside the config menu, `↑` / `↓` navigate the history of submitted prompts
+and slash commands: `↑` recalls the previous line and `↓` recalls the next.
+Recalled history lines can be edited and submitted as new input.
 
 What was in the box when browsing started is kept, and comes back when `↓`
 returns past the newest entry. An accidental `↑` in the middle of typing no

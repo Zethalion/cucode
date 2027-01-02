@@ -4,6 +4,7 @@ import { config } from "../src/config";
 import { handleThinkPickKey, thinkPick } from "../src/input";
 import { state } from "../src/sessions";
 import { suggestionText } from "../src/pickers";
+import { submit } from "../src/dispatch";
 
 // The input box keeps what the person typed. History recall replaces the box
 // content - that is recall - and it used to take the draft with it: an
@@ -125,5 +126,40 @@ describe("Tab on /thinking opens the level browser", () => {
     expect(thinkPick).toBeNull();
     // The cycle walks matches alphabetically; "think" comes before "thinking".
     expect(state.input).toBe("/think");
+  });
+});
+
+describe("slash command history", () => {
+  test("a submitted command can be recalled with the prompts", () => {
+    const previous = {
+      input: state.input,
+      cursor: state.cursor,
+      history: state.history,
+      historyIndex: state.historyIndex,
+      draft: state.draft,
+      startScreen: state.startScreen,
+      personaPick: state.personaPick,
+      personaWizard: state.personaWizard,
+    };
+    try {
+      state.startScreen = false;
+      state.personaPick = null;
+      state.personaWizard = null;
+      fresh("/definitely-not-a-command", []);
+      submit();
+      expect(state.history).toEqual(["/definitely-not-a-command"]);
+      expect(state.historyIndex).toBe(1);
+      navigateHistory(-1);
+      expect(state.input).toBe("/definitely-not-a-command");
+    } finally {
+      state.input = previous.input;
+      state.cursor = previous.cursor;
+      state.history = previous.history;
+      state.historyIndex = previous.historyIndex;
+      state.draft = previous.draft;
+      state.startScreen = previous.startScreen;
+      state.personaPick = previous.personaPick;
+      state.personaWizard = previous.personaWizard;
+    }
   });
 });

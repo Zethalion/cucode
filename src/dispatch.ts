@@ -745,6 +745,14 @@ export function handleKey(key: Key): void {
   // Left/right/up/down/ctrl-left/ctrl-right are handled above.
 }
 
+function runSlashCommand(line: string): void {
+  // Commands use the same per-session history as prompts, so ↑/↓ can recall
+  // them without a separate command-history store.
+  state.history.push(line);
+  state.historyIndex = state.history.length;
+  handleSlash(line);
+}
+
 export function submit(): void {
   if (state.personaWizard) {
     const answer = state.input;
@@ -767,7 +775,7 @@ export function submit(): void {
       const pick = state.personaPick;
       state.personaPick = null;
       state.startScreen = pick.fromStart;
-      handleSlash(typed);
+      runSlashCommand(typed);
       return;
     }
     if (typed) {
@@ -792,7 +800,7 @@ export function submit(): void {
       state.input = "";
       state.cursor = 0;
       state.slashCycle = null;
-      handleSlash(startLine);
+      runSlashCommand(startLine);
       return;
     }
     // A plain first message enters the code surface. Other slash commands
@@ -837,7 +845,7 @@ export function submit(): void {
   if (line.startsWith("/")) {
     state.input = "";
     state.cursor = 0;
-    handleSlash(line);
+    runSlashCommand(line);
     return;
   }
 
