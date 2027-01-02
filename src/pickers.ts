@@ -217,7 +217,9 @@ function slashQueryAtCursor(): string | null {
   if (!state.input.startsWith("/") || state.cursor !== state.input.length) return null;
   const query = state.input.slice(1);
   // Once arguments begin, Enter belongs to the typed command rather than to
-  // the command-name picker.
+  // the command-name picker. /plugins is the exception: its subcommands and
+  // plugin ids have their own completion provider.
+  if (/^plugins\s/i.test(query)) return query;
   return /\s/.test(query) ? null : query;
 }
 

@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { handleKey } from "../src/dispatch";
 import { state } from "../src/sessions";
 import { renderSlashPopup } from "../src/ui";
+import { refreshSlashPopup } from "../src/pickers";
 
 const previous = {
   input: state.input,
@@ -84,6 +85,32 @@ describe("slash command typeahead", () => {
     expect(state.input).toBe("/help");
     expect(state.slashPopup?.index).toBe(0);
     expect(state.history).toEqual([]);
+  });
+
+  test("plugins completes subcommands and installed plugin ids", () => {
+    state.input = "/plugins ";
+    state.cursor = state.input.length;
+    handleKey({ kind: "tab" });
+    expect(state.input).toBe("/plugins disable ");
+
+    state.input = "/plugins enable persona-";
+    state.cursor = state.input.length;
+    state.slashCycle = null;
+    handleKey({ kind: "tab" });
+    expect(state.input).toBe("/plugins enable persona-chat");
+
+    state.input = "/plugins disable web-";
+    state.cursor = state.input.length;
+    state.slashCycle = null;
+    handleKey({ kind: "tab" });
+    expect(state.input).toBe("/plugins disable web-server");
+  });
+
+  test("plugins arguments appear in the typeahead popup", () => {
+    state.input = "/plugins enable persona-";
+    state.cursor = state.input.length;
+    refreshSlashPopup();
+    expect(state.slashPopup?.matches).toContain("plugins enable persona-chat");
   });
 
   test("the renderer marks the selection and exposes clickable rows", () => {

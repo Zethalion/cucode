@@ -127,6 +127,9 @@ See [MCP tool servers](mcp.md).
 /plugins disable <id>      set pluginStates[id] = false, save, reload plugins; removes everything the plugin added
 ```
 
+Tab completes the subcommands and installed plugin ids. The typeahead popup also
+shows matching `/plugins enable <id>` and `/plugins disable <id>` arguments.
+
 Plugin switches are saved in `config.json` as `pluginStates`; the config menu's
 Plugins tab has a switch row per plugin plus read-only problem diagnostics. The
 built-in `persona-chat` plugin owns chat mode, `context-compaction` owns

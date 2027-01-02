@@ -100,6 +100,7 @@ import {
   type PluginHookEvent,
   type PluginHookHandler,
   type PluginHookName,
+  type PluginHookResult,
   type PluginPromptSection,
   type ResolvedPluginConfigField,
   type PluginStatusSegment,
@@ -112,7 +113,7 @@ import {
   surfaceFor,
 } from "./surfaces";
 
-export type { PluginHookName, PluginHookEvent, PluginHookHandler, PluginCommand, PluginToolContext, PluginTool, PluginPromptSection, PluginStatusSegment, PluginConfigField, PluginConfigFieldsProvider, PluginConfigContribution, ResolvedPluginConfigField, PluginSurface } from "./surfaces";
+export type { PluginHookName, PluginHookEvent, PluginHookHandler, PluginHookResult, PluginCommand, PluginToolContext, PluginTool, PluginPromptSection, PluginStatusSegment, PluginConfigField, PluginConfigFieldsProvider, PluginConfigContribution, ResolvedPluginConfigField, PluginSurface } from "./surfaces";
 
 export interface PluginManifest {
   id: string;
@@ -390,6 +391,43 @@ export function ensureBuiltinPluginsActivated(): void {
   if (builtinActivated) return;
   activateBuiltinPlugins();
 }
+
+const PLUGIN_SUBCOMMANDS = ["list", "reload", "enable", "disable"] as const;
+
+/** Complete the core /plugins command without importing the composer into the
+ * plugin loader (which would create a commands -> dispatch -> composer cycle). */
+function pluginCommandCompletions(typed: string, cwd: string): string[] {
+  if (!/^plugins\s/i.test(typed)) return [];
+  if (/^plugins\s+$/i.test(typed)) {
+    return [
+      "plugins list",
+      "plugins reload",
+      "plugins enable ",
+      "plugins disable ",
+    ];
+  }
+  const match = /^plugins\s+([A-Za-z]+)(?:\s+(.*))?$/i.exec(typed);
+  if (!match) return [];
+  const sub = match[1].toLowerCase();
+  const hasArguments = match[2] !== undefined;
+  if (!hasArguments) {
+    return PLUGIN_SUBCOMMANDS
+      .filter((candidate) => candidate.startsWith(sub))
+      .map((candidate) => `plugins ${candidate}${candidate === "enable" || candidate === "disable" ? " " : ""}`);
+  }
+  if (sub !== "enable" && sub !== "disable") return [];
+  const wanted = (match[2] ?? "").trim().toLowerCase();
+  if (wanted.includes(" ")) return [];
+  return pluginInfos(cwd)
+    .map((entry) => entry.id)
+    .filter((id) => id.toLowerCase().startsWith(wanted))
+    .map((id) => `plugins ${sub} ${id}`);
+}
+
+registerCompletionRecord("cucode-core", {
+  id: "plugins",
+  complete: ({ typed, cwd }) => pluginCommandCompletions(typed, cwd),
+});
 
 ensureBuiltinPluginsActivated();
 
