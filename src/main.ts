@@ -159,6 +159,7 @@ import {
   type ScrollbarInfo,
   type ScreenSelection,
   type SessionPopupState,
+  type SlashPopupState,
   type UndoPopupState,
   type SuggestionItem,
   type SuggestionPopupState,
@@ -380,6 +381,8 @@ export interface AppState {
    */
   projectDocsText?: string;
   filePopup: FilePopupState | null;
+  /** Command typeahead shown while the composer contains a `/` token. */
+  slashPopup: SlashPopupState | null;
   suggestions: SuggestionPopupState | null;
   /** Expanded image preview shown over the chat; any click or Esc closes it. */
   imagePopup: { path: string; crop: ImageCrop | null; zoom: number; cx: number; cy: number } | null;

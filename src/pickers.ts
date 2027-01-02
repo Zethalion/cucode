@@ -8,7 +8,7 @@ import { startPersonaWizard } from "./commands";
 import { createState, ensureModeNote, formatSessionTime, logAction, openTab, restoreSession, restoreTabLayout, saveCurrentSession, saveTabLayout, state, switchInstanceMode, switchPersona, tabIsEmpty, tabs } from "./sessions";
 import { listPersonas, type PersonaPickItem } from "./plugins/personaProfiles";
 import { normalizeCucodeMode, type CucodeMode } from "./mode";
-import { surfaceFor } from "./surfaces";
+import { pluginCompletionMatches, slashCommandsForSurface, surfaceFor } from "./surfaces";
 import { ChatMessage, estimateContextTokens } from "./api";
 import { collectWorkspaceFiles, matchWorkspaceFiles } from "./filematches";
 import { redactSecrets } from "./redact";
@@ -210,6 +210,107 @@ export function refreshFilePopup(openIfNew = false): void {
       matches,
       index: 0,
     };
+  }
+}
+
+function slashQueryAtCursor(): string | null {
+  if (!state.input.startsWith("/") || state.cursor !== state.input.length) return null;
+  const query = state.input.slice(1);
+  // Once arguments begin, Enter belongs to the typed command rather than to
+  // the command-name picker.
+  return /\s/.test(query) ? null : query;
+}
+
+/** Commands and dynamic completion values available on the active surface. */
+export function slashCommandMatches(typed: string): string[] {
+  const pluginMatches = pluginCompletionMatches(typed, {
+    state,
+    config,
+    cwd: process.cwd(),
+    typed,
+  });
+  const matches = new Set<string>([
+    ...slashCommandsForSurface(state.cucodeMode),
+    ...pluginMatches,
+  ]);
+  const wanted = typed.toLowerCase();
+  return [...matches]
+    .filter((name) => name.toLowerCase().startsWith(wanted))
+    .sort((a, b) => a.localeCompare(b, "en"));
+}
+
+/** Open or refresh the command typeahead after an input edit. */
+export function refreshSlashPopup(): void {
+  state.slashCycle = null;
+  const query = slashQueryAtCursor();
+  if (query === null) {
+    state.slashPopup = null;
+    return;
+  }
+  const matches = slashCommandMatches(query);
+  const previous = state.slashPopup;
+  state.slashPopup = {
+    query,
+    matches,
+    index: previous ? Math.min(previous.index, Math.max(0, matches.length - 1)) : 0,
+  };
+  // The two typeaheads share the space above the input; `/` wins while its
+  // command token is being edited.
+  state.filePopup = null;
+}
+
+/** Refresh both input typeaheads after any composer edit. */
+export function refreshInputPopups(openIfNew = false): void {
+  refreshFilePopup(openIfNew);
+  refreshSlashPopup();
+}
+
+export function closeSlashPopup(): void {
+  state.slashPopup = null;
+  drawNow();
+}
+
+export function moveSlashPopup(direction: -1 | 1): void {
+  const popup = state.slashPopup;
+  if (!popup || popup.matches.length === 0) return;
+  const n = popup.matches.length;
+  popup.index = (popup.index + direction + n) % n;
+  state.slashCycle = null;
+  drawNow();
+}
+
+/** Accept the highlighted command; Enter runs it, Tab leaves it in the box. */
+export function acceptSlashPopup(submitAfter = false): void {
+  const popup = state.slashPopup;
+  if (!popup) return;
+  const previousCycle = state.slashCycle;
+  const resuming =
+    !submitAfter &&
+    previousCycle !== null &&
+    popup.matches.length > 0 &&
+    previousCycle.matches.length > 0 &&
+    state.input === `/${previousCycle.matches[previousCycle.index]}`;
+  const index = resuming ? (previousCycle.index + 1) % popup.matches.length : popup.index;
+  const selected = popup.matches[index];
+  state.slashPopup = null;
+  state.filePopup = null;
+  if (selected) {
+    state.input = `/${selected}`;
+    state.cursor = state.input.length;
+  }
+  if (submitAfter) {
+    state.slashCycle = null;
+    submit();
+  } else if (selected) {
+    // Keep the original match list alive so repeated Tab presses cycle just
+    // like the original slash completion, while the popup shows the choice.
+    state.slashCycle = { matches: popup.matches, index };
+    state.slashPopup = { query: state.input.slice(1), matches: popup.matches, index };
+    drawInputOnly();
+  } else {
+    state.slashCycle = null;
+    info("No matching command selected.");
+    drawInputOnly();
   }
 }
 

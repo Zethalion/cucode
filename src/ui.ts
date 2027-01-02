@@ -103,6 +103,8 @@ export interface ClickRegion {
   askUserOption?: number;
   /** Set when the region belongs to a suggestion popup row, not a transcript entry. */
   suggestionIndex?: number;
+  /** Slash-command typeahead hit region: index of the command row. */
+  slashIndex?: number;
   /** Menu popup hit region: index of the submenu (group) this row belongs to. */
   menuGroup?: number;
   /** Field index within the group, or -1 when the row is the submenu tab strip. */
@@ -296,6 +298,13 @@ export interface FilePopupState {
   index: number;
 }
 
+/** The command typeahead shown while the composer contains a `/` token. */
+export interface SlashPopupState {
+  query: string;
+  matches: string[];
+  index: number;
+}
+
 /** One next-steps choice: a short title plus an optional explanation line. */
 export interface SuggestionItem {
   title: string;
@@ -451,6 +460,7 @@ export interface ScreenState {
   /** Open ask_user popup: the model's question with numbered choices. */
   askUser?: { question: string; options: readonly string[]; index: number } | null;
   filePopup: FilePopupState | null;
+  slashPopup?: SlashPopupState | null;
   suggestions: SuggestionPopupState | null;
   /**
    * Pre-rendered transcript (cached by the caller). When present, renderScreen
@@ -3492,6 +3502,66 @@ export function filePopupHeight(
   return renderFilePopup(popup, cols, rows).length;
 }
 
+export interface SlashPopupRender {
+  lines: string[];
+  regions: { row: number; index: number }[];
+}
+
+/** Render the command typeahead above the composer. */
+export function renderSlashPopup(
+  popup: SlashPopupState,
+  cols: number,
+  rows: number,
+): SlashPopupRender {
+  const width = Math.max(20, cols);
+  const maxItems = Math.max(1, Math.min(popup.matches.length, rows - 8));
+  const start = Math.max(
+    0,
+    Math.min(popup.index - Math.floor(maxItems / 2), popup.matches.length - maxItems),
+  );
+  const shown = popup.matches.slice(start, start + maxItems);
+  const windowIndex = popup.index - start;
+  const label = popup.query ? ` commands: ${popup.query} ` : " commands ";
+  const topText = ` ${truncatePlain(label, width - 6)} `;
+  const topFill = Math.max(0, width - 3 - topText.length);
+  const lines: string[] = [
+    `\x1b[36m┌─${topText}${"─".repeat(topFill)}┐${RESET}`,
+  ];
+  const regions: { row: number; index: number }[] = [];
+
+  if (shown.length === 0) {
+    const text = "  (no matching commands)";
+    const pad = Math.max(0, width - 2 - text.length);
+    lines.push(`\x1b[90m│${text}${" ".repeat(pad)}│${RESET}`);
+  } else {
+    for (let i = 0; i < shown.length; i += 1) {
+      const selected = i === windowIndex;
+      const marker = selected ? "▸ " : "  ";
+      const text = truncatePlain(marker + shown[i], width - 2);
+      const pad = Math.max(0, width - 2 - text.length);
+      regions.push({ row: lines.length, index: start + i });
+      lines.push(
+        `${selected ? "\x1b[35;1m" : "\x1b[33m"}│${text}${" ".repeat(pad)}│${RESET}`,
+      );
+    }
+  }
+
+  lines.push(`\x1b[36m└${"─".repeat(width - 2)}┘${RESET}`);
+  lines.push(
+    `\x1b[90m${truncatePlain("↑↓ choose · Enter run · Tab insert · Esc close", width)}${RESET}`,
+  );
+  return { lines, regions };
+}
+
+export function slashPopupHeight(
+  popup: SlashPopupState | null | undefined,
+  cols: number,
+  rows: number,
+): number {
+  if (!popup) return 0;
+  return renderSlashPopup(popup, cols, rows).lines.length;
+}
+
 /** Rendered popup rows plus which rows belong to which choice. */
 export interface SuggestionPopupRender {
   lines: string[];
@@ -4081,7 +4151,9 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
         ];
   const fullBlock = [...artBlock, ...fullPanel];
   const compactBlock = [...artBlock, ...compactPanel];
-  const inputStart = Math.max(0, rows - 1 - inputBox.lines.length);
+  const slashPopupRender = state.slashPopup ? renderSlashPopup(state.slashPopup, cols, rows) : null;
+  const popupLines = slashPopupRender?.lines ?? [];
+  const inputStart = Math.max(0, rows - 1 - inputBox.lines.length - popupLines.length);
   let block: StartScreenRow[];
   if (fullBlock.length <= inputStart) block = fullBlock;
   else if (compactBlock.length <= inputStart) block = compactBlock;
@@ -4114,6 +4186,20 @@ function renderStartScreen(state: ScreenState, cols: number, rows: number) {
     lines.push(row.line);
   }
   while (lines.length < inputStart) lines.push("");
+  if (slashPopupRender) {
+    for (let i = 0; i < popupLines.length; i += 1) {
+      const region = slashPopupRender.regions.find((candidate) => candidate.row === i);
+      if (region) {
+        clickRegions.push({
+          start: lines.length + 1,
+          end: lines.length + 1,
+          entryIndex: -1,
+          slashIndex: region.index,
+        });
+      }
+      lines.push(popupLines[i]);
+    }
+  }
   const actualInputStart = lines.length;
   lines.push(...inputBox.lines);
   lines.push(renderStatus(state, cols));
@@ -4425,13 +4511,14 @@ export function renderScreen(state: ScreenState): {
     return { lines, cursorRow: rows - 1, cursorCol: 1, clickRegions: [...headerRegions, ...clickRegions], scrollbar: null };
   }
 
+  const slashPopup = state.slashPopup ? renderSlashPopup(state.slashPopup, cols, rows) : null;
   const suggestionPopup =
-    !state.filePopup && state.suggestions
+    !state.filePopup && !state.slashPopup && state.suggestions
       ? renderSuggestionPopup(state.suggestions, cols, rows)
       : null;
-  const popupLines = state.filePopup
+  const popupLines = slashPopup?.lines ?? (state.filePopup
     ? renderFilePopup(state.filePopup, cols, rows)
-    : (suggestionPopup?.lines ?? []);
+    : (suggestionPopup?.lines ?? []));
   const confirmAsk = state.confirm
     ? `? ${state.confirm}${state.confirmChoices ?? " [y/N] "} `
     : "";
@@ -4541,7 +4628,21 @@ export function renderScreen(state: ScreenState): {
     rows - 1 - inputBox.lines.length - queueLines.length - jobLines.length - askLines.length;
   const popupStart = Math.max(lines.length, beforeInput - popupLines.length);
   while (lines.length < popupStart) lines.push("");
-  if (suggestionPopup) {
+  if (slashPopup) {
+    for (let i = 0; i < popupLines.length; i += 1) {
+      if (lines.length >= beforeInput) break;
+      const region = slashPopup.regions.find((candidate) => candidate.row === i);
+      if (region) {
+        clickRegions.push({
+          start: lines.length + 1,
+          end: lines.length + 1,
+          entryIndex: -1,
+          slashIndex: region.index,
+        });
+      }
+      lines.push(popupLines[i]);
+    }
+  } else if (suggestionPopup) {
     for (let i = 0; i < popupLines.length; i += 1) {
       if (lines.length >= beforeInput) break;
       const span = suggestionPopup.spans.find(

@@ -81,6 +81,7 @@ export function createState(name?: string, startScreen = false): AppState {
     resumeAfterTurn: false,
     projectDocsText: "",
     filePopup: null,
+    slashPopup: null,
     suggestions: null,
     imagePopup: null,
     sessionPopup: null,

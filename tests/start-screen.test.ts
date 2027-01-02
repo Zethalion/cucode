@@ -58,4 +58,18 @@ describe("start screen and persona wizard", () => {
     // Same panel as /persona, but the ascii stays at program start.
     expect(plain).not.toContain("▖▀▀▀");
   });
+
+  test("typing / shows the command picker above the startup input", () => {
+    const screen = renderScreen({
+      ...base,
+      startScreen: true,
+      input: "/",
+      cursor: 1,
+      slashPopup: { query: "", matches: ["help", "quit"], index: 0 },
+    });
+    const plain = screen.lines.map(strip).join("\n");
+    expect(plain).toContain("commands");
+    expect(plain).toContain("▸ help");
+    expect(screen.clickRegions.some((region) => region.slashIndex === 1)).toBe(true);
+  });
 });

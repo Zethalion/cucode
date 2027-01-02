@@ -1,7 +1,11 @@
 # Slash commands
 
-Commands start with `/`. `Tab` completes the current command outside the config
-menu; `/help` prints the same summary in the terminal.
+Commands start with `/`. Typing `/` opens a command picker above the input box;
+keep typing to narrow it, use `↑` / `↓` to browse, and press `Enter` to run the
+highlighted command. `Tab` inserts a command without running it and repeated
+Tabs cycle the matches; `Esc` closes the picker. `Tab` also completes the
+current command outside the config menu, and `/help` prints the same summary in
+the terminal.
 
 ## Session and conversation
 

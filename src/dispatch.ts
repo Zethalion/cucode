@@ -12,7 +12,7 @@ import { debugCall } from "./debug";
 import { handleMouse, handleShellPickKey, handleThinkPickKey, readFromClipboard, selection, setPendingClick, setRmbAnchor, setSelecting, setSelection, shellPick, thinkPick } from "./input";
 import { Key } from "./keys";
 import { handleMemoryKey, handleMenuKey, openMenu } from "./menu";
-import { acceptFilePopup, acceptJumpPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, cancelPersonaPick, chooseCucodeMode, closeJumpPopup, closeSessionPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, movePersonaPick, moveSessionPopup, moveUndoPopup, refreshFilePopup } from "./pickers";
+import { acceptFilePopup, acceptJumpPopup, acceptPersonaPick, acceptSessionPopup, acceptSlashPopup, acceptSuggestion, acceptUndoPopup, cancelPersonaPick, chooseCucodeMode, closeJumpPopup, closeSessionPopup, closeSlashPopup, closeUndoPopup, forkUndoPopup, moveFilePopup, moveJumpPopup, movePersonaPick, moveSessionPopup, moveSlashPopup, moveUndoPopup, refreshInputPopups } from "./pickers";
 import { redactSecrets } from "./redact";
 import { clearStatusNote, drawInputOnly, drawNow, escHintShown, rows, scrollUp, setEscHintShown, setStatusNote } from "./render";
 import { logAction, state } from "./sessions";
@@ -436,6 +436,31 @@ export function handleKey(key: Key): void {
     // line while the picker stays up.
   }
 
+  if (state.slashPopup) {
+    if (key.kind === "esc") {
+      closeSlashPopup();
+      return;
+    }
+    if (key.kind === "enter") {
+      acceptSlashPopup(true);
+      return;
+    }
+    if (key.kind === "tab") {
+      // Keep the special completion providers (notably /thinking's level
+      // browser and /nick:'s persona list) on their original Tab path.
+      if (/^thinking\s*$/i.test(state.input.slice(1)) || state.slashPopup.matches.length === 0) {
+        completeSlashCommand();
+      } else {
+        acceptSlashPopup(false);
+      }
+      return;
+    }
+    if (key.kind === "up" || key.kind === "down") {
+      moveSlashPopup(key.kind === "up" ? -1 : 1);
+      return;
+    }
+  }
+
   if (state.filePopup) {
     if (key.kind === "esc") {
       state.filePopup = null;
@@ -562,7 +587,7 @@ export function handleKey(key: Key): void {
   if (key.kind === "shift-enter") {
     state.input = state.input.slice(0, state.cursor) + "\n" + state.input.slice(state.cursor);
     state.cursor += 1;
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
@@ -598,7 +623,7 @@ export function handleKey(key: Key): void {
       state.input = state.input.slice(0, from) + state.input.slice(state.cursor);
       state.cursor = from;
     }
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
@@ -619,7 +644,7 @@ export function handleKey(key: Key): void {
       const to = nextCluster(state.input, state.cursor);
       state.input = state.input.slice(0, state.cursor) + state.input.slice(to);
     }
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
@@ -631,7 +656,7 @@ export function handleKey(key: Key): void {
     if (!pasted) return;
     state.input = state.input.slice(0, state.cursor) + pasted + state.input.slice(state.cursor);
     state.cursor += pasted.length;
-    refreshFilePopup(pasted.includes("@"));
+    refreshInputPopups(pasted.includes("@"));
     drawInputOnly();
     return;
   }
@@ -645,35 +670,35 @@ export function handleKey(key: Key): void {
       state.input = state.input.slice(0, state.cursor) + key.ch + state.input.slice(state.cursor);
     }
     state.cursor += key.ch.length;
-    refreshFilePopup(key.ch === "@");
+    refreshInputPopups(key.ch === "@");
     drawInputOnly();
     return;
   }
 
   if (key.kind === "left") {
     state.cursor = prevCluster(state.input, state.cursor);
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "right") {
     state.cursor = nextCluster(state.input, state.cursor);
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "ctrl-left") {
     state.cursor = snapToCluster(state.input, previousWordStart(state.input, state.cursor));
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "ctrl-right") {
     state.cursor = snapToCluster(state.input, nextWordEnd(state.input, state.cursor));
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
@@ -719,14 +744,14 @@ export function handleKey(key: Key): void {
   // ends (the session's beginning / newest message).
   if (key.kind === "home") {
     state.cursor = 0;
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
 
   if (key.kind === "end") {
     state.cursor = state.input.length;
-    refreshFilePopup(false);
+    refreshInputPopups(false);
     drawInputOnly();
     return;
   }
@@ -754,6 +779,7 @@ function runSlashCommand(line: string): void {
 }
 
 export function submit(): void {
+  state.slashPopup = null;
   if (state.personaWizard) {
     const answer = state.input;
     state.input = "";
@@ -895,6 +921,7 @@ export function recoverQueuedMessage(): void {
   // Keep anything already typed: the recovered message is appended below it.
   state.input = state.input.trim() ? `${state.input}\n${message}` : message;
   state.cursor = state.input.length;
+  refreshInputPopups(false);
   logAction("queue_recovered", {
     message: redactSecrets(message, config),
     pending: state.queue.length,

@@ -11,7 +11,7 @@ import { handlePromptMouse } from "./composer";
 import { Config, saveConfig } from "./config";
 import { Key } from "./keys";
 import { bumpMenuField, closeMemoryManager, closeMcpForm, closeMcpManage, closeMcpTools, cycleMenuField, deleteMcpServer, openMemoryManager, openMcpForm, openMcpManage, openMcpTools, openMenu, openPromptEditor, reconnectMcpServer, runMemoryAction, saveMcpForm, setMcpEnabled, syncMcpForm } from "./menu";
-import { acceptJumpPopup, acceptPersonaPick, acceptSessionPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
+import { acceptJumpPopup, acceptPersonaPick, acceptSessionPopup, acceptSlashPopup, acceptSuggestion, acceptUndoPopup, chooseCucodeMode, moveJumpPopup, moveSlashPopup, openPersonaPick, moveSessionPopup, moveUndoPopup } from "./pickers";
 import { bumpTranscript, clickRegions, cols, drawNow, maxScrollOffset, rows, screenLines, scrollUp, scrollbarInfo, setStatusNote } from "./render";
 import { ScreenSelection, SelectionBox, collapsedBoxScrollMax, extractSelectedText, thinkPickWindow } from "./ui";
 import { config, info, start } from "./main";
@@ -368,6 +368,27 @@ export function handleMouse(key: {
       menu.notice = "";
     }
     drawNow();
+    return;
+  }
+
+  // The slash typeahead shares the input popup slot: the wheel moves its
+  // highlight and a click runs the command under the pointer.
+  if (state.slashPopup) {
+    if (key.button === 64 || key.button === 65 || key.button === 66) {
+      moveSlashPopup(key.button === 64 ? -1 : 1);
+      return;
+    }
+    if (key.button !== 0) return;
+    const region = clickRegions.find(
+      (candidate) =>
+        candidate.slashIndex !== undefined &&
+        key.y >= candidate.start &&
+        key.y <= candidate.end,
+    );
+    if (region && region.slashIndex !== undefined) {
+      state.slashPopup.index = region.slashIndex;
+      acceptSlashPopup(true);
+    }
     return;
   }
 

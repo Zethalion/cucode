@@ -17,7 +17,7 @@ import { IMAGE_THUMB_H, IMAGE_THUMB_W, PixelData, decodeKey, imageKnown, loadIma
 import { decodeKeys } from "./keys";
 import { appendSessionEntry, readSessionEntries } from "./session";
 import { stripControls } from "./text";
-import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderSysView, renderTranscriptDetailed, rowUpdate, shellJobLabel, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
+import { ClickRegion, Entry, ScrollbarInfo, TranscriptRender, TranscriptView, applySelection, filePopupHeight, renderInputBox, renderScreen, renderSysView, renderTranscriptDetailed, rowUpdate, shellJobLabel, slashPopupHeight, subagentLabel, suggestionPopupHeight, transcriptView } from "./ui";
 import type { AppState } from "./main";
 import { pluginSessionViewLines } from "./surfaces";
 import { cleanup, config, cursorBlinkOn, info, quit, rawMode, useAltScreen } from "./main";
@@ -404,9 +404,11 @@ export function transcriptForScreen(
   c: number,
   r: number,
 ): { lines: string[]; area: number; render: TranscriptRender } {
-  const popupHeight = state.filePopup
-    ? filePopupHeight(state.filePopup, c, r)
-    : suggestionPopupHeight(state.suggestions, c, r);
+  const popupHeight = state.slashPopup
+    ? slashPopupHeight(state.slashPopup, c, r)
+    : state.filePopup
+      ? filePopupHeight(state.filePopup, c, r)
+      : suggestionPopupHeight(state.suggestions, c, r);
   const inputBox = state.confirm
     ? renderInputBox(
         `? ${state.confirm.prompt} ${state.confirm.enterYes ? "[n/Y]" : "[y/N]"} `,
@@ -690,7 +692,8 @@ export function drawNow(): void {
       ? { question: state.askUser.question, options: state.askUser.options, index: state.askUser.index }
       : null,
     filePopup: state.filePopup,
-    suggestions: state.filePopup ? null : state.suggestions,
+    slashPopup: state.slashPopup,
+    suggestions: state.filePopup || state.slashPopup ? null : state.suggestions,
     transcript: screenTranscript.render,
     statusNote,
     imagePopup: state.imagePopup,

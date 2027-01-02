@@ -218,6 +218,7 @@ export function nextWordEnd(text: string, cursor: number): number {
  * because the input no longer equals the completion we last inserted.
  */
 export function completeSlashCommand(): void {
+  state.slashPopup = null;
   if (!state.input.startsWith("/")) return;
 
   const typed = state.input.slice(1);
@@ -306,6 +307,7 @@ export function completeSlashCommand(): void {
 }
 
 export function navigateHistory(direction: -1 | 1): void {
+  state.slashPopup = null;
   if (state.history.length === 0) return;
   state.slashCycle = null; // browsing replaces the box: the cycle is over
 

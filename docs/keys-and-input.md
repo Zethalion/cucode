@@ -22,8 +22,8 @@
 | `Backspace` | delete the character before the cursor and update `@` matches |
 | `Delete` | delete the character after the cursor and update `@` matches |
 | `Insert` | toggle insert / overwrite typing (see "Cursor modes" below) |
-| `↑` / `↓` | in the `@` popup: choose a file; otherwise recall prompt history |
-| `Tab` | in the `@` popup: insert the selected file; otherwise complete `/` commands or move between config fields |
+| `↑` / `↓` | in the `@` or `/` popup: choose a match; otherwise recall prompt history |
+| `Tab` | in the `@` popup: insert the selected file; in the `/` popup: insert and cycle commands; otherwise complete `/` commands or move between config fields |
 | `Enter` | save the config menu |
 | Left mouse click | expand or collapse a collapsed tool/file-read box |
 | Header tab click | switch to that session tab; a subtask tab (shell job or subagent worker) opens its output pane |
@@ -89,6 +89,13 @@ cucode adds to a prompt; it does not rewrite one.
 Outside the config menu, pressing `Tab` completes the current `/` command. Type
 a prefix such as `/comp` and press `Tab` to expand it to the first matching
 command; repeated `Tab` advances through matching command names where applicable.
+
+Typing `/` also opens a selection box above the input. The list contains the
+commands available on the current surface, including plugin commands, and
+narrows as you type. `↑` / `↓` browse the matches, `Enter` runs the highlighted
+command, `Tab` inserts it without sending and cycles on repeated presses, and
+`Esc` closes the box. Once a space starts command arguments, the picker closes
+and `Enter` submits the typed command.
 
 ## Interrupting a reply
 
